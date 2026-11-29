@@ -64,6 +64,7 @@ Source: "{#SourceRoot}\dist\local-agent\openseo-mcp.mjs"; DestDir: "{app}\local-
 Source: "{#SourceRoot}\dist\local-agent\third-party\open-seo\LICENSE"; DestDir: "{app}\local-agent\third-party\open-seo"; Flags: ignoreversion
 Source: "{#SourceRoot}\dist\local-agent\migrations\*.sql"; DestDir: "{app}\local-agent\migrations"; Flags: ignoreversion
 ; Host nativo
+Source: "{#SourceRoot}\installer\scripts\native-host.cmd"; DestDir: "{app}\native-host"; Flags: ignoreversion
 Source: "{#SourceRoot}\dist\native-host\native-host.js"; DestDir: "{app}\native-host"; Flags: ignoreversion
 Source: "{#SourceRoot}\dist\native-host\register.js"; DestDir: "{app}\native-host"; Flags: ignoreversion
 Source: "{#SourceRoot}\dist\native-host\package.json"; DestDir: "{app}\native-host"; Flags: ignoreversion
