@@ -48,6 +48,7 @@ import { listingSeoEvidence } from './ai/agent-evidence';
 import { revenueDrivers } from './growth/revenue-drivers';
 import { growthOpportunity } from './growth/growth-opportunity';
 import { financialOpportunity } from './growth/financial-opportunity';
+import { defaultGrowthPolicy, growthPolicySchema, growthPreset, moduleAllowed, GROWTH_MODULES, type GrowthPolicy } from './growth/control-policy';
 
 const nowIso = () => new Date().toISOString();
 function canonicalJson(value: unknown): string {
@@ -86,6 +87,9 @@ type Handler = (payload: unknown, auth: AuthContext | null) => unknown | Promise
  * significa acesso livre: o dispatcher nega por padrão.
  */
 const METHOD_PERMISSION: Record<string, Permission> = {
+  'control.policy.get': 'view_reports',
+  'control.policy.set': 'manage_financial_limits',
+  'control.audit.list': 'manage_backups',
   'settings.get': 'view_reports',
   'settings.set': 'manage_financial_limits',
   'gemini.setKey': 'manage_gemini_key',
@@ -633,6 +637,36 @@ export class LocalService {
       return { ok: true };
     });
 
+    const policyKey=(accountId:string)=>'growth_control:'+accountId;
+    const activeControlAccount=(accountId:string)=>{
+      if(!db.row('SELECT id FROM accounts WHERE id=? AND is_active=1',accountId))throw Error('conta ativa necessária');
+    };
+    const readGrowthPolicy=(accountId:string):{policy:GrowthPolicy;revision:string|null;updatedBy:string|null}=>{
+      activeControlAccount(accountId);
+      const row=db.row<{value_json:string;updated_by:string|null}>('SELECT value_json,updated_by FROM settings WHERE key=?',policyKey(accountId));
+      if(!row)return {policy:defaultGrowthPolicy(),revision:null,updatedBy:null};
+      const stored=z.object({revision:z.string().uuid(),policy:growthPolicySchema}).parse(JSON.parse(row.value_json));
+      return {...stored,updatedBy:row.updated_by};
+    };
+    this.register('control.policy.get',payload=>{
+      const i=z.object({accountId:z.string().min(1).max(200)}).strict().parse(payload);
+      return {...readGrowthPolicy(i.accountId),presets:{conservative:growthPreset('conservative'),balanced:growthPreset('balanced'),expansion:growthPreset('expansion')},supportedLevelMax:3,remoteWritesEnabled:false};
+    });
+    this.register('control.policy.set',(payload,auth)=>db.transaction(()=>{
+      const i=z.object({accountId:z.string().min(1).max(200),expectedRevision:z.string().uuid().nullable(),policy:growthPolicySchema,confirmed:z.literal(true)}).strict().parse(payload);
+      if(auth?.role!=='super_admin')throw Error('super_admin necessário');
+      const before=readGrowthPolicy(i.accountId);
+      if(before.revision!==i.expectedRevision)throw Error('configuração alterada; recarregue antes de salvar');
+      const revision=randomUUID();
+      db.db.prepare('INSERT INTO settings(key,value_json,updated_at,updated_by) VALUES(?,?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at,updated_by=excluded.updated_by').run(policyKey(i.accountId),JSON.stringify({revision,policy:i.policy}),nowIso(),auth.userId);
+      db.db.prepare("INSERT INTO audit_log(at,actor_user_id,actor_role,action,entity,entity_id,account_id,result,before_json,after_json,correlation_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)").run(nowIso(),auth.userId,auth.role,'GROWTH_POLICY_SET','account',i.accountId,i.accountId,'OK',JSON.stringify(before),JSON.stringify({revision,policy:i.policy}),revision);
+      return {ok:true,revision,policy:i.policy,updatedBy:auth.userId};
+    }));
+    this.register('control.audit.list',payload=>{
+      const i=z.object({accountId:z.string().min(1).max(200).optional(),userId:z.string().min(1).max(200).optional(),method:z.string().min(1).max(100).optional(),correlationId:z.string().uuid().optional(),limit:z.number().int().min(1).max(200).default(100),beforeId:z.number().int().positive().optional()}).strict().parse(payload??{});
+      return db.rows("SELECT a.id,a.at,a.actor_user_id,a.actor_role,u.display_name actor_name,a.action,a.entity,a.entity_id,a.account_id,a.result,a.reason,a.correlation_id,CASE WHEN a.action='GROWTH_POLICY_SET' THEN a.before_json END before_json,CASE WHEN a.action='GROWTH_POLICY_SET' THEN a.after_json END after_json FROM audit_log a LEFT JOIN users u ON u.id=a.actor_user_id WHERE a.action IN ('IPC_COMMAND','GROWTH_POLICY_SET') AND (? IS NULL OR a.account_id=?) AND (? IS NULL OR a.actor_user_id=?) AND (? IS NULL OR a.entity_id=?) AND (? IS NULL OR a.correlation_id=?) AND (? IS NULL OR a.id<?) ORDER BY a.id DESC LIMIT ?",i.accountId??null,i.accountId??null,i.userId??null,i.userId??null,i.method??null,i.method??null,i.correlationId??null,i.correlationId??null,i.beforeId??null,i.beforeId??null,i.limit);
+    });
+
     // ------------------------------------------------------------ settings & gemini
     this.register('settings.get', () => {
       const rows = db.rows<{ key: string; value_json: string }>('SELECT key, value_json FROM settings');
@@ -642,6 +676,7 @@ export class LocalService {
     this.register('settings.set', (payload, auth) => {
       const schema = z.object({ key: z.string().min(1).max(120), value: z.unknown() });
       const input = schema.parse(payload);
+      if(input.key.startsWith('growth_control:'))throw Error('use control.policy.set para alterar políticas Growth');
       if(input.key.startsWith('assisted_limits:'))throw Error('use operation.limits.set para confirmar limites de operação');
       if (/key|secret|token|password/i.test(input.key)) {
         throw new Error('segredos não podem ser gravados em settings; use o cofre cifrado');
@@ -1229,6 +1264,11 @@ export class LocalService {
       if (primary.start <= comparison.end && comparison.start <= primary.end) throw new Error('os dois períodos de comparação não podem se sobrepor');
       if (i.accountId && !db.row('SELECT id FROM accounts WHERE id=? AND is_active=1', i.accountId)) throw new Error('conta ativa não encontrada');
       if(i.sourceWindows&&(!i.accountId||i.groupBy!=='listing'))throw new Error('comparação por janela comercial exige uma loja e agrupamento por anúncio');
+      const control=i.sourceWindows&&i.accountId?readGrowthPolicy(i.accountId):null;
+      const policy=control?.policy;
+      const allowed=(module:typeof GROWTH_MODULES[number],min=2)=>!policy||moduleAllowed(policy,module,min);
+      if(policy&&!GROWTH_MODULES.some(key=>allowed(key,key==='simulator'||key==='financial'?3:key==='funnel'?1:2)))throw Error('Growth pausado ou sem módulos autorizados: configure a loja no Control Center');
+      if(policy&&(primary.days!==policy.days||comparison.days!==policy.days))throw Error('período diverge da política Growth da loja');
       const queryNow=nowIso();
       if(i.sourceWindows&&(primary.end>=queryNow||comparison.end>=queryNow))throw new Error('janelas comerciais precisam estar encerradas');
       const sourceWindowMatches=(row:{source_class:string;evidence_json:string;captured_at:string},from:string,to:string)=>{
@@ -1350,8 +1390,10 @@ export class LocalService {
         for(const metric of ['adSpend','commission','fixedFee','shippingFee','tax','marketplaceFee'])signal('COST_INCREASE',metric,'Custo observado aumentou pelo menos 10%; não somar taxas que podem se sobrepor.',(a,b)=>b>0&&a>=b*1.1);
         signal('CVR_DECLINE','cvr','Conversão caiu pelo menos 1 ponto percentual; volumes de visitas precisam ser suficientes.',(a,b)=>b-a>=1&&(current.metrics.visits??0)>=100&&(previous.metrics.visits??0)>=100);
         if(i.groupBy==='product'||i.groupBy==='listing')signal('GROWTH_REVIEW','orders','Sinal de crescimento observado: pedidos subiram pelo menos 10%, com conversão não inferior e estoque observado positivo. Avaliar margem e demanda antes de agir.',(a,b)=>b>=10&&a>=b*1.1&&typeof current.metrics.cvr==='number'&&typeof previous.metrics.cvr==='number'&&current.metrics.cvr>=previous.metrics.cvr&&(current.metrics.stockAvailable??0)>0);
-        const growth=i.groupBy==='listing'?growthOpportunity(current.metrics,previous.metrics,comparable):null;
-        const financialGrowth=growth&&comparable&&i.accountId===group.accountId?financialOpportunity(financeByListing.get(id)??[],{accountId:group.accountId,listingId:id,start:primary.start,end:primary.end},current.metrics,growth.best?.incrementalGmvCents??null):null;
+        const computed=i.groupBy==='listing'&&(allowed('simulator',3)||allowed('underused')||allowed('financial',3)||allowed('funnel',1))?growthOpportunity(current.metrics,previous.metrics,comparable,policy):null;
+        const growth=computed?{...computed,funnel:allowed('funnel',1)?computed.funnel:null,scenarios:allowed('simulator',3)?computed.scenarios:[],underused:allowed('underused')&&computed.underused,best:allowed('simulator',3)?computed.best:null}:null;
+        const rawFinancial=allowed('financial',3)&&computed&&comparable&&i.accountId===group.accountId?financialOpportunity(financeByListing.get(id)??[],{accountId:group.accountId,listingId:id,start:primary.start,end:primary.end},current.metrics,computed.best?.incrementalGmvCents??null):null;
+        const financialGrowth=rawFinancial&&policy&&rawFinancial.historicalProfitOverGmvPct!==null&&rawFinancial.historicalProfitOverGmvPct<policy.minHistoricalMarginPct?{...rawFinancial,status:'BELOW_MIN_MARGIN',projectedProfitBeforeExtraActionCostCents:null}:rawFinancial;
         const primaryItem=group.periods.primary[0];
         const funnelEvidence=primaryItem&&i.groupBy==='listing'&&comparable?parseJsonObject(primaryItem.evidence_json):{};
         const funnelMetric=(key:string)=>{
@@ -1360,8 +1402,8 @@ export class LocalService {
           const evidence=explicit??(['totalImpressions','checkoutStarts'].includes(key)?null:funnelEvidence[key]),value=primaryItem?.metrics[key];
           return typeof evidence==='string'&&evidence.trim()!==''&&typeof value==='number'&&Number.isSafeInteger(value)&&value>=0?value:null;
         };
-        const funnelDetails=growth?{organicImpressions:funnelMetric('organicImpressions'),paidImpressions:funnelMetric('paidImpressions'),addToCart:funnelMetric('addToCart'),totalImpressions:funnelMetric('totalImpressions'),checkout:funnelMetric('checkoutStarts')}:null;
-        return { id,label:group.label,accountId:group.accountId,marketplace:group.marketplace,current,previous,deltaPct,verifiedDeltaPct,diagnostics,revenueDrivers:revenueDrivers(current.metrics,previous.metrics,comparable),growthOpportunity:growth,financialGrowth,funnelDetails,comparisonQuality:{equalDuration,sameListings,sameFilters,sourceWindowsVerified,comparable,coverageVerified:false} };
+        const funnelDetails=growth&&allowed('funnel',1)?{organicImpressions:funnelMetric('organicImpressions'),paidImpressions:funnelMetric('paidImpressions'),addToCart:funnelMetric('addToCart'),totalImpressions:funnelMetric('totalImpressions'),checkout:funnelMetric('checkoutStarts')}:null;
+        return { id,label:group.label,accountId:group.accountId,marketplace:group.marketplace,current,previous,deltaPct,verifiedDeltaPct,diagnostics,revenueDrivers:allowed('radar')||allowed('drivers')?revenueDrivers(current.metrics,previous.metrics,comparable):null,growthOpportunity:growth,financialGrowth,funnelDetails,comparisonQuality:{equalDuration,sameListings,sameFilters,sourceWindowsVerified,comparable,coverageVerified:false} };
       }).sort((a,b)=>(b.current.metrics.gmv??-1)-(a.current.metrics.gmv??-1));
       const campaignRows=i.sourceWindows||i.listingId||i.skuId?[]:db.rows<{account_id:string;marketplace:string;external_id:string;parent_external_id:string;label:string|null;metrics_json:string;context_json:string;evidence_json:string;captured_at:string;source_class:string}>(`SELECT account_id,marketplace,external_id,parent_external_id,label,metrics_json,context_json,evidence_json,captured_at,source_class FROM capture_detail_snapshots WHERE kind='AD_CAMPAIGN' AND captured_at>=? AND captured_at<=? AND (? IS NULL OR account_id=?) AND (? IS NULL OR marketplace=?) ORDER BY captured_at DESC,id DESC`,primary.start,primary.end,i.accountId??null,i.accountId??null,i.marketplace??null,i.marketplace??null);
       const campaigns=[] as Array<{accountId:string;marketplace:string;campaignId:string;label:string|null;spend:number;attributedRevenue:number;capturedAt:string;note:string}>;
@@ -1382,7 +1424,7 @@ export class LocalService {
         if(starts.length!==1||ends.length!==1||starts[0]?.[1]!==i.primaryFrom||ends[0]?.[1]!==i.primaryTo||primary.end>=nowIso())continue;
         campaigns.push({accountId:row.account_id,marketplace:row.marketplace,campaignId:row.external_id,label:row.label,spend,attributedRevenue:revenue,capturedAt:row.captured_at,note:'Investimento maior que receita atribuída observada; não comprova prejuízo contábil nem efeito incremental.'});
       }
-      return { generatedAt:nowIso(),groupBy:i.groupBy,sourceWindows:i.sourceWindows,primary,comparison,rows,campaigns,diagnosticPolicy:'Somente sinais observados com filtros compatíveis; cobertura integral não comprovada; sem inferência causal.',method:i.sourceWindows?'última captura posterior ao encerramento de cada janela comercial explícita por anúncio; cobertura integral não comprovada.':'último snapshot por anúncio em cada janela de captura; variação observada não equivale a vendas realizadas no período. Variação verificada exige janelas iguais, anúncios idênticos, períodos encerrados e datas explícitas da origem.' };
+      return { generatedAt:nowIso(),groupBy:i.groupBy,sourceWindows:i.sourceWindows,policy:control,primary,comparison,rows:policy?rows.slice(0,policy.maxListings):rows,campaigns,diagnosticPolicy:'Somente sinais observados com filtros compatíveis; cobertura integral não comprovada; sem inferência causal.',method:i.sourceWindows?'última captura posterior ao encerramento de cada janela comercial explícita por anúncio; cobertura integral não comprovada.':'último snapshot por anúncio em cada janela de captura; variação observada não equivale a vendas realizadas no período. Variação verificada exige janelas iguais, anúncios idênticos, períodos encerrados e datas explícitas da origem.' };
     });
 
     this.register('missions.today', (payload) => {
