@@ -1278,11 +1278,11 @@ export class LocalService {
       if (primary.start <= comparison.end && comparison.start <= primary.end) throw new Error('os dois períodos de comparação não podem se sobrepor');
       if (i.accountId && !db.row('SELECT id FROM accounts WHERE id=? AND is_active=1', i.accountId)) throw new Error('conta ativa não encontrada');
       if(i.sourceWindows&&(!i.accountId||i.groupBy!=='listing'))throw new Error('comparação por janela comercial exige uma loja e agrupamento por anúncio');
-      const control=i.sourceWindows&&i.accountId?readGrowthPolicy(i.accountId):null;
+      const control=i.accountId&&i.groupBy==='listing'?readGrowthPolicy(i.accountId):null;
       const policy=control?.policy;
-      const allowed=(module:typeof GROWTH_MODULES[number],min=2)=>!policy||moduleAllowed(policy,module,min);
-      if(policy&&!GROWTH_MODULES.some(key=>allowed(key,key==='simulator'||key==='financial'?3:key==='funnel'?1:2)))throw Error('Growth pausado ou sem módulos autorizados: configure a loja no Control Center');
-      if(policy&&(primary.days!==policy.days||comparison.days!==policy.days))throw Error('período diverge da política Growth da loja');
+      const allowed=(module:typeof GROWTH_MODULES[number],min=2)=>!!policy&&primary.days===policy.days&&comparison.days===policy.days&&moduleAllowed(policy,module,min);
+      if(i.sourceWindows&&policy&&!GROWTH_MODULES.some(key=>allowed(key,key==='simulator'||key==='financial'?3:key==='funnel'?1:2)))throw Error('Growth pausado ou sem módulos autorizados: configure a loja no Control Center');
+      if(i.sourceWindows&&policy&&(primary.days!==policy.days||comparison.days!==policy.days))throw Error('período diverge da política Growth da loja');
       const queryNow=nowIso();
       if(i.sourceWindows&&(primary.end>=queryNow||comparison.end>=queryNow))throw new Error('janelas comerciais precisam estar encerradas');
       const sourceWindowMatches=(row:{source_class:string;evidence_json:string;captured_at:string},from:string,to:string)=>{
@@ -1337,7 +1337,7 @@ export class LocalService {
         if (!group.periods[period].some((entry) => entry.listing_id===item.listing_id)) group.periods[period].push(item);
       }
       const financeByListing = new Map<string,Record<string,unknown>[]>();
-      if(i.groupBy==='listing'&&i.accountId){
+      if(i.groupBy==='listing'&&i.accountId&&allowed('financial',3)){
         const financeRows=db.rows<Record<string,unknown>>(`SELECT * FROM realized_profit_snapshots WHERE account_id=? AND listing_id IS NOT NULL AND period_start<=? AND period_end>=?`,i.accountId,primary.end,primary.start);
         for(const row of financeRows){const key=String(row.listing_id);const list=financeByListing.get(key)??[];list.push(row);financeByListing.set(key,list);}
       }
@@ -1439,7 +1439,7 @@ export class LocalService {
         if(starts.length!==1||ends.length!==1||starts[0]?.[1]!==i.primaryFrom||ends[0]?.[1]!==i.primaryTo||primary.end>=nowIso())continue;
         campaigns.push({accountId:row.account_id,marketplace:row.marketplace,campaignId:row.external_id,label:row.label,spend,attributedRevenue:revenue,capturedAt:row.captured_at,note:'Investimento maior que receita atribuída observada; não comprova prejuízo contábil nem efeito incremental.'});
       }
-      return { generatedAt:nowIso(),groupBy:i.groupBy,sourceWindows:i.sourceWindows,policy:control,primary,comparison,rows:policy?rows.slice(0,policy.maxListings):rows,campaigns,diagnosticPolicy:'Somente sinais observados com filtros compatíveis; cobertura integral não comprovada; sem inferência causal.',method:i.sourceWindows?'última captura posterior ao encerramento de cada janela comercial explícita por anúncio; cobertura integral não comprovada.':'último snapshot por anúncio em cada janela de captura; variação observada não equivale a vendas realizadas no período. Variação verificada exige janelas iguais, anúncios idênticos, períodos encerrados e datas explícitas da origem.' };
+      return { generatedAt:nowIso(),groupBy:i.groupBy,sourceWindows:i.sourceWindows,policy:control,primary,comparison,rows:i.sourceWindows&&policy?rows.slice(0,policy.maxListings):rows,campaigns,diagnosticPolicy:'Somente sinais observados com filtros compatíveis; cobertura integral não comprovada; sem inferência causal.',method:i.sourceWindows?'última captura posterior ao encerramento de cada janela comercial explícita por anúncio; cobertura integral não comprovada.':'último snapshot por anúncio em cada janela de captura; variação observada não equivale a vendas realizadas no período. Variação verificada exige janelas iguais, anúncios idênticos, períodos encerrados e datas explícitas da origem.' };
     });
 
     this.register('missions.today', (payload) => {
