@@ -78,6 +78,7 @@ export interface ServiceDeps {
 export interface AuthContext {
   userId: string;
   role: AccessRole;
+  correlationId?: string;
 }
 
 type Handler = (payload: unknown, auth: AuthContext | null) => unknown | Promise<unknown>;
@@ -659,7 +660,7 @@ export class LocalService {
       if(before.revision!==i.expectedRevision)throw Error('configuração alterada; recarregue antes de salvar');
       const revision=randomUUID();
       db.db.prepare('INSERT INTO settings(key,value_json,updated_at,updated_by) VALUES(?,?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at,updated_by=excluded.updated_by').run(policyKey(i.accountId),JSON.stringify({revision,policy:i.policy}),nowIso(),auth.userId);
-      db.db.prepare("INSERT INTO audit_log(at,actor_user_id,actor_role,action,entity,entity_id,account_id,result,before_json,after_json,correlation_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)").run(nowIso(),auth.userId,auth.role,'GROWTH_POLICY_SET','account',i.accountId,i.accountId,'OK',JSON.stringify(before),JSON.stringify({revision,policy:i.policy}),revision);
+      db.db.prepare("INSERT INTO audit_log(at,actor_user_id,actor_role,action,entity,entity_id,account_id,result,before_json,after_json,correlation_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)").run(nowIso(),auth.userId,auth.role,'GROWTH_POLICY_SET','account',i.accountId,i.accountId,'OK',JSON.stringify(before),JSON.stringify({revision,policy:i.policy}),auth.correlationId??revision);
       return {ok:true,revision,policy:i.policy,updatedBy:auth.userId};
     }));
     this.register('control.audit.list',payload=>{
@@ -1391,7 +1392,7 @@ export class LocalService {
         signal('CVR_DECLINE','cvr','Conversão caiu pelo menos 1 ponto percentual; volumes de visitas precisam ser suficientes.',(a,b)=>b-a>=1&&(current.metrics.visits??0)>=100&&(previous.metrics.visits??0)>=100);
         if(i.groupBy==='product'||i.groupBy==='listing')signal('GROWTH_REVIEW','orders','Sinal de crescimento observado: pedidos subiram pelo menos 10%, com conversão não inferior e estoque observado positivo. Avaliar margem e demanda antes de agir.',(a,b)=>b>=10&&a>=b*1.1&&typeof current.metrics.cvr==='number'&&typeof previous.metrics.cvr==='number'&&current.metrics.cvr>=previous.metrics.cvr&&(current.metrics.stockAvailable??0)>0);
         const computed=i.groupBy==='listing'&&(allowed('simulator',3)||allowed('underused')||allowed('financial',3)||allowed('funnel',1))?growthOpportunity(current.metrics,previous.metrics,comparable,policy):null;
-        const growth=computed?{...computed,funnel:allowed('funnel',1)?computed.funnel:null,scenarios:allowed('simulator',3)?computed.scenarios:[],underused:allowed('underused')&&computed.underused,best:allowed('simulator',3)?computed.best:null}:null;
+        const growth=computed?{...computed,funnel:allowed('funnel',1)?computed.funnel:null,scenarios:allowed('simulator',3)?computed.scenarios:[],underused:allowed('underused')&&computed.underused,best:allowed('simulator',3)||allowed('financial',3)?computed.best:null}:null;
         const rawFinancial=allowed('financial',3)&&computed&&comparable&&i.accountId===group.accountId?financialOpportunity(financeByListing.get(id)??[],{accountId:group.accountId,listingId:id,start:primary.start,end:primary.end},current.metrics,computed.best?.incrementalGmvCents??null):null;
         const financialGrowth=rawFinancial&&policy&&rawFinancial.historicalProfitOverGmvPct!==null&&rawFinancial.historicalProfitOverGmvPct<policy.minHistoricalMarginPct?{...rawFinancial,status:'BELOW_MIN_MARGIN',projectedProfitBeforeExtraActionCostCents:null}:rawFinancial;
         const primaryItem=group.periods.primary[0];
@@ -1403,7 +1404,8 @@ export class LocalService {
           return typeof evidence==='string'&&evidence.trim()!==''&&typeof value==='number'&&Number.isSafeInteger(value)&&value>=0?value:null;
         };
         const funnelDetails=growth&&allowed('funnel',1)?{organicImpressions:funnelMetric('organicImpressions'),paidImpressions:funnelMetric('paidImpressions'),addToCart:funnelMetric('addToCart'),totalImpressions:funnelMetric('totalImpressions'),checkout:funnelMetric('checkoutStarts')}:null;
-        return { id,label:group.label,accountId:group.accountId,marketplace:group.marketplace,current,previous,deltaPct,verifiedDeltaPct,diagnostics,revenueDrivers:allowed('radar')||allowed('drivers')?revenueDrivers(current.metrics,previous.metrics,comparable):null,growthOpportunity:growth,financialGrowth,funnelDetails,comparisonQuality:{equalDuration,sameListings,sameFilters,sourceWindowsVerified,comparable,coverageVerified:false} };
+        const drivers=allowed('radar')||allowed('drivers')?revenueDrivers(current.metrics,previous.metrics,comparable):null;
+        return { id,label:group.label,accountId:group.accountId,marketplace:group.marketplace,current,previous,deltaPct,verifiedDeltaPct,diagnostics,revenueDrivers:drivers&&!allowed('drivers')?{...drivers,drivers:null,status:drivers.status==='DECOMPOSED'?'TOTAL_ONLY':drivers.status}:drivers,growthOpportunity:growth,financialGrowth,funnelDetails,comparisonQuality:{equalDuration,sameListings,sameFilters,sourceWindowsVerified,comparable,coverageVerified:false} };
       }).sort((a,b)=>(b.current.metrics.gmv??-1)-(a.current.metrics.gmv??-1));
       const campaignRows=i.sourceWindows||i.listingId||i.skuId?[]:db.rows<{account_id:string;marketplace:string;external_id:string;parent_external_id:string;label:string|null;metrics_json:string;context_json:string;evidence_json:string;captured_at:string;source_class:string}>(`SELECT account_id,marketplace,external_id,parent_external_id,label,metrics_json,context_json,evidence_json,captured_at,source_class FROM capture_detail_snapshots WHERE kind='AD_CAMPAIGN' AND captured_at>=? AND captured_at<=? AND (? IS NULL OR account_id=?) AND (? IS NULL OR marketplace=?) ORDER BY captured_at DESC,id DESC`,primary.start,primary.end,i.accountId??null,i.accountId??null,i.marketplace??null,i.marketplace??null);
       const campaigns=[] as Array<{accountId:string;marketplace:string;campaignId:string;label:string|null;spend:number;attributedRevenue:number;capturedAt:string;note:string}>;
@@ -4911,8 +4913,9 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
       return { id: req.id, ok: false, protocolVersion: 1, error: { code: 'NOT_FOUND', message: `método ${req.method} inexistente` } };
     }
 
-    const auth = req.token ? this.resolveSession(req.token) : null;
+    const resolved = req.token ? this.resolveSession(req.token) : null;
     const correlation=randomUUID();
+    const auth=resolved?{...resolved,correlationId:correlation}:null;
     // Scope is only a requested account, verified to exist; actor comes solely from the authenticated session.
     const rawScope=req.payload&&typeof req.payload==='object'?(req.payload as Record<string,unknown>).accountId:null;
     const accountId=typeof rawScope==='string'&&rawScope.length<=200&&this.deps.db.row('SELECT id FROM accounts WHERE id=?',rawScope)?rawScope:null;
