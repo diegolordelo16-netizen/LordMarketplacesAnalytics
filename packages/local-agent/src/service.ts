@@ -4912,17 +4912,30 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
     }
 
     const auth = req.token ? this.resolveSession(req.token) : null;
+    const correlation=randomUUID();
+    // Scope is only a requested account, verified to exist; actor comes solely from the authenticated session.
+    const rawScope=req.payload&&typeof req.payload==='object'?(req.payload as Record<string,unknown>).accountId:null;
+    const accountId=typeof rawScope==='string'&&rawScope.length<=200&&this.deps.db.row('SELECT id FROM accounts WHERE id=?',rawScope)?rawScope:null;
+    const tracked=!PUBLIC_METHODS.has(req.method);
+    const commandEvent=(result:string,reason?:string)=>{
+      if(!tracked)return;
+      this.deps.db.db.prepare('INSERT INTO audit_log(at,actor_user_id,actor_role,action,entity,entity_id,account_id,result,reason,correlation_id) VALUES(?,?,?,?,?,?,?,?,?,?)').run(nowIso(),auth?.userId??null,auth?.role??null,'IPC_COMMAND','ipc',req.method,accountId,result,reason??null,correlation);
+    };
+    try{commandEvent('REQUESTED');}catch{return {id:req.id,ok:false,protocolVersion:1,error:{code:'AUDIT_UNAVAILABLE',message:'auditoria indisponível; comando não executado'}};}
     if (!PUBLIC_METHODS.has(req.method)) {
       if (!auth) {
+        commandEvent('DENIED','SESSION_REQUIRED');
         return { id: req.id, ok: false, protocolVersion: 1, error: { code: 'UNAUTHORIZED', message: 'sessão necessária' } };
       }
       if (!SESSION_ONLY_METHODS.has(req.method)) {
         const perm = METHOD_PERMISSION[req.method];
         if (!perm) {
+          commandEvent('DENIED','NO_PERMISSION_POLICY');
           this.audit(auth, 'PERMISSION_DENIED', 'ipc', req.method, 'DENIED', 'método sem política de autorização');
           return { id: req.id, ok: false, protocolVersion: 1, error: { code: 'FORBIDDEN', message: `método ${req.method} sem política de autorização` } };
         }
         if (!roleHasPermission(auth.role, perm)) {
+          commandEvent('DENIED','ROLE_PERMISSION');
           this.audit(auth, 'PERMISSION_DENIED', 'ipc', req.method, 'DENIED', `perfil ${auth.role} sem ${perm}`);
           return { id: req.id, ok: false, protocolVersion: 1, error: { code: 'FORBIDDEN', message: `perfil ${auth.role} não possui ${perm}` } };
         }
@@ -4930,11 +4943,15 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
     }
 
     try {
+      commandEvent('STARTED');
       const result = await handler(req.payload, auth);
+      const failed=result&&typeof result==='object'&&'ok' in result&&result.ok===false;
+      try{commandEvent(failed?'FAILED':'COMPLETED');}catch{return {id:req.id,ok:false,protocolVersion:1,error:{code:'AUDIT_RESULT_UNKNOWN',message:'resultado sem confirmação de auditoria; reconcilie antes de repetir'}};}
       return { id: req.id, ok: true, protocolVersion: 1, result };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       const isValidation = err instanceof z.ZodError;
+      try{commandEvent('FAILED',isValidation?'VALIDATION_ERROR':'HANDLER_ERROR');}catch{/* solicitação já registrada; não expor payload */}
       return {
         id: req.id,
         ok: false,
