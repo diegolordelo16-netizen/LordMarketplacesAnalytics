@@ -340,7 +340,7 @@ export class LocalService {
   private audit(auth: AuthContext | null, action: string, entity: string, entityId: string | null, result: string, reason?: string, after?: unknown): void {
     this.deps.db.db
       .prepare(
-        'INSERT INTO audit_log (at, actor_user_id, actor_role, action, entity, entity_id, result, reason, after_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO audit_log (at, actor_user_id, actor_role, action, entity, entity_id, result, reason, after_json, correlation_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       )
       .run(
         new Date().toISOString(),
@@ -352,6 +352,7 @@ export class LocalService {
         result,
         reason ?? null,
         after ? JSON.stringify(after) : null,
+        auth?.correlationId??null,
       );
   }
 
@@ -366,17 +367,21 @@ export class LocalService {
       let reports = 0;
       let syncs = 0;
       const now = nowIso();
+      const scheduleEvent=(kind:string,schedule:{id:string;account_id:string|null;created_by:string|null},runId:string,result:string)=>{
+        db.db.prepare('INSERT INTO audit_log(at,actor_user_id,actor_role,action,entity,entity_id,account_id,result,correlation_id,after_json) VALUES(?,?,?,?,?,?,?,?,?,?)').run(nowIso(),null,null,'SCHEDULE_COMMAND',kind,schedule.id,schedule.account_id,result,runId,JSON.stringify({executor:'local_scheduler',initiatorUserId:schedule.created_by}));
+      };
       const dueAnalyses = db.rows<{
-        id: string; account_id: string | null; mode: string; days: number;
+        id: string; account_id: string | null; mode: string; days: number; created_by:string|null;
         cadence: ScheduleCadence; next_run_at: string; interval_minutes: number | null; consecutive_failures: number;
       }>(
-        `SELECT id,account_id,mode,days,cadence,next_run_at,interval_minutes,consecutive_failures
+        `SELECT id,account_id,mode,days,cadence,next_run_at,interval_minutes,consecutive_failures,created_by
            FROM analysis_schedules WHERE enabled=1 AND next_run_at<=? ORDER BY next_run_at LIMIT 5`, now,
       );
       for (const schedule of dueAnalyses) {
         const started = Date.now();
         const runId = randomUUID();
         try {
+          scheduleEvent('analysis_schedule',schedule,runId,'STARTED');
           const handler = this.handlers.get('analysis.run');
           if (!handler) throw new Error('handler analysis.run indisponível');
           const completed=db.transaction(()=>{
@@ -407,7 +412,8 @@ export class LocalService {
             db.db.prepare('UPDATE analysis_schedules SET last_run_at=?,last_status=?,last_error=NULL,next_run_at=?,consecutive_failures=0,updated_at=? WHERE id=?').run(nowIso(),'COMPLETED',nextAt,nowIso(),schedule.id);
             return true;
           });
-          if(!completed)continue;
+          if(!completed){scheduleEvent('analysis_schedule',schedule,runId,'SKIPPED');continue;}
+          scheduleEvent('analysis_schedule',schedule,runId,'COMPLETED');
           analyses += 1;
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
@@ -421,6 +427,7 @@ export class LocalService {
             .run(runId, schedule.id, new Date(started).toISOString(), nowIso(), status, message.slice(0, 1000), Date.now() - started);
           db.db.prepare('UPDATE analysis_schedules SET last_run_at=?,last_status=?,last_error=?,next_run_at=?,consecutive_failures=?,updated_at=? WHERE id=?')
             .run(nowIso(), status, message.slice(0, 1000), nextAt, failures, nowIso(), schedule.id);
+          scheduleEvent('analysis_schedule',schedule,runId,status);
           errors.push(`analysis ${schedule.id} (${status}): ${message}`);
         }
       }
@@ -436,10 +443,11 @@ export class LocalService {
         const runId = randomUUID();
         const started = Date.now();
         try {
+          scheduleEvent('report_schedule',schedule,runId,'STARTED');
           const handler = this.handlers.get('report.export');
           if (!handler) throw new Error('handler report.export indisponível');
           const owner=db.row<{role:AccessRole}>('SELECT role FROM users WHERE id=? AND is_active=1',schedule.created_by??'');
-          if(!owner||!roleHasPermission(owner.role,'view_reports')||(schedule.report_type==='AUDITORIA'&&owner.role!=='super_admin')){db.db.prepare("UPDATE report_schedules SET enabled=0,last_status='FAILED',last_error='permissão do responsável revogada',updated_at=? WHERE id=?").run(nowIso(),schedule.id);continue;}
+          if(!owner||!roleHasPermission(owner.role,'view_reports')||(schedule.report_type==='AUDITORIA'&&owner.role!=='super_admin')){db.db.prepare("UPDATE report_schedules SET enabled=0,last_status='FAILED',last_error='permissão do responsável revogada',updated_at=? WHERE id=?").run(nowIso(),schedule.id);scheduleEvent('report_schedule',schedule,runId,'DENIED');continue;}
           db.transaction(()=>{
             const pages:string[]=[];let rowCount=0,offset=0,totalBytes=0,partial=false,auditThroughId:number|undefined;
             const auth={userId:schedule.created_by!,role:owner.role};
@@ -464,6 +472,7 @@ export class LocalService {
             const nextAt=nextOccurrence(schedule.next_run_at,schedule.cadence,schedule.interval_minutes,new Date());
             db.db.prepare('UPDATE report_schedules SET last_run_at=?,last_status=?,last_error=NULL,next_run_at=?,consecutive_failures=0,updated_at=? WHERE id=?').run(generatedAt,'COMPLETED',nextAt,generatedAt,schedule.id);
           });
+          scheduleEvent('report_schedule',schedule,runId,'COMPLETED');
           reports += 1;
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
@@ -476,14 +485,15 @@ export class LocalService {
             .run(runId, schedule.id, nowIso(), 'FAILED', message.slice(0, 1000));
           db.db.prepare('UPDATE report_schedules SET last_run_at=?,last_status=?,last_error=?,next_run_at=?,consecutive_failures=?,updated_at=? WHERE id=?')
             .run(nowIso(), status, message.slice(0, 1000), nextAt, failures, nowIso(), schedule.id);
+          scheduleEvent('report_schedule',schedule,runId,status);
           errors.push(`report ${schedule.id} (${status}): ${message}`);
         }
       }
       const dueSyncSchedules = db.rows<{
         id: string; scope: 'ALL_ACTIVE_ACCOUNTS' | 'ALL_ENABLED_MARKETPLACES' | 'ACCOUNT';
-        account_id: string | null; cadence: ScheduleCadence; interval_minutes: number | null; next_run_at: string;
+        account_id: string | null; cadence: ScheduleCadence; interval_minutes: number | null; next_run_at: string; created_by:string|null;
       }>(
-        `SELECT s.id,s.scope,s.account_id,s.cadence,s.interval_minutes,s.next_run_at
+        `SELECT s.id,s.scope,s.account_id,s.cadence,s.interval_minutes,s.next_run_at,s.created_by
            FROM sync_schedules s WHERE s.enabled=1 AND s.next_run_at<=?
              AND NOT EXISTS (SELECT 1 FROM sync_schedule_runs r WHERE r.schedule_id=s.id AND r.status IN ('QUEUED','RUNNING'))
            ORDER BY s.next_run_at LIMIT ?`, now, Math.max(0, 5 - dueAnalyses.length - dueReports.length),
@@ -491,6 +501,7 @@ export class LocalService {
       for (const schedule of dueSyncSchedules) {
         const runId = randomUUID();
         const batchId = randomUUID();
+        scheduleEvent('sync_schedule',schedule,runId,'STARTED');
         const accounts = db.rows<{ id: string; marketplace: string }>(
           `SELECT a.id,a.marketplace FROM accounts a
             WHERE a.is_active=1 AND (? IS NULL OR a.id=?)
@@ -508,13 +519,14 @@ export class LocalService {
             db.db.prepare('UPDATE sync_schedules SET next_run_at=?,last_run_at=?,last_status=?,last_error=?,updated_at=? WHERE id=?')
               .run(nextAt, nowIso(), 'FAILED', error, nowIso(), schedule.id);
           });
+          scheduleEvent('sync_schedule',schedule,runId,'FAILED');
           errors.push(`sync schedule ${schedule.id}: ${error}`);
           syncs += 1;
           continue;
         }
         db.transaction(() => {
           db.db.prepare('INSERT INTO sync_batches (id,requested_by,scope,status,requested_at,summary_json) VALUES (?,?,?,?,?,?)')
-            .run(batchId, null, schedule.scope, 'QUEUED', nowIso(), JSON.stringify({ accountCount: accounts.length, scheduled: true, scheduleId: schedule.id }));
+            .run(batchId, schedule.created_by, schedule.scope, 'QUEUED', nowIso(), JSON.stringify({ accountCount: accounts.length, scheduled: true, scheduleId: schedule.id }));
           const insert = db.db.prepare('INSERT INTO sync_batch_accounts (id,batch_id,account_id,marketplace,status) VALUES (?,?,?,?,?)');
           for (const account of accounts) insert.run(randomUUID(), batchId, account.id, account.marketplace, 'WAITING_BROWSER');
           db.db.prepare(`INSERT INTO sync_schedule_runs (id,schedule_id,batch_id,scheduled_at,status,summary_json)
@@ -523,6 +535,7 @@ export class LocalService {
           db.db.prepare('UPDATE sync_schedules SET next_run_at=?,last_run_at=?,last_status=?,last_error=NULL,updated_at=? WHERE id=?')
             .run(nextAt, nowIso(), 'QUEUED', nowIso(), schedule.id);
         });
+        scheduleEvent('sync_schedule',schedule,runId,'QUEUED');
         syncs += 1;
       }
       try{await this.externalSeo.processDue();}catch{errors.push('falha no ciclo SEO externo');}
@@ -602,7 +615,7 @@ export class LocalService {
         is_active: number;
       }>('SELECT id, role, password_hash, password_salt, is_active FROM users WHERE email = ?', input.email.toLowerCase());
       if (!user || !verifyPassword(input.password, user.password_hash, user.password_salt)) {
-        this.audit(null, 'LOGIN_FAILED', 'user', null, 'DENIED', input.email);
+        this.audit(null, 'LOGIN_FAILED', 'user', null, 'DENIED', 'credenciais inválidas');
         return { ok: false, error: 'credenciais inválidas' };
       }
       if (!user.is_active) return { ok: false, error: 'usuário inativo' };
@@ -665,7 +678,7 @@ export class LocalService {
     }));
     this.register('control.audit.list',payload=>{
       const i=z.object({accountId:z.string().min(1).max(200).optional(),userId:z.string().min(1).max(200).optional(),method:z.string().min(1).max(100).optional(),correlationId:z.string().uuid().optional(),limit:z.number().int().min(1).max(200).default(100),beforeId:z.number().int().positive().optional()}).strict().parse(payload??{});
-      return db.rows("SELECT a.id,a.at,a.actor_user_id,a.actor_role,u.display_name actor_name,a.action,a.entity,a.entity_id,a.account_id,a.result,a.reason,a.correlation_id,CASE WHEN a.action='GROWTH_POLICY_SET' THEN a.before_json END before_json,CASE WHEN a.action='GROWTH_POLICY_SET' THEN a.after_json END after_json FROM audit_log a LEFT JOIN users u ON u.id=a.actor_user_id WHERE a.action IN ('IPC_COMMAND','GROWTH_POLICY_SET') AND (? IS NULL OR a.account_id=?) AND (? IS NULL OR a.actor_user_id=?) AND (? IS NULL OR a.entity_id=?) AND (? IS NULL OR a.correlation_id=?) AND (? IS NULL OR a.id<?) ORDER BY a.id DESC LIMIT ?",i.accountId??null,i.accountId??null,i.userId??null,i.userId??null,i.method??null,i.method??null,i.correlationId??null,i.correlationId??null,i.beforeId??null,i.beforeId??null,i.limit);
+      return db.rows("SELECT a.id,a.at,a.actor_user_id,a.actor_role,u.display_name actor_name,a.action,a.entity,a.entity_id,a.account_id,a.result,a.reason,a.correlation_id,CASE WHEN a.action='GROWTH_POLICY_SET' THEN a.before_json END before_json,CASE WHEN a.action IN ('GROWTH_POLICY_SET','SCHEDULE_COMMAND') THEN a.after_json END after_json FROM audit_log a LEFT JOIN users u ON u.id=a.actor_user_id WHERE a.action IN ('IPC_COMMAND','GROWTH_POLICY_SET','SCHEDULE_COMMAND') AND (? IS NULL OR a.account_id=?) AND (? IS NULL OR a.actor_user_id=?) AND (? IS NULL OR a.entity_id=?) AND (? IS NULL OR a.correlation_id=?) AND (? IS NULL OR a.id<?) ORDER BY a.id DESC LIMIT ?",i.accountId??null,i.accountId??null,i.userId??null,i.userId??null,i.method??null,i.method??null,i.correlationId??null,i.correlationId??null,i.beforeId??null,i.beforeId??null,i.limit);
     });
 
     // ------------------------------------------------------------ settings & gemini
