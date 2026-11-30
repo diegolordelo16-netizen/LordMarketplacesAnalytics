@@ -91,6 +91,7 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'control.policy.get': 'view_reports',
   'control.policy.set': 'manage_financial_limits',
   'control.audit.list': 'manage_backups',
+  'control.simulate': 'view_reports',
   'settings.get': 'view_reports',
   'settings.set': 'manage_financial_limits',
   'gemini.setKey': 'manage_gemini_key',
@@ -676,9 +677,18 @@ export class LocalService {
       db.db.prepare("INSERT INTO audit_log(at,actor_user_id,actor_role,action,entity,entity_id,account_id,result,before_json,after_json,correlation_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)").run(nowIso(),auth.userId,auth.role,'GROWTH_POLICY_SET','account',i.accountId,i.accountId,'OK',JSON.stringify(before),JSON.stringify({revision,policy:i.policy}),auth.correlationId??revision);
       return {ok:true,revision,policy:i.policy,updatedBy:auth.userId};
     }));
+    this.register('control.simulate',(payload,auth)=>{
+      const i=z.object({accountId:z.string().min(1).max(200),expectedRevision:z.string().uuid(),incrementalGmvCents:z.number().int().positive().max(1000000000),marginPct:z.number().finite().min(-100).max(100),extraCostCents:z.number().int().min(0).max(1000000000)}).strict().parse(payload);
+      const {policy,revision}=readGrowthPolicy(i.accountId);
+      if(revision!==i.expectedRevision||!moduleAllowed(policy,'simulator',3))throw Error('política alterada ou simulador desativado');
+      if(i.incrementalGmvCents>policy.maxProjectedGmvCents)throw Error('GMV simulado acima do teto da política');
+      const projectedProfitCents=Math.round(i.incrementalGmvCents*i.marginPct/100)-i.extraCostCents;
+      db.db.prepare("INSERT INTO audit_log(at,actor_user_id,actor_role,action,entity,entity_id,account_id,result,after_json,correlation_id) VALUES(?,?,?,?,?,?,?,?,?,?)").run(nowIso(),auth?.userId??null,auth?.role??null,'GROWTH_SIMULATE','account',i.accountId,i.accountId,'OK',JSON.stringify({revision,incrementalGmvCents:i.incrementalGmvCents,marginPct:i.marginPct,extraCostCents:i.extraCostCents,projectedProfitCents}),auth?.correlationId??randomUUID());
+      return {projectedProfitCents,classification:'MANUAL_ASSUMPTIONS',remoteWritesEnabled:false};
+    });
     this.register('control.audit.list',payload=>{
       const i=z.object({accountId:z.string().min(1).max(200).optional(),userId:z.string().min(1).max(200).optional(),method:z.string().min(1).max(100).optional(),correlationId:z.string().uuid().optional(),limit:z.number().int().min(1).max(200).default(100),beforeId:z.number().int().positive().optional()}).strict().parse(payload??{});
-      return db.rows("SELECT a.id,a.at,a.actor_user_id,a.actor_role,u.display_name actor_name,a.action,a.entity,a.entity_id,a.account_id,a.result,a.reason,a.correlation_id,CASE WHEN a.action='GROWTH_POLICY_SET' THEN a.before_json END before_json,CASE WHEN a.action IN ('GROWTH_POLICY_SET','SCHEDULE_COMMAND') THEN a.after_json END after_json FROM audit_log a LEFT JOIN users u ON u.id=a.actor_user_id WHERE a.action IN ('IPC_COMMAND','GROWTH_POLICY_SET','SCHEDULE_COMMAND') AND (? IS NULL OR a.account_id=?) AND (? IS NULL OR a.actor_user_id=?) AND (? IS NULL OR a.entity_id=?) AND (? IS NULL OR a.correlation_id=?) AND (? IS NULL OR a.id<?) ORDER BY a.id DESC LIMIT ?",i.accountId??null,i.accountId??null,i.userId??null,i.userId??null,i.method??null,i.method??null,i.correlationId??null,i.correlationId??null,i.beforeId??null,i.beforeId??null,i.limit);
+      return db.rows("SELECT a.id,a.at,a.actor_user_id,a.actor_role,u.display_name actor_name,a.action,a.entity,a.entity_id,a.account_id,a.result,a.reason,a.correlation_id,CASE WHEN a.action='GROWTH_POLICY_SET' THEN a.before_json END before_json,CASE WHEN a.action IN ('GROWTH_POLICY_SET','SCHEDULE_COMMAND','GROWTH_SIMULATE') THEN a.after_json END after_json FROM audit_log a LEFT JOIN users u ON u.id=a.actor_user_id WHERE a.action IN ('IPC_COMMAND','GROWTH_POLICY_SET','SCHEDULE_COMMAND','GROWTH_SIMULATE') AND (? IS NULL OR a.account_id=?) AND (? IS NULL OR a.actor_user_id=?) AND (? IS NULL OR a.entity_id=?) AND (? IS NULL OR a.correlation_id=?) AND (? IS NULL OR a.id<?) ORDER BY a.id DESC LIMIT ?",i.accountId??null,i.accountId??null,i.userId??null,i.userId??null,i.method??null,i.method??null,i.correlationId??null,i.correlationId??null,i.beforeId??null,i.beforeId??null,i.limit);
     });
 
     // ------------------------------------------------------------ settings & gemini
