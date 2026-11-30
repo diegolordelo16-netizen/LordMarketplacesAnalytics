@@ -1379,6 +1379,11 @@ describe('comparação de períodos e entidades', () => {
     const commandEvents=db.rows<{result:string;actor_user_id:string}>("SELECT result,actor_user_id FROM audit_log WHERE action='IPC_COMMAND' AND correlation_id=? ORDER BY id",policyEvents[0]!.correlation_id);
     expect(commandEvents.map(x=>x.result)).toEqual(['REQUESTED','STARTED','COMPLETED']);
     expect(commandEvents.every(x=>x.actor_user_id===policyEvents[0]!.actor_user_id)).toBe(true);
+    const controlRevision=(saved.result as any).revision;
+    const simulation={accountId,expectedRevision:controlRevision,incrementalGmvCents:100000,marginPct:30,extraCostCents:10000};
+    expect((await call('control.simulate',simulation)).result).toMatchObject({projectedProfitCents:20000,classification:'MANUAL_ASSUMPTIONS',remoteWritesEnabled:false});
+    expect((await call('control.simulate',{...simulation,incrementalGmvCents:policy.maxProjectedGmvCents+1})).ok).toBe(false);
+    expect(db.row("SELECT COUNT(*) n FROM audit_log WHERE action='GROWTH_SIMULATE' AND account_id=?",accountId)).toMatchObject({n:1});
     db.db.prepare('UPDATE listing_snapshots SET metrics_json=? WHERE id=?').run(JSON.stringify({gmv:6000,orders:60,visits:600,units:72,stockAvailable:120}),'verified-a');
     db.db.prepare('UPDATE listing_snapshots SET metrics_json=? WHERE id=?').run(JSON.stringify({gmv:10000,orders:100,visits:1000,units:120,stockAvailable:300}),'verified-b');
     expect((await call('kpi.compare.detail',payload)).result).toMatchObject({rows:[{revenueDrivers:{deltaCents:-400000,drivers:{trafficCents:-400000,conversionCents:0,ticketCents:0}},growthOpportunity:{underused:true,best:{kind:'TRAFFIC',incrementalGmvCents:100000},funnel:{visits:600,orders:60,conversionPct:10,impressions:null}}}]});
@@ -1410,6 +1415,7 @@ describe('comparação de períodos e entidades', () => {
     expect((await call('kpi.compare.detail',{...payload,accountId:undefined,sourceWindows:true})).ok).toBe(false);
     const currentControl=(await call('control.policy.get',{accountId})).result as any;
     expect((await call('control.policy.set',{accountId,expectedRevision:currentControl.revision,policy:{...currentControl.policy,paused:true},confirmed:true})).ok).toBe(true);
+    expect((await call('control.simulate',simulation)).ok).toBe(false);
     expect((await call('kpi.compare.detail',{...payload,sourceWindows:true})).ok).toBe(false);
     expect((await call('kpi.compare.detail',payload)).result).toMatchObject({rows:[{growthOpportunity:null,revenueDrivers:null,financialGrowth:null}]});
     const campaignAt='2025-01-14T22:00:00.000Z';
