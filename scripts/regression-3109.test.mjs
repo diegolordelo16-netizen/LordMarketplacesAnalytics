@@ -645,12 +645,14 @@ test('painel Growth utiliza o escopo da conta e preserva valores ausentes',async
   const calls=[];
   const ctx=vm.createContext({state:{accountId:'loja-b'},comparisonPreset:()=>['2025-01-08','2025-01-14','2025-01-01','2025-01-07'],api:async(method,payload)=>{
     calls.push([method,structuredClone(payload)]);
+    if(method==='control.policy.get')return {policy:{paused:false,days:7,modules:{funnel:{enabled:true,level:1}},recoveryPct:[25,50,100],minVisits:100,minOrders:10}};
     return {rows:[{id:'one',accountId:'loja-b',label:'Anúncio B',comparisonQuality:{comparable:true},growthOpportunity:{funnel:{visits:100,orders:10,conversionPct:10},scenarios:[],best:null},funnelDetails:{totalImpressions:200,checkout:12}},{id:'two',accountId:'loja-a',label:'Não exibir',comparisonQuality:{comparable:true},growthOpportunity:{funnel:{},scenarios:[]}}]};
   },card:(title,body)=>title+body,table:(headers,rows,empty)=>headers.join('|')+(rows.length?rows.join(''):empty),esc:String,num:v=>v==null?'—':String(v),pct:v=>v==null?'—':String(v)+'%',brl:String});
-  const start=dashboard.indexOf('async function viewGrowthOpportunities()'),end=dashboard.indexOf('const VIEWS = {',start);
+  const start=dashboard.indexOf('const CONTROL_MODULE_LABELS='),end=dashboard.indexOf('const VIEWS = {',start);
   const html=await vm.runInContext(dashboard.slice(start,end)+'\nviewGrowthOpportunities()',ctx);
-  assert.equal(calls[0][0],'kpi.compare.detail');
-  assert.equal(calls[0][1].accountId,'loja-b');
+  assert.equal(calls[0][0],'control.policy.get');
+  assert.equal(calls[1][0],'kpi.compare.detail');
+  assert.equal(calls[1][1].accountId,'loja-b');
   assert.match(html,/Anúncio B/);assert.doesNotMatch(html,/Não exibir/);
   assert.match(html,/<td>200<\/td>/);assert.match(html,/<td>12<\/td>/);
 });
