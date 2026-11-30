@@ -68,6 +68,7 @@ export const IPC_METHODS = [
   'control.policy.get',
   'control.policy.set',
   'control.audit.list',
+  'control.simulate',
   'settings.get',
   'settings.set',
   'gemini.setKey',
