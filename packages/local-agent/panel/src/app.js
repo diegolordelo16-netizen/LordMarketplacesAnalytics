@@ -1465,6 +1465,7 @@ async function viewGrowthOpportunities() {
   const rows = (Array.isArray(result?.rows)?result.rows:[]).filter(r=>r.accountId===accountId);
   const eligible = rows.filter(r=>r.comparisonQuality?.comparable===true && r.growthOpportunity);
   const candidates = eligible.filter(r=>r.growthOpportunity.best).sort((a,b)=>b.growthOpportunity.best.incrementalGmvCents-a.growthOpportunity.best.incrementalGmvCents);
+  const underusedRows=table(['Anúncio','Visitas atuais','Visitas anteriores','Conversão atual'],eligible.filter(r=>r.growthOpportunity.underused).slice(0,100).map(r=>'<tr><td>'+esc(r.label||r.id)+'</td><td>'+num(r.current?.metrics?.visits)+'</td><td>'+num(r.previous?.metrics?.visits)+'</td><td>'+pct(r.current?.metrics?.cvr)+'</td></tr>'),'Nenhum sinal de tráfego subaproveitado com evidência suficiente.');
   const financial = candidates.filter(r=>r.financialGrowth?.status==='HISTORICAL_SCENARIO').sort((a,b)=>b.financialGrowth.projectedProfitBeforeExtraActionCostCents-a.financialGrowth.projectedProfitBeforeExtraActionCostCents);
   const scenarioRows = eligible.flatMap(r=>(r.growthOpportunity.scenarios||[]).map(s=>({r,s})));
   const type = k=>k==='TRAFFIC'?'Tráfego':'Conversão';
@@ -1480,7 +1481,7 @@ async function viewGrowthOpportunities() {
     return '<tr><td>'+esc(r.label||r.id)+'</td><td>'+format(s.incrementalGmvCents)+'</td><td>'+pct(f.historicalProfitOverGmvPct)+'</td><td>'+format(f.projectedProfitBeforeExtraActionCostCents)+'</td><td>'+esc(f.sourceClass)+'</td><td>'+esc(f.projectedProfitBeforeExtraActionCostCents>0?'Avaliar custo adicional e estoque':'Não escalar com esta premissa')+'</td></tr>';
   }),'Sem cenários com receita líquida e custos conciliados no intervalo exato.');
   const missingFinancial=table(['Anúncio','Motivo'],candidates.filter(r=>r.financialGrowth?.status!=='HISTORICAL_SCENARIO').slice(0,100).map(r=>{
-    const reason={NO_RECORD:'Sem registro financeiro',CONFLICT:'Registros sobrepostos ou divergentes',INVALID_RECORD:'Custos ou origem inválidos',REVENUE_MISMATCH:'Receita líquida ausente ou divergente',NO_SCENARIO:'Sem cenário elegível'}[r.financialGrowth?.status]||'Sem evidência financeira';
+    const reason={NO_RECORD:'Sem registro financeiro',CONFLICT:'Registros sobrepostos ou divergentes',INVALID_RECORD:'Custos ou origem inválidos',REVENUE_MISMATCH:'Receita líquida ausente ou divergente',NO_SCENARIO:'Sem cenário elegível',BELOW_MIN_MARGIN:'Abaixo da margem histórica mínima'}[r.financialGrowth?.status]||'Sem evidência financeira';
     return '<tr><td>'+esc(r.label||r.id)+'</td><td>'+esc(reason)+'</td></tr>';
   }),'Nenhuma lacuna entre os candidatos.');
   const funnel = table(['Anúncio','Impressões totais','Impressões orgânicas','Impressões pagas','Visitas','Adições ao carrinho','Checkout iniciado','Pedidos','Pedidos/visitas'],eligible.slice(0,100).map(r=>{
@@ -1495,10 +1496,10 @@ async function viewGrowthOpportunities() {
     return '<tr><td>'+esc(r.label||r.id)+'</td><td>'+type(s.kind)+'</td><td>'+num(s.recoveryFraction*100)+'%</td><td>'+num(s.targetVisits)+'</td><td>'+pct(s.targetConversionPct)+'</td><td>'+num(s.incrementalOrders)+'</td><td>'+format(s.incrementalGmvCents)+'</td><td>'+esc(!g.best?'Capacidade não comprovada ou cenário conservador indisponível':s.stockLimited?'Limitado pelo estoque observado':'Sem limite atingido na observação')+'</td></tr>';
   }),'Sem cenários positivos com a amostra mínima.');
   const tableFinancialNote=()=>'<h3>Dados financeiros a completar</h3>'+missingFinancial+'<p class="muted small">Registros da loja inteira não substituem a conciliação do anúncio. Até 100 lacunas exibidas.</p><button class="btn" data-act="nav" data-view="finance">Abrir financeiro</button>';
-  return (growthEnabled(policy,'simulator',3)||growthEnabled(policy,'underused')?card('Radar de oportunidades — recuperação histórica',intro+'<p>Anúncios retornados: '+num(rows.length)+' · Comparáveis: '+num(eligible.length)+' · Priorizáveis: '+num(candidates.length)+'</p>'+radar+'<p class="muted small">Até 100 anúncios por maior GMV adicional no cenário configurado; escolhe somente uma alavanca por anúncio. Não soma alternativas, não recomenda investimento sem validar margem e custo.</p>'):'')
+  return (growthEnabled(policy,'underused')?card('Produtos subaproveitados',underusedRows):'')+(growthEnabled(policy,'simulator',3)?card('Radar de oportunidades — recuperação histórica',intro+'<p>Anúncios retornados: '+num(rows.length)+' · Comparáveis: '+num(eligible.length)+' · Priorizáveis: '+num(candidates.length)+'</p>'+radar+'<p class="muted small">Até 100 anúncios por maior GMV adicional no cenário configurado; escolhe somente uma alavanca por anúncio. Não soma alternativas, não recomenda investimento sem validar margem e custo.</p>'):'')
     +(growthEnabled(policy,'financial',3)?card('Priorização financeira — cenário histórico', '<p class="muted small">Até 100 resultados ordenados por lucro histórico projetado sobre GMV adicional no cenário configurado. A receita líquida deve coincidir com um registro único do mesmo anúncio e período; todos os custos devem estar confirmados. A proporção histórica inclui custos registrados e Ads históricos, não comprova margem incremental futura. Não desconta o custo extra da ação; valores negativos são preservados. Não autoriza investimento.</p>'+financialRows+tableFinancialNote()):'')
     +(growthEnabled(policy,'simulator',3)?card('Simulador por anúncio',scenarios+'<p class="muted small">Exibindo '+num(shown.length)+' de '+num(scenarioRows.length)+' alternativas. Tráfego e conversão são alternativas, não aditivas.</p>')
-    +card('Simulação de contribuição incremental', shown.length?'<div class="form-grid"><label>Cenário<select id="growth-scenario">'+option+'</select></label><label>Margem incremental estimada (%)<input id="growth-margin" type="number" min="-100" max="100" step="0.01" placeholder="Informe sua premissa"></label><label>Custo adicional da ação (R$)<input id="growth-cost" type="number" min="0" step="0.01" placeholder="Informe inclusive zero"></label></div><button class="btn" data-act="growth-evaluate">Calcular contribuição simulada</button><div id="growth-evaluation" aria-live="polite"></div><p class="muted small">Margem informada deve descontar custos variáveis incrementais, taxas, frete, tributos e devoluções; não duplicar custo da ação. Sem premissas, não estimar contribuição. Estoque deve ser revalidado antes de executar.</p>':'<p>Sem cenários para simular.</p>'):'')
+    +card('Simulação de contribuição incremental', shown.length?'<div class="form-grid"><label>Cenário<select id="growth-scenario" data-revision="'+esc(result?.policy?.revision||'')+'">'+option+'</select></label><label>Margem incremental estimada (%)<input id="growth-margin" type="number" min="-100" max="100" step="0.01" placeholder="Informe sua premissa"></label><label>Custo adicional da ação (R$)<input id="growth-cost" type="number" min="0" step="0.01" placeholder="Informe inclusive zero"></label></div><button class="btn" data-act="growth-evaluate">Calcular contribuição simulada</button><div id="growth-evaluation" aria-live="polite"></div><p class="muted small">Margem informada deve descontar custos variáveis incrementais, taxas, frete, tributos e devoluções; não duplicar custo da ação. Sem premissas, não estimar contribuição. Estoque deve ser revalidado antes de executar.</p>':'<p>Sem cenários para simular.</p>'):'')
     +(growthEnabled(policy,'funnel',1)?card('Raio-X do funil observado',funnel+'<p class="muted small">Até 100 anúncios. Impressões orgânicas e pagas e adições ao carrinho são exibidas separadamente apenas com evidência explícita do anúncio. Não somar impressões, inferir usuários únicos ou abandono. Impressões totais e checkout iniciado exigem rótulos específicos do anúncio; ausência permanece indisponível.</p>'):'');
 }
 
@@ -1696,14 +1697,16 @@ const ACTIONS = {
     host.innerHTML=table(['Quando','Usuário','Perfil','Comando','Resultado','Correlação','Revisão'],rows.map(r=>'<tr><td>'+dt(r.at)+'</td><td>'+esc(r.actor_name||r.actor_user_id||'Não autenticado')+'</td><td>'+esc(r.actor_role||'—')+'</td><td>'+esc(r.entity_id)+'</td><td>'+esc(r.result)+'</td><td>'+esc(r.correlation_id||'—')+'</td><td>'+(r.before_json||r.after_json?'<details><summary>Antes/depois</summary><pre>'+esc(r.before_json||'—')+'</pre><pre>'+esc(r.after_json||'—')+'</pre></details>':'—')+'</td></tr>'));
     initializeTables(host);
   },
-  'growth-evaluate': () => {
+  'growth-evaluate': async () => {
     const selected=$('#growth-scenario'),margin=$('#growth-margin'),cost=$('#growth-cost'),out=$('#growth-evaluation');
     if(!selected||!margin||!cost||!out)return;
     if(!selected.value||!margin.value.trim()||!cost.value.trim())throw Error('Informe cenário, margem e custo adicional.');
     const gmv=Number(selected.value), m=Number(margin.value), c=Number(cost.value);
     if(!Number.isSafeInteger(gmv)||gmv<=0||!Number.isFinite(m)||m<-100||m>100||!Number.isFinite(c)||c<0||!Number.isSafeInteger(Math.round(c*100)))throw Error('Premissas inválidas.');
-    const projected=Math.round(gmv*m/100)-Math.round(c*100);
-    if(!Number.isSafeInteger(projected))throw Error('Resultado fora do limite numérico.');
+    const accountId=state.accountId,revision=selected.dataset.revision;
+    const result=await api('control.simulate',{accountId,expectedRevision:revision,incrementalGmvCents:gmv,marginPct:m,extraCostCents:Math.round(c*100)});
+    if(!out.isConnected||state.accountId!==accountId)return;
+    const projected=result.projectedProfitCents;
     out.textContent='Contribuição incremental simulada: '+brl(projected)+' · '+(projected>0?'positiva nas premissas informadas':'não positiva nas premissas informadas')+'. Não é lucro realizado nem autorização para executar.';
   },
 
