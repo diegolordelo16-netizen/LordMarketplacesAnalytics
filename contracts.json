@@ -1,4 +1,7 @@
 {
+  "control.policy.get": {"accountId":"active account"},
+  "control.policy.set": {"accountId":"active account","expectedRevision":"uuid|null","policy":"validated Growth policy","confirmed":true},
+  "control.audit.list": {"accountId":"optional","userId":"optional","method":"optional","correlationId":"optional UUID","beforeId":"optional cursor","limit":"1..200"},
   "keyword.upsert": "term | marketplace | intent | language",
   "seo.external.research": {
     "accountId": "active account",
