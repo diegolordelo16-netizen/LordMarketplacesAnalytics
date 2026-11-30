@@ -1403,10 +1403,36 @@ async function viewProductOperations(){
       return '<tr><td>'+esc(r.proposal_kind)+'</td><td>'+esc(r.proposal_id)+'</td><td>'+dt(r.performed_at)+'</td><td>'+esc(r.evidence_reference)+'</td><td>'+check+'</td><td><button class="btn tiny" data-act="operation-measure" data-kind="'+esc(r.proposal_kind)+'" data-id="'+esc(r.proposal_id)+'">Medir antes/depois</button></td></tr>';
     }),'Nenhum relato humano.')+'<p class="muted small">A conferência registra o que a loja exibe após a operação. A medição exige janelas compatíveis.</p><div id="operation-measure-out" class="out" aria-live="polite"></div>');
 }
+const CONTROL_MODULE_LABELS={radar:'Radar de vendas perdidas',drivers:'Árvore de causas',simulator:'Simulador de crescimento',funnel:'Funil de vendas',underused:'Produtos subaproveitados',financial:'Priorização financeira'};
+const CONTROL_FIELDS=[['days','Dias por período'],['minVisits','Visitas mínimas'],['minOrders','Pedidos mínimos'],['minTrafficDropPct','Queda de tráfego mínima (%)'],['rankingPct','Recuperação usada no ranking (%)'],['maxProjectedGmvCents','Teto de GMV adicional por anúncio (centavos)'],['minHistoricalMarginPct','Lucro histórico / GMV mínimo (%)'],['maxListings','Máximo de anúncios retornados']];
+const growthEnabled=(policy,key,level=2)=>!policy.paused&&policy.modules[key]?.enabled&&policy.modules[key].level>=level;
+function growthDates(days,now=new Date()){
+  const today=Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),now.getUTCDate());
+  const day=n=>new Date(today+n*86400000).toISOString().slice(0,10);
+  return [day(-days),day(-1),day(-2*days),day(-days-1)];
+}
+function controlDisabled(){return card('Módulo desativado','<p>Ative e configure os módulos da loja no Control Center.</p><button class="btn" data-act="nav" data-view="controlCenter">Abrir configurações</button>');}
+function controlFields(p){
+  return '<label><input type="checkbox" id="control-paused" '+(p.paused?'checked':'')+'> Pausar Growth da loja</label>'
+  +Object.entries(CONTROL_MODULE_LABELS).map(([key,label])=>'<label>'+esc(label)+'<select id="control-mod-'+key+'">'+[[0,'Desativado'],[1,'Observador'],[2,'Analista'],[3,'Consultor']].map(([n,t])=>'<option value="'+n+'" '+(p.modules[key].level===n?'selected':'')+'>'+t+'</option>').join('')+'</select></label>').join('')
+  +CONTROL_FIELDS.map(([key,label])=>'<label>'+esc(label)+'<input type="number" step="any" id="control-'+key+'" value="'+esc(p[key])+'"></label>').join('')
+  +'<label>Cenários de recuperação (%) separados por vírgula<input id="control-recovery" value="'+esc(p.recoveryPct.join(','))+'"></label>';
+}
+async function viewControlCenter(){
+  const accountId=state.accountId;
+  if(!accountId)return card('Lord Control Center','<p>Selecione uma loja.</p>');
+  const result=await api('control.policy.get',{accountId});
+  const p=result.policy;
+  return card('Lord Control Center — Growth', '<p>Configuração por loja. Apenas níveis 0–3 são suportados; nenhuma escrita comercial será habilitada. Funil exige nível 1, radar/causas/subaproveitamento nível 2, simulação e ranking financeiro nível 3. Perfis são sugestões, não autorizações.</p><div id="control-editor" data-account="'+esc(accountId)+'" data-revision="'+esc(result.revision||'')+'"><label>Predefinição<select id="control-preset"><option value="conservative">Conservador</option><option value="balanced">Equilibrado</option><option value="expansion">Expansão controlada</option></select></label><button class="btn" data-act="control-preset">Aplicar parâmetros do perfil</button><div id="control-fields" class="form-grid">'+controlFields(p)+'</div><button class="btn" data-act="control-save">Salvar política da loja</button></div><p class="muted small">Revisão: '+esc(result.revision||'não configurado')+' · Último autor: '+esc(result.updatedBy||'—')+'. Apenas administrador pode salvar.</p>')
+  +card('Auditoria de comandos','<div class="form-grid"><label>Usuário (ID)<input id="control-audit-user"></label><label>Método<input id="control-audit-method"></label><label>Correlação (UUID)<input id="control-audit-correlation"></label></div><button class="btn" data-act="control-audit">Consultar auditoria desta loja</button><div id="control-audit-output"></div>');
+}
+
 async function viewRevenueRadar() {
   const accountId = state.accountId;
   if (!accountId) return card('Radar de vendas perdidas', '<p>Selecione uma loja para comparar seus anúncios.</p>');
-  const [primaryFrom,primaryTo,comparisonFrom,comparisonTo] = comparisonPreset('7');
+  const policy=(await api('control.policy.get',{accountId})).policy;
+  if(!growthEnabled(policy,'radar')&&!growthEnabled(policy,'drivers'))return controlDisabled();
+  const [primaryFrom,primaryTo,comparisonFrom,comparisonTo] = growthDates(policy.days);
   const result = await api('kpi.compare.detail', { accountId, groupBy:'listing',sourceWindows:true, primaryFrom,primaryTo,comparisonFrom,comparisonTo });
   const rows = Array.isArray(result?.rows) ? result.rows : [];
   const comparable = rows.filter(r => r.accountId === accountId && r.comparisonQuality?.comparable === true && Number.isSafeInteger(r.revenueDrivers?.deltaCents));
@@ -1432,7 +1458,9 @@ async function viewRevenueRadar() {
 async function viewGrowthOpportunities() {
   const accountId = state.accountId;
   if (!accountId) return card('Oportunidades de crescimento', '<p>Selecione uma loja para analisar seus anúncios.</p>');
-  const [primaryFrom,primaryTo,comparisonFrom,comparisonTo] = comparisonPreset('7');
+  const policy=(await api('control.policy.get',{accountId})).policy;
+  if(!['simulator','financial','underused','funnel'].some(key=>growthEnabled(policy,key,key==='funnel'?1:key==='underused'?2:3)))return controlDisabled();
+  const [primaryFrom,primaryTo,comparisonFrom,comparisonTo] = growthDates(policy.days);
   const result = await api('kpi.compare.detail', { accountId,groupBy:'listing',sourceWindows:true,primaryFrom,primaryTo,comparisonFrom,comparisonTo });
   const rows = (Array.isArray(result?.rows)?result.rows:[]).filter(r=>r.accountId===accountId);
   const eligible = rows.filter(r=>r.comparisonQuality?.comparable===true && r.growthOpportunity);
@@ -1442,7 +1470,7 @@ async function viewGrowthOpportunities() {
   const type = k=>k==='TRAFFIC'?'Tráfego':'Conversão';
   const format = n=>Number.isSafeInteger(n)?brl(n):'—';
   const period = '<p>Janelas comerciais encerradas (UTC): '+esc(primaryFrom)+' a '+esc(primaryTo)+' versus '+esc(comparisonFrom)+' a '+esc(comparisonTo)+'.</p>';
-  const intro = period+'<p class="muted small">Cenários de recuperação de 25%, 50% e 100% da diferença para o desempenho anterior do próprio anúncio; ticket atual constante, no mesmo intervalo de duração. Exige 100 visitas e 10 pedidos em cada período. Não é previsão nem lucro realizado. Estoque observado é histórico, não garantia de disponibilidade atual.</p>';
+  const intro = period+'<p class="muted small">Cenários configurados: '+esc(policy.recoveryPct.join(', '))+'% da diferença histórica; ticket atual constante. Exige '+num(policy.minVisits)+' visitas e '+num(policy.minOrders)+' pedidos por período. Não é previsão nem lucro realizado. Estoque observado é histórico, não garantia de disponibilidade atual.</p>';
   const radar = table(['Anúncio','Alavanca','Pedidos adicionais','GMV adicional simulado','Estoque observado','Sinal'],candidates.slice(0,100).map(r=>{
     const g=r.growthOpportunity,s=g.best;
     return '<tr><td>'+esc(r.label||r.id)+'</td><td>'+type(s.kind)+'</td><td>'+num(s.incrementalOrders)+'</td><td>'+format(s.incrementalGmvCents)+'</td><td>'+num(g.stockObserved)+'</td><td>'+esc(g.underused?'Tráfego subaproveitado':'Recuperação a investigar')+'</td></tr>';
@@ -1456,7 +1484,7 @@ async function viewGrowthOpportunities() {
     return '<tr><td>'+esc(r.label||r.id)+'</td><td>'+esc(reason)+'</td></tr>';
   }),'Nenhuma lacuna entre os candidatos.');
   const funnel = table(['Anúncio','Impressões totais','Impressões orgânicas','Impressões pagas','Visitas','Adições ao carrinho','Checkout iniciado','Pedidos','Pedidos/visitas'],eligible.slice(0,100).map(r=>{
-    const f=r.growthOpportunity.funnel;
+    const f=r.growthOpportunity.funnel||{};
     const d=r.funnelDetails||{};
     return '<tr><td>'+esc(r.label||r.id)+'</td><td>'+num(d.totalImpressions)+'</td><td>'+num(d.organicImpressions)+'</td><td>'+num(d.paidImpressions)+'</td><td>'+num(f.visits)+'</td><td>'+num(d.addToCart)+'</td><td>'+num(d.checkout)+'</td><td>'+num(f.orders)+'</td><td>'+pct(f.conversionPct)+'</td></tr>';
   }),'Sem observações com janelas compatíveis.');
@@ -1467,14 +1495,15 @@ async function viewGrowthOpportunities() {
     return '<tr><td>'+esc(r.label||r.id)+'</td><td>'+type(s.kind)+'</td><td>'+num(s.recoveryFraction*100)+'%</td><td>'+num(s.targetVisits)+'</td><td>'+pct(s.targetConversionPct)+'</td><td>'+num(s.incrementalOrders)+'</td><td>'+format(s.incrementalGmvCents)+'</td><td>'+esc(!g.best?'Capacidade não comprovada ou cenário conservador indisponível':s.stockLimited?'Limitado pelo estoque observado':'Sem limite atingido na observação')+'</td></tr>';
   }),'Sem cenários positivos com a amostra mínima.');
   const tableFinancialNote=()=>'<h3>Dados financeiros a completar</h3>'+missingFinancial+'<p class="muted small">Registros da loja inteira não substituem a conciliação do anúncio. Até 100 lacunas exibidas.</p><button class="btn" data-act="nav" data-view="finance">Abrir financeiro</button>';
-  return card('Radar de oportunidades — recuperação histórica',intro+'<p>Anúncios retornados: '+num(rows.length)+' · Comparáveis: '+num(eligible.length)+' · Priorizáveis: '+num(candidates.length)+'</p>'+radar+'<p class="muted small">Até 100 anúncios por maior GMV adicional no cenário conservador de 25%; escolhe somente uma alavanca por anúncio. Não soma alternativas, não recomenda investimento sem validar margem e custo.</p>')
-    +card('Priorização financeira — cenário histórico', '<p class="muted small">Até 100 resultados ordenados por lucro histórico projetado sobre GMV adicional no cenário de 25%. A receita líquida deve coincidir com um registro único do mesmo anúncio e período; todos os custos devem estar confirmados. A proporção histórica inclui custos registrados e Ads históricos, não comprova margem incremental futura. Não desconta o custo extra da ação; valores negativos são preservados. Não autoriza investimento.</p>'+financialRows+tableFinancialNote())
-    +card('Simulador por anúncio',scenarios+'<p class="muted small">Exibindo '+num(shown.length)+' de '+num(scenarioRows.length)+' alternativas. Tráfego e conversão são alternativas, não aditivas.</p>')
-    +card('Simulação de contribuição incremental', shown.length?'<div class="form-grid"><label>Cenário<select id="growth-scenario">'+option+'</select></label><label>Margem incremental estimada (%)<input id="growth-margin" type="number" min="-100" max="100" step="0.01" placeholder="Informe sua premissa"></label><label>Custo adicional da ação (R$)<input id="growth-cost" type="number" min="0" step="0.01" placeholder="Informe inclusive zero"></label></div><button class="btn" data-act="growth-evaluate">Calcular contribuição simulada</button><div id="growth-evaluation" aria-live="polite"></div><p class="muted small">Margem informada deve descontar custos variáveis incrementais, taxas, frete, tributos e devoluções; não duplicar custo da ação. Sem premissas, não estimar contribuição. Estoque deve ser revalidado antes de executar.</p>':'<p>Sem cenários para simular.</p>')
-    +card('Raio-X do funil observado',funnel+'<p class="muted small">Até 100 anúncios. Impressões orgânicas e pagas e adições ao carrinho são exibidas separadamente apenas com evidência explícita do anúncio. Não somar impressões, inferir usuários únicos ou abandono. Impressões totais e checkout iniciado exigem rótulos específicos do anúncio; ausência permanece indisponível.</p>');
+  return (growthEnabled(policy,'simulator',3)||growthEnabled(policy,'underused')?card('Radar de oportunidades — recuperação histórica',intro+'<p>Anúncios retornados: '+num(rows.length)+' · Comparáveis: '+num(eligible.length)+' · Priorizáveis: '+num(candidates.length)+'</p>'+radar+'<p class="muted small">Até 100 anúncios por maior GMV adicional no cenário configurado; escolhe somente uma alavanca por anúncio. Não soma alternativas, não recomenda investimento sem validar margem e custo.</p>'):'')
+    +(growthEnabled(policy,'financial',3)?card('Priorização financeira — cenário histórico', '<p class="muted small">Até 100 resultados ordenados por lucro histórico projetado sobre GMV adicional no cenário configurado. A receita líquida deve coincidir com um registro único do mesmo anúncio e período; todos os custos devem estar confirmados. A proporção histórica inclui custos registrados e Ads históricos, não comprova margem incremental futura. Não desconta o custo extra da ação; valores negativos são preservados. Não autoriza investimento.</p>'+financialRows+tableFinancialNote()):'')
+    +(growthEnabled(policy,'simulator',3)?card('Simulador por anúncio',scenarios+'<p class="muted small">Exibindo '+num(shown.length)+' de '+num(scenarioRows.length)+' alternativas. Tráfego e conversão são alternativas, não aditivas.</p>')
+    +card('Simulação de contribuição incremental', shown.length?'<div class="form-grid"><label>Cenário<select id="growth-scenario">'+option+'</select></label><label>Margem incremental estimada (%)<input id="growth-margin" type="number" min="-100" max="100" step="0.01" placeholder="Informe sua premissa"></label><label>Custo adicional da ação (R$)<input id="growth-cost" type="number" min="0" step="0.01" placeholder="Informe inclusive zero"></label></div><button class="btn" data-act="growth-evaluate">Calcular contribuição simulada</button><div id="growth-evaluation" aria-live="polite"></div><p class="muted small">Margem informada deve descontar custos variáveis incrementais, taxas, frete, tributos e devoluções; não duplicar custo da ação. Sem premissas, não estimar contribuição. Estoque deve ser revalidado antes de executar.</p>':'<p>Sem cenários para simular.</p>'):'')
+    +(growthEnabled(policy,'funnel',1)?card('Raio-X do funil observado',funnel+'<p class="muted small">Até 100 anúncios. Impressões orgânicas e pagas e adições ao carrinho são exibidas separadamente apenas com evidência explícita do anúncio. Não somar impressões, inferir usuários únicos ou abandono. Impressões totais e checkout iniciado exigem rótulos específicos do anúncio; ausência permanece indisponível.</p>'):'');
 }
 
 const VIEWS = {
+  controlCenter: { label:'Lord Control Center', icon:'⚙', render:viewControlCenter },
   growthOpportunities: { label: 'Oportunidades de crescimento', icon: '↗', render: viewGrowthOpportunities },
   revenueRadar: { label: 'Radar de vendas perdidas', icon: '◎', render: viewRevenueRadar },
   exec: { label: 'Visão executiva', icon: '◧', render: viewExec },
@@ -1640,6 +1669,33 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'control-preset':async()=>{
+    const editor=$('#control-editor'),accountId=state.accountId;
+    if(!editor||editor.dataset.account!==accountId)return;
+    const name=$('#control-preset').value;
+    const result=await api('control.policy.get',{accountId});
+    if(!editor.isConnected||state.accountId!==accountId)return;
+    const p=result.presets[name];if(!p)throw Error('Perfil inválido');
+    for(const [key] of CONTROL_FIELDS)$('#control-'+key).value=p[key];
+    $('#control-recovery').value=p.recoveryPct.join(',');
+  },
+  'control-save':async()=>{
+    const editor=$('#control-editor'),accountId=state.accountId;
+    if(!editor||editor.dataset.account!==accountId)throw Error('Loja mudou');
+    const policy={paused:$('#control-paused').checked,modules:{},recoveryPct:$('#control-recovery').value.split(',').map(v=>v.trim()===''?NaN:Number(v))};
+    for(const key of Object.keys(CONTROL_MODULE_LABELS)){const level=Number($('#control-mod-'+key).value);policy.modules[key]={enabled:level>0,level};}
+    for(const [key] of CONTROL_FIELDS){const value=$('#control-'+key).value;policy[key]=value.trim()===''?NaN:Number(value);}
+    if(!confirm('Salvar política Growth para a loja selecionada?'))return;
+    await api('control.policy.set',{accountId,expectedRevision:editor.dataset.revision||null,policy,confirmed:true});
+    if(editor.isConnected&&state.accountId===accountId){toast('Política registrada com autoria.');await renderView();}
+  },
+  'control-audit':async()=>{
+    const accountId=state.accountId,host=$('#control-audit-output');
+    const rows=await api('control.audit.list',{accountId,userId:$('#control-audit-user').value.trim()||undefined,method:$('#control-audit-method').value.trim()||undefined,correlationId:$('#control-audit-correlation').value.trim()||undefined,limit:100});
+    if(!host?.isConnected||state.accountId!==accountId)return;
+    host.innerHTML=table(['Quando','Usuário','Perfil','Comando','Resultado','Correlação','Revisão'],rows.map(r=>'<tr><td>'+dt(r.at)+'</td><td>'+esc(r.actor_name||r.actor_user_id||'Não autenticado')+'</td><td>'+esc(r.actor_role||'—')+'</td><td>'+esc(r.entity_id)+'</td><td>'+esc(r.result)+'</td><td>'+esc(r.correlation_id||'—')+'</td><td>'+(r.before_json||r.after_json?'<details><summary>Antes/depois</summary><pre>'+esc(r.before_json||'—')+'</pre><pre>'+esc(r.after_json||'—')+'</pre></details>':'—')+'</td></tr>'));
+    initializeTables(host);
+  },
   'growth-evaluate': () => {
     const selected=$('#growth-scenario'),margin=$('#growth-margin'),cost=$('#growth-cost'),out=$('#growth-evaluation');
     if(!selected||!margin||!cost||!out)return;
