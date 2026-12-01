@@ -411,10 +411,10 @@ export class LocalService {
             const nextAt=nextOccurrence(schedule.next_run_at,schedule.cadence,schedule.interval_minutes,new Date());
             db.db.prepare("INSERT INTO analysis_schedule_runs (id,schedule_id,started_at,finished_at,status,result_json,duration_ms) VALUES (?,?,?,?,'COMPLETED',?,?)").run(runId,schedule.id,new Date(started).toISOString(),nowIso(),resultJson,Date.now()-started);
             db.db.prepare('UPDATE analysis_schedules SET last_run_at=?,last_status=?,last_error=NULL,next_run_at=?,consecutive_failures=0,updated_at=? WHERE id=?').run(nowIso(),'COMPLETED',nextAt,nowIso(),schedule.id);
+            scheduleEvent('analysis_schedule',schedule,runId,'COMPLETED');
             return true;
           });
           if(!completed){scheduleEvent('analysis_schedule',schedule,runId,'SKIPPED');continue;}
-          scheduleEvent('analysis_schedule',schedule,runId,'COMPLETED');
           analyses += 1;
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
@@ -472,8 +472,8 @@ export class LocalService {
             pages.forEach((page,index)=>insert.run(runId,index,page));
             const nextAt=nextOccurrence(schedule.next_run_at,schedule.cadence,schedule.interval_minutes,new Date());
             db.db.prepare('UPDATE report_schedules SET last_run_at=?,last_status=?,last_error=NULL,next_run_at=?,consecutive_failures=0,updated_at=? WHERE id=?').run(generatedAt,'COMPLETED',nextAt,generatedAt,schedule.id);
+            scheduleEvent('report_schedule',schedule,runId,'COMPLETED');
           });
-          scheduleEvent('report_schedule',schedule,runId,'COMPLETED');
           reports += 1;
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
@@ -519,8 +519,8 @@ export class LocalService {
               .run(runId, schedule.id, schedule.next_run_at, nowIso(), error);
             db.db.prepare('UPDATE sync_schedules SET next_run_at=?,last_run_at=?,last_status=?,last_error=?,updated_at=? WHERE id=?')
               .run(nextAt, nowIso(), 'FAILED', error, nowIso(), schedule.id);
+            scheduleEvent('sync_schedule',schedule,runId,'FAILED');
           });
-          scheduleEvent('sync_schedule',schedule,runId,'FAILED');
           errors.push(`sync schedule ${schedule.id}: ${error}`);
           syncs += 1;
           continue;
@@ -535,8 +535,8 @@ export class LocalService {
             .run(runId, schedule.id, batchId, schedule.next_run_at, JSON.stringify({ accountCount: accounts.length }));
           db.db.prepare('UPDATE sync_schedules SET next_run_at=?,last_run_at=?,last_status=?,last_error=NULL,updated_at=? WHERE id=?')
             .run(nextAt, nowIso(), 'QUEUED', nowIso(), schedule.id);
+          scheduleEvent('sync_schedule',schedule,runId,'QUEUED');
         });
-        scheduleEvent('sync_schedule',schedule,runId,'QUEUED');
         syncs += 1;
       }
       try{await this.externalSeo.processDue();}catch{errors.push('falha no ciclo SEO externo');}
@@ -1291,8 +1291,8 @@ export class LocalService {
       const control=i.accountId&&i.groupBy==='listing'?readGrowthPolicy(i.accountId):null;
       const policy=control?.policy;
       const allowed=(module:typeof GROWTH_MODULES[number],min=2)=>!!policy&&primary.days===policy.days&&comparison.days===policy.days&&moduleAllowed(policy,module,min);
-      if(i.sourceWindows&&policy&&!GROWTH_MODULES.some(key=>allowed(key,key==='simulator'||key==='financial'?3:key==='funnel'?1:2)))throw Error('Growth pausado ou sem módulos autorizados: configure a loja no Control Center');
       if(i.sourceWindows&&policy&&(primary.days!==policy.days||comparison.days!==policy.days))throw Error('período diverge da política Growth da loja');
+      if(i.sourceWindows&&policy&&!GROWTH_MODULES.some(key=>allowed(key,key==='simulator'||key==='financial'?3:key==='funnel'?1:2)))throw Error('Growth pausado ou sem módulos autorizados: configure a loja no Control Center');
       const queryNow=nowIso();
       if(i.sourceWindows&&(primary.end>=queryNow||comparison.end>=queryNow))throw new Error('janelas comerciais precisam estar encerradas');
       const sourceWindowMatches=(row:{source_class:string;evidence_json:string;captured_at:string},from:string,to:string)=>{
@@ -4936,18 +4936,21 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
       return { id: req.id, ok: false, protocolVersion: 1, error: { code: 'NOT_FOUND', message: `método ${req.method} inexistente` } };
     }
 
-    const resolved = req.token ? this.resolveSession(req.token) : null;
+    let resolved:AuthContext|null;
+    try{resolved=req.token?this.resolveSession(req.token):null;}catch{return {id:req.id,ok:false,protocolVersion:1,error:{code:'AUTH_UNAVAILABLE',message:'autenticação indisponível; comando não executado'}};}
     const correlation=randomUUID();
     const auth=resolved?{...resolved,correlationId:correlation}:null;
     // Scope is only a requested account, verified to exist; actor comes solely from the authenticated session.
     const rawScope=req.payload&&typeof req.payload==='object'?(req.payload as Record<string,unknown>).accountId:null;
-    const accountId=typeof rawScope==='string'&&rawScope.length<=200&&this.deps.db.row('SELECT id FROM accounts WHERE id=?',rawScope)?rawScope:null;
+    let accountId:string|null=null;
+    try{if(typeof rawScope==='string'&&rawScope.length<=200&&this.deps.db.row('SELECT id FROM accounts WHERE id=?',rawScope))accountId=rawScope;}catch{return {id:req.id,ok:false,protocolVersion:1,error:{code:'AUDIT_UNAVAILABLE',message:'escopo de auditoria indisponível; comando não executado'}};}
     const tracked=!PUBLIC_METHODS.has(req.method);
     const commandEvent=(result:string,reason?:string)=>{
       if(!tracked)return;
       this.deps.db.db.prepare('INSERT INTO audit_log(at,actor_user_id,actor_role,action,entity,entity_id,account_id,result,reason,correlation_id) VALUES(?,?,?,?,?,?,?,?,?,?)').run(nowIso(),auth?.userId??null,auth?.role??null,'IPC_COMMAND','ipc',req.method,accountId,result,reason??null,correlation);
     };
     try{commandEvent('REQUESTED');}catch{return {id:req.id,ok:false,protocolVersion:1,error:{code:'AUDIT_UNAVAILABLE',message:'auditoria indisponível; comando não executado'}};}
+    try {
     if (!PUBLIC_METHODS.has(req.method)) {
       if (!auth) {
         commandEvent('DENIED','SESSION_REQUIRED');
@@ -4968,6 +4971,7 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
       }
     }
 
+    } catch {return {id:req.id,ok:false,protocolVersion:1,error:{code:'AUDIT_UNAVAILABLE',message:'auditoria de autorização indisponível; comando não executado'}};}
     try {
       commandEvent('STARTED');
       const result = await handler(req.payload, auth);
