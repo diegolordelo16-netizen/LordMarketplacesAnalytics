@@ -53,6 +53,7 @@ import { emergencySchema, restrictionRecordSchema, restrictionsSchema, RESTRICTA
 import { createAuditCheckpoint, verifyAuditCheckpoint } from './control/audit-checkpoint';
 import { scopeSchema, scopeRuleSchema, scopeRecordSchema, scopeKey, scopeRecords, effectiveScope, reserveScopedAction, type Scope, type OperationScope } from './control/scoped-limits';
 import { defaultHealthThresholds, healthThresholdSchema, systemHealth } from './control/system-health';
+import { aiLimitSchema, aiLimitKey, readAiLimits, effectiveAiLimits } from './control/ai-limits';
 
 const nowIso = () => new Date().toISOString();
 function canonicalJson(value: unknown): string {
@@ -99,6 +100,8 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'control.user.set': 'manage_users',
   'control.policy.history': 'manage_financial_limits',
   'control.policy.restore': 'manage_financial_limits',
+  'control.ai.get': 'manage_financial_limits',
+  'control.ai.set': 'manage_financial_limits',
   'control.health.get': 'manage_backups',
   'control.health.set': 'manage_backups',
   'control.scope.list': 'manage_financial_limits',
@@ -742,6 +745,21 @@ export class LocalService {
       controlRevision(auth,'CONTROL_USER_SET','user',i.userId,before,after);
       return {ok:true,...after};
     }));
+    this.register('control.ai.get',payload=>{
+      const i=z.object({accountId:z.string().min(1).max(200).nullable().default(null)}).strict().parse(payload??{});
+      if(i.accountId&&!db.row('SELECT id FROM accounts WHERE id=? AND is_active=1',i.accountId))throw Error('conta ativa necessária');
+      return {...readAiLimits(db,i.accountId),effective:effectiveAiLimits(db,i.accountId),scope:i.accountId?'ACCOUNT':'INSTALLATION',costIsEstimate:true};
+    });
+    this.register('control.ai.set',(payload,auth)=>db.transaction(()=>{
+      if(auth?.role!=='super_admin')throw Error('super_admin necessário');
+      const i=z.object({accountId:z.string().min(1).max(200).nullable(),expectedRevision:z.string().uuid().nullable(),limits:aiLimitSchema,confirmed:z.literal(true)}).strict().parse(payload);
+      if(i.accountId&&!db.row('SELECT id FROM accounts WHERE id=? AND is_active=1',i.accountId))throw Error('conta ativa necessária');
+      const before=readAiLimits(db,i.accountId);if(before.revision!==i.expectedRevision)throw Error('revisão alterada');
+      const after={revision:randomUUID(),limits:i.limits};
+      saveControlSetting(aiLimitKey(i.accountId),after,auth.userId);
+      controlRevision(auth,'CONTROL_AI_SET','ai_policy',i.accountId,before,after,i.accountId);
+      return {...after,effective:effectiveAiLimits(db,i.accountId)};
+    }));
     const readHealthThresholds=()=>{
       const row=db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?','lord_control:health');
       return row?z.object({revision:z.string().uuid(),thresholds:healthThresholdSchema}).strict().parse(JSON.parse(row.value_json)):{revision:null,thresholds:defaultHealthThresholds()};
@@ -881,7 +899,7 @@ export class LocalService {
     this.register('control.audit.list',payload=>{
       const i=z.object({accountId:z.string().min(1).max(200).optional(),userId:z.string().min(1).max(200).optional(),method:z.string().min(1).max(100).optional(),result:z.string().min(1).max(80).optional(),from:z.string().datetime().optional(),to:z.string().datetime().optional(),correlationId:z.string().uuid().optional(),limit:z.number().int().min(1).max(200).default(100),beforeId:z.number().int().positive().optional()}).strict().parse(payload??{});
       if(i.from&&i.to&&i.from>i.to)throw Error('período inválido');
-      return db.rows("SELECT a.id,a.at,a.actor_user_id,a.actor_role,u.display_name actor_name,a.action,a.entity,a.entity_id,a.account_id,a.result,a.reason,a.correlation_id,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET') THEN a.before_json END before_json,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_ACTION_RESERVED','SCHEDULE_COMMAND','GROWTH_SIMULATE') THEN a.after_json END after_json FROM audit_log a LEFT JOIN users u ON u.id=a.actor_user_id WHERE a.action IN ('IPC_COMMAND','GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_ACTION_RESERVED','SCHEDULE_COMMAND','GROWTH_SIMULATE') AND (? IS NULL OR a.account_id=?) AND (? IS NULL OR a.actor_user_id=? OR (a.action='SCHEDULE_COMMAND' AND json_extract(a.after_json,'$.initiatorUserId')=?)) AND (? IS NULL OR a.entity_id=? OR a.action=?) AND (? IS NULL OR a.result=?) AND (? IS NULL OR a.at>=?) AND (? IS NULL OR a.at<=?) AND (? IS NULL OR a.correlation_id=?) AND (? IS NULL OR a.id<?) ORDER BY a.id DESC LIMIT ?",i.accountId??null,i.accountId??null,i.userId??null,i.userId??null,i.userId??null,i.method??null,i.method??null,i.method??null,i.result??null,i.result??null,i.from??null,i.from??null,i.to??null,i.to??null,i.correlationId??null,i.correlationId??null,i.beforeId??null,i.beforeId??null,i.limit);
+      return db.rows("SELECT a.id,a.at,a.actor_user_id,a.actor_role,u.display_name actor_name,a.action,a.entity,a.entity_id,a.account_id,a.result,a.reason,a.correlation_id,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_AI_SET') THEN a.before_json END before_json,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_AI_SET','CONTROL_ACTION_RESERVED','SCHEDULE_COMMAND','GROWTH_SIMULATE') THEN a.after_json END after_json FROM audit_log a LEFT JOIN users u ON u.id=a.actor_user_id WHERE a.action IN ('IPC_COMMAND','GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_AI_SET','CONTROL_ACTION_RESERVED','SCHEDULE_COMMAND','GROWTH_SIMULATE') AND (? IS NULL OR a.account_id=?) AND (? IS NULL OR a.actor_user_id=? OR (a.action IN ('SCHEDULE_COMMAND','CONTROL_ACTION_RESERVED') AND json_extract(a.after_json,'$.initiatorUserId')=?)) AND (? IS NULL OR a.entity_id=? OR a.action=?) AND (? IS NULL OR a.result=?) AND (? IS NULL OR a.at>=?) AND (? IS NULL OR a.at<=?) AND (? IS NULL OR a.correlation_id=?) AND (? IS NULL OR a.id<?) ORDER BY a.id DESC LIMIT ?",i.accountId??null,i.accountId??null,i.userId??null,i.userId??null,i.userId??null,i.method??null,i.method??null,i.method??null,i.result??null,i.result??null,i.from??null,i.from??null,i.to??null,i.to??null,i.correlationId??null,i.correlationId??null,i.beforeId??null,i.beforeId??null,i.limit);
     });
 
     // ------------------------------------------------------------ settings & gemini
