@@ -54,6 +54,7 @@ import { createAuditCheckpoint, verifyAuditCheckpoint } from './control/audit-ch
 import { scopeSchema, scopeRuleSchema, scopeRecordSchema, scopeKey, scopeRecords, effectiveScope, matchesScope, reserveScopedAction, type Scope, type OperationScope } from './control/scoped-limits';
 import { defaultHealthThresholds, healthThresholdSchema, systemHealth } from './control/system-health';
 import { monitorSchema,readMonitor,monitorStatus,runMonitor } from './control/continuous-monitor';
+import { learningPolicySchema,learningKey,readLearningPolicy,observedLearning,learningActionKey } from './control/observed-learning';
 import { aiLimitSchema, aiLimitKey, readAiLimits, effectiveAiLimits } from './control/ai-limits';
 
 const nowIso = () => new Date().toISOString();
@@ -104,6 +105,9 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'control.ai.get': 'manage_financial_limits',
   'control.ai.set': 'manage_financial_limits',
   'control.browser.preflight': 'manage_accounts',
+  'control.learning.get': 'view_reports',
+  'control.learning.set': 'manage_financial_limits',
+  'control.learning.report': 'view_reports',
   'control.monitor.get': 'manage_backups',
   'control.monitor.set': 'manage_backups',
   'control.monitor.run': 'manage_backups',
@@ -776,6 +780,26 @@ export class LocalService {
       controlRevision(auth,'CONTROL_AI_SET','ai_policy',i.accountId,before,after,i.accountId);
       return {...after,effective:effectiveAiLimits(db,i.accountId)};
     }));
+    const learningAccount=(accountId:string)=>{if(!db.row('SELECT id FROM accounts WHERE id=? AND is_active=1',accountId))throw Error('conta ativa necessária');};
+    this.register('control.learning.get',payload=>{
+      const i=z.object({accountId:z.string().min(1).max(200)}).strict().parse(payload);learningAccount(i.accountId);
+      return readLearningPolicy(db,i.accountId);
+    });
+    this.register('control.learning.set',(payload,auth)=>db.transaction(()=>{
+      if(auth?.role!=='super_admin')throw Error('super_admin necessário');
+      const i=z.object({accountId:z.string().min(1).max(200),expectedRevision:z.string().uuid().nullable(),policy:learningPolicySchema,confirmed:z.literal(true)}).strict().parse(payload);learningAccount(i.accountId);
+      const before=readLearningPolicy(db,i.accountId);if(before.revision!==i.expectedRevision)throw Error('revisão alterada');
+      const after={revision:randomUUID(),policy:i.policy};
+      saveControlSetting(learningKey(i.accountId),after,auth.userId);
+      controlRevision(auth,'CONTROL_LEARNING_SET','account',i.accountId,before,after,i.accountId);
+      return after;
+    }));
+    this.register('control.learning.report',payload=>{
+      const i=z.object({accountId:z.string().min(1).max(200),offset:z.number().int().min(0).max(50000).default(0),limit:z.number().int().min(1).max(200).default(100)}).strict().parse(payload);
+      learningAccount(i.accountId);
+      const result=observedLearning(db,i.accountId,readLearningPolicy(db,i.accountId).policy);
+      return {...result,totalGroups:result.groups.length,groups:result.groups.slice(i.offset,i.offset+i.limit)};
+    });
     this.register('control.monitor.get',()=>monitorStatus(db));
     this.register('control.monitor.set',(payload,auth)=>db.transaction(()=>{
       if(auth?.role!=='super_admin')throw Error('super_admin necessário');
@@ -991,7 +1015,7 @@ export class LocalService {
     this.register('control.audit.list',payload=>{
       const i=z.object({accountId:z.string().min(1).max(200).optional(),userId:z.string().min(1).max(200).optional(),method:z.string().min(1).max(100).optional(),result:z.string().min(1).max(80).optional(),from:z.string().datetime().optional(),to:z.string().datetime().optional(),correlationId:z.string().uuid().optional(),limit:z.number().int().min(1).max(200).default(100),beforeId:z.number().int().positive().optional()}).strict().parse(payload??{});
       if(i.from&&i.to&&i.from>i.to)throw Error('período inválido');
-      return db.rows("SELECT a.id,a.at,a.actor_user_id,a.actor_role,u.display_name actor_name,a.action,a.entity,a.entity_id,a.account_id,a.result,a.reason,a.correlation_id,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_MONITOR_SET','CONTROL_AI_SET') THEN a.before_json END before_json,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_MONITOR_SET','CONTROL_AI_SET','CONTROL_ACTION_RESERVED','CONTROL_BROWSER_CLICK','SCHEDULE_COMMAND','CONTROL_MONITOR_RUN','GROWTH_SIMULATE') THEN a.after_json END after_json FROM audit_log a LEFT JOIN users u ON u.id=a.actor_user_id WHERE a.action IN ('IPC_COMMAND','GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_MONITOR_SET','CONTROL_AI_SET','CONTROL_ACTION_RESERVED','CONTROL_BROWSER_CLICK','SCHEDULE_COMMAND','CONTROL_MONITOR_RUN','GROWTH_SIMULATE') AND (? IS NULL OR a.account_id=?) AND (? IS NULL OR a.actor_user_id=? OR (a.action IN ('SCHEDULE_COMMAND','CONTROL_ACTION_RESERVED','CONTROL_MONITOR_RUN') AND json_extract(a.after_json,'$.initiatorUserId')=?)) AND (? IS NULL OR a.entity_id=? OR a.action=?) AND (? IS NULL OR a.result=?) AND (? IS NULL OR a.at>=?) AND (? IS NULL OR a.at<=?) AND (? IS NULL OR a.correlation_id=?) AND (? IS NULL OR a.id<?) ORDER BY a.id DESC LIMIT ?",i.accountId??null,i.accountId??null,i.userId??null,i.userId??null,i.userId??null,i.method??null,i.method??null,i.method??null,i.result??null,i.result??null,i.from??null,i.from??null,i.to??null,i.to??null,i.correlationId??null,i.correlationId??null,i.beforeId??null,i.beforeId??null,i.limit);
+      return db.rows("SELECT a.id,a.at,a.actor_user_id,a.actor_role,u.display_name actor_name,a.action,a.entity,a.entity_id,a.account_id,a.result,a.reason,a.correlation_id,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_MONITOR_SET','CONTROL_LEARNING_SET','CONTROL_AI_SET') THEN a.before_json END before_json,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_MONITOR_SET','CONTROL_LEARNING_SET','CONTROL_AI_SET','CONTROL_ACTION_RESERVED','CONTROL_BROWSER_CLICK','SCHEDULE_COMMAND','CONTROL_MONITOR_RUN','GROWTH_SIMULATE') THEN a.after_json END after_json FROM audit_log a LEFT JOIN users u ON u.id=a.actor_user_id WHERE a.action IN ('IPC_COMMAND','GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_MONITOR_SET','CONTROL_LEARNING_SET','CONTROL_AI_SET','CONTROL_ACTION_RESERVED','CONTROL_BROWSER_CLICK','SCHEDULE_COMMAND','CONTROL_MONITOR_RUN','GROWTH_SIMULATE') AND (? IS NULL OR a.account_id=?) AND (? IS NULL OR a.actor_user_id=? OR (a.action IN ('SCHEDULE_COMMAND','CONTROL_ACTION_RESERVED','CONTROL_MONITOR_RUN') AND json_extract(a.after_json,'$.initiatorUserId')=?)) AND (? IS NULL OR a.entity_id=? OR a.action=?) AND (? IS NULL OR a.result=?) AND (? IS NULL OR a.at>=?) AND (? IS NULL OR a.at<=?) AND (? IS NULL OR a.correlation_id=?) AND (? IS NULL OR a.id<?) ORDER BY a.id DESC LIMIT ?",i.accountId??null,i.accountId??null,i.userId??null,i.userId??null,i.userId??null,i.method??null,i.method??null,i.method??null,i.result??null,i.result??null,i.from??null,i.from??null,i.to??null,i.to??null,i.correlationId??null,i.correlationId??null,i.beforeId??null,i.beforeId??null,i.limit);
     });
 
     // ------------------------------------------------------------ settings & gemini
@@ -4594,6 +4618,7 @@ export class LocalService {
       const targets = listingRows.slice(offset, offset+requestedLimit);
       const truncated = listingRows.length > offset+targets.length;
       const operationalRules=scopeRecords(db);
+      const learningCache=new Map<string,ReturnType<typeof observedLearning>>();
       const analyses = targets.map((listing) => {
         const snapshot=db.row<{id:string;captured_at:string;source_class:string;evidence_json:string;metrics_json:string}>('SELECT id,captured_at,source_class,evidence_json,metrics_json FROM listing_snapshots WHERE listing_id=? AND account_id=? ORDER BY captured_at DESC,id DESC LIMIT 1',listing.id,listing.account_id);
         const window=snapshot&&snapshot.source_class==='A_PRIMARY_UI'?observedWindow(parseJsonObject(snapshot.evidence_json)):null;
@@ -4618,12 +4643,23 @@ export class LocalService {
         const runIds = new Map<AgentKey,string>();
         for(const key of available){const runId=randomUUID();reserveOperation(auth,{...scope,agentKey:key},'AGENT',0,runId,operationalRules);runIds.set(key,runId);}
         const recs = runAgents(available, ctx);
+        let learning=learningCache.get(listing.account_id);
+        if(!learning){learning=observedLearning(db,listing.account_id,readLearningPolicy(db,listing.account_id).policy);learningCache.set(listing.account_id,learning);}
+        const observed=new Map(learning.groups.map(g=>[g.key,g]));
         for(const rec of recs){
+          const history=observed.get(learningActionKey(rec.agentKey,rec.actionProposed));
+          if(history&&history.status!=='INSUFFICIENT'){
+            rec.evidence.push({label:'Resultados observacionais desta loja',value:JSON.stringify({status:history.status,observations:history.observations,successes:history.successes,sources:history.sources}),sourceClass:'F_USER_INPUT'});
+            rec.facts.push('Histórico observacional: '+history.status+'; não comprova causalidade nem altera a confiança matemática.');
+            if(history.status==='CAUTION')rec.facts.push('Estratégia com histórico desfavorável: reavaliar antes de investir.');
+          }
           const actionKey=createHash('sha256').update(rec.actionProposed).digest('hex');
           const learned=db.row<{id:string;uses:number;success_rate:number|null}>('SELECT id,uses,success_rate FROM validated_playbooks WHERE account_id=? AND agent_key=? AND action_key=? AND observation_status=?',listing.account_id,rec.agentKey,actionKey,'OBSERVED_PATTERN');
           if(learned&&learned.uses>=3&&learned.success_rate!==null&&learned.success_rate>=0.75){rec.evidence.push({label:'Playbook observacional desta loja',value:JSON.stringify({id:learned.id,attempts:learned.uses,successRate:learned.success_rate}),sourceClass:'F_USER_INPUT'});rec.facts.push('Há resultados registrados para a mesma estratégia nesta loja; isso não demonstra causalidade nem autoriza execução automática.');}
 if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...e,sourceClass:String(profit!.source_class??'F_USER_INPUT')}));}rec.impactRange=null;}
         const summary = synthesize(recs, ctx);
+        if(learning.status==='LIMIT_EXCEEDED')summary.notes.push('Aprendizado observacional não aplicado: excesso de registros na janela; reduza o período.');
+        if(summary.finalAction&&observed.get(learningActionKey(summary.finalAction.agentKey,summary.finalAction.actionProposed))?.status==='CAUTION'){summary.finalAction=null;summary.notes.push('Ação final suspensa para revisão humana por histórico observacional desfavorável.');}
         for (const key of available) {
           const runId=runIds.get(key)!;
           db.db.prepare('INSERT INTO agent_runs (id,agent_key,account_id,started_at,finished_at,status,trigger) VALUES (?,?,?,?,?,?,?)')
