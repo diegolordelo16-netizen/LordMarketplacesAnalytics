@@ -4138,3 +4138,14 @@ describe('Gemini Web automático — consentimento',()=>{
  expect((await call('capture.vision.lookup',ctx)).result).toMatchObject({diagnosis:'CHART_ONLY'});
  });
 });
+
+
+it('guarda ID de vendedor observado sem alterar o ID interno e recusa conflito',async()=>{
+ const a='mercado_livre:ui:abcd1234',b='mercado_livre:ui:abcd5678';seedImportAccount(a);seedImportAccount(b);
+ const input={accountId:a,marketplace:'mercado_livre',officialSellerId:'123456',origin:'https://vendedores.mercadolivre.com.br'};
+ expect((await call('account.observeSellerId',input)).ok).toBe(true);
+ expect((await call('account.observeSellerId',{...input,officialSellerId:'654321'})).ok).toBe(false);
+ expect((await call('account.observeSellerId',{...input,accountId:b})).ok).toBe(false);
+ expect((await call('account.observeSellerId',{...input,origin:'https://example.com'})).ok).toBe(false);
+ expect((await call('account.list',{})).result).toEqual(expect.arrayContaining([expect.objectContaining({id:a,official_seller_id:'123456'})]));
+});
