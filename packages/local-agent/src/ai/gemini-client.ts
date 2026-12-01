@@ -47,6 +47,8 @@ export interface GeminiCallInput {
   visionPng?: string;
   /** Internal selection for explicit credential tests only. */
   credentialId?:string;
+  /** Internal deterministic evaluator; never supplied by IPC. */
+  qualityCheck?:(text:string)=>'VALID'|'INVALID'|'NOT_EVALUATED';
   /** Internal account/policy-scoped cache only for closed visual diagnoses. */
   visionCacheScope?:string;
   accountId?: string;
@@ -73,6 +75,8 @@ export type GeminiCallResult =
       model: string;
       latencyMs: number;
       cached?:boolean;
+      quality?:'VALID'|'INVALID'|'NOT_EVALUATED';
+      credentialId?:string;
     }
   | {
       ok: false;
@@ -322,9 +326,9 @@ export class GeminiClient {
     const tokensOut = validTokens(parsed?.usageMetadata?.candidatesTokenCount,estimateTokens(text));
     const cost = (tokensIn / 1_000_000) * price.input + (tokensOut / 1_000_000) * price.output;
     const actual=(v:unknown)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0;
-    const quality=input.agentKey==='capture.vision'?(['TABLE_LAYOUT_CHANGED','LABELS_CHANGED','CHART_ONLY','EMPTY_OR_LOADING','UNSUPPORTED_LAYOUT'].includes(text.trim())?'VALID':'INVALID'):input.agentKey==='system.key_test'?(text.trim().toUpperCase()===(input.visionPng?'TABLE':'OK')?'VALID':'INVALID'):'NOT_EVALUATED';
+    const quality=input.agentKey==='capture.vision'?(['TABLE_LAYOUT_CHANGED','LABELS_CHANGED','CHART_ONLY','EMPTY_OR_LOADING','UNSUPPORTED_LAYOUT'].includes(text.trim())?'VALID':'INVALID'):input.agentKey==='system.key_test'?(text.trim().toUpperCase()===(input.visionPng?'TABLE':'OK')?'VALID':'INVALID'):input.qualityCheck?input.qualityCheck(text):'NOT_EVALUATED';
     const estimated=!actual(parsed?.usageMetadata?.promptTokenCount)||!actual(parsed?.usageMetadata?.candidatesTokenCount);
-    if(quality==='INVALID'){record(tokensIn,tokensOut,cost,'ERROR','INVALID_RESPONSE','EMPTY_RESPONSE',estimated,quality);return {ok:false,errorCode:'EMPTY_RESPONSE',message:'Resposta reprovada na validação local.',pauseExternal:false};}
+    if(quality==='INVALID'&&!input.qualityCheck){record(tokensIn,tokensOut,cost,'ERROR','INVALID_RESPONSE','EMPTY_RESPONSE',estimated,quality);return {ok:false,errorCode:'EMPTY_RESPONSE',message:'Resposta reprovada na validação local.',pauseExternal:false};}
     record(tokensIn,tokensOut,cost,'OK',undefined,'OK',estimated,quality);
     if(quality==='VALID'&&input.agentKey==='capture.vision')this.saveVisionCache(input,entry,text,tokensIn,tokensOut,cost,entry.provider==='gemini'?model:entry.provider+':'+model);
 
@@ -336,6 +340,7 @@ export class GeminiClient {
       costUsd: Math.round(cost * 1e6) / 1e6,
       model: entry.provider==='gemini'?model:entry.provider+':'+model,
       latencyMs: Date.now() - started,
+      quality,credentialId:entry.id,
     };
   }
 
