@@ -99,6 +99,7 @@ export const IPC_METHODS = [
   'gemini.clearKey',
   'account.upsert',
   'account.list',
+  'account.observeSellerId',
   'account.setActive',
   'account.confirmDetected',
   'user.list',
