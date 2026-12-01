@@ -89,8 +89,8 @@ export function listingAdSignals(a:Observation,p:AdsPolicy,profit:ReturnType<typ
  const roas=spend!==null&&spend>0&&revenue!==null?revenue/spend:null;
  const fresh=Date.parse(a.capturedAt)<=now.getTime()&&now.getTime()-Date.parse(a.capturedAt)<=p.maxStockAgeDays*86400000;
  const coverage=fresh&&stock!==null&&units!==null&&units>0?stock/(units/p.days):null;
- const eligible=profit!==null&&profit.profitCents>0&&spend!==null&&spend>0&&spend>=p.minSpendCents&&roas!==null&&roas>=p.targetRoas&&orders!==null&&orders>0&&coverage!==null&&coverage>=p.minCoverageDays;
- const scaleStatus=!p.features.includes('scale')?'DISABLED':eligible?'REVIEW_TEST_INCREASE':profit===null||coverage===null||roas===null||orders===null?'INSUFFICIENT_EVIDENCE':'BLOCKED_BY_THRESHOLDS';
+ const eligible=dependence!==null&&profit!==null&&profit.profitCents>0&&spend!==null&&spend>0&&spend>=p.minSpendCents&&roas!==null&&roas>=p.targetRoas&&orders!==null&&orders>0&&coverage!==null&&coverage>=p.minCoverageDays;
+ const scaleStatus=!p.features.includes('scale')?'DISABLED':eligible?'REVIEW_TEST_INCREASE':profit===null||coverage===null||roas===null||orders===null||dependence===null?'INSUFFICIENT_EVIDENCE':'BLOCKED_BY_THRESHOLDS';
  return {listingId:a.key,label:a.label,evidenceId:a.id,dependencePct:dependence,dependencyStatus,roas,profitCents:profit?.profitCents??null,stock,coverageDays:coverage,scaleStatus,testDailySpendIncreaseCents:scaleStatus==='REVIEW_TEST_INCREASE'?Math.min(p.maxTestDailyIncreaseCents,Math.floor(spend!/p.days*p.maxTestIncreasePct/100)):null,causalProof:false};
 }
 export function adsIntelligence(db:LocalDatabase,accountId:string,p:AdsPolicy,a:Window,b:Window,now=new Date()){
