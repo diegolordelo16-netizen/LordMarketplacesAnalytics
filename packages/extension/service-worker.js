@@ -2045,7 +2045,7 @@ function browserAgentInspect(allowScroll,allowMenus=false,limit=0){
   const candidates=[...document.querySelectorAll('nav button[aria-expanded="false"][aria-controls],aside button[aria-expanded="false"][aria-controls],[role="navigation"] button[aria-expanded="false"][aria-controls]')].filter(e=>{
    const label=(e.getAttribute('aria-label')||e.textContent||'').trim();
    const target=document.getElementById(e.getAttribute('aria-controls'));
-   return visible(e)&&!e.disabled&&!e.form&&!e.closest('form,[contenteditable="true"]')&&e.getAttribute('aria-disabled')!=='true'&&e.type==='button'&&/^(menu|navigation|navega(?:ção|cao)|expandir menu|mostrar menu|mais op(?:ções|coes)|more navigation|show menu|open menu)$/i.test(label)&&target?.matches('nav,[role="navigation"],[role="menu"]')&&target!==e;
+   return visible(e)&&!e.disabled&&!e.form&&!e.closest('form,[contenteditable="true"]')&&e.getAttribute('aria-disabled')!=='true'&&e.type==='button'&&/^(menu|navigation|navegação|navegacao|expandir menu|mostrar menu|mais opções|mais opcoes|more navigation|show menu|open menu)$/i.test(label)&&target?.matches('nav,[role="navigation"],[role="menu"]')&&target!==e;
   });
   // One disclosure per pass. No selector or click instruction from the model.
   if(candidates.length===1&&limit>0){candidates[0].click();opened++;}
@@ -2062,7 +2062,7 @@ function browserAgentInspect(allowScroll,allowMenus=false,limit=0){
 // The model receives only a fixed goal category and observed category/count data.
 // The free-form objective and all URLs remain on this device.
 function browserAgentPrompt(p){
- return 'Escolha exatamente UMA categoria dentre '+p.categories.join(',')+'. Objetivo: '+p.goal+'. Controles visíveis (contagens): '+JSON.stringify(p.controls)+'. Responda somente a categoria, sem URL, ação ou explicação.';
+ return 'Escolha exatamente UMA categoria dentre '+p.categories.join(',')+'. Objetivo: '+p.goal+'. Contagens de controles visíveis: '+JSON.stringify(p.controls)+'. Responda somente a categoria, sem URL, ação ou explicação.';
 }
 async function browserAgentWebPrepare(prompt){
  if(location.origin!=='https://gemini.google.com'||location.pathname!=='/app')return false;
