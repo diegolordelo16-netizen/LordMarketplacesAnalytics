@@ -371,6 +371,11 @@ export class LocalService {
       const scheduleEvent=(kind:string,schedule:{id:string;account_id:string|null;created_by:string|null},runId:string,result:string)=>{
         db.db.prepare('INSERT INTO audit_log(at,actor_user_id,actor_role,action,entity,entity_id,account_id,result,correlation_id,after_json) VALUES(?,?,?,?,?,?,?,?,?,?)').run(nowIso(),null,null,'SCHEDULE_COMMAND',kind,schedule.id,schedule.account_id,result,runId,JSON.stringify({executor:'local_scheduler',initiatorUserId:schedule.created_by}));
       };
+      const scheduleOwnerAllowed=(userId:string|null,permission:Permission)=>{
+        if(!userId)return false;
+        const owner=db.row<{role:AccessRole}>('SELECT role FROM users WHERE id=? AND is_active=1',userId);
+        return !!owner&&roleHasPermission(owner.role,permission);
+      };
       const dueAnalyses = db.rows<{
         id: string; account_id: string | null; mode: string; days: number; created_by:string|null;
         cadence: ScheduleCadence; next_run_at: string; interval_minutes: number | null; consecutive_failures: number;
@@ -383,6 +388,13 @@ export class LocalService {
         const runId = randomUUID();
         try {
           scheduleEvent('analysis_schedule',schedule,runId,'STARTED');
+          if(!scheduleOwnerAllowed(schedule.created_by,'use_gemini_workspace')){
+            db.transaction(()=>{
+              db.db.prepare("UPDATE analysis_schedules SET enabled=0,last_status='FAILED',last_error='permissão do responsável revogada ou ausente',updated_at=? WHERE id=?").run(nowIso(),schedule.id);
+              scheduleEvent('analysis_schedule',schedule,runId,'DENIED');
+            });
+            continue;
+          }
           const handler = this.handlers.get('analysis.run');
           if (!handler) throw new Error('handler analysis.run indisponível');
           const completed=db.transaction(()=>{
@@ -448,10 +460,10 @@ export class LocalService {
           const handler = this.handlers.get('report.export');
           if (!handler) throw new Error('handler report.export indisponível');
           const owner=db.row<{role:AccessRole}>('SELECT role FROM users WHERE id=? AND is_active=1',schedule.created_by??'');
-          if(!owner||!roleHasPermission(owner.role,'view_reports')||(schedule.report_type==='AUDITORIA'&&owner.role!=='super_admin')){db.db.prepare("UPDATE report_schedules SET enabled=0,last_status='FAILED',last_error='permissão do responsável revogada',updated_at=? WHERE id=?").run(nowIso(),schedule.id);scheduleEvent('report_schedule',schedule,runId,'DENIED');continue;}
+          if(!owner||!roleHasPermission(owner.role,'view_reports')||(schedule.report_type==='AUDITORIA'&&owner.role!=='super_admin')){db.transaction(()=>{db.db.prepare("UPDATE report_schedules SET enabled=0,last_status='FAILED',last_error='permissão do responsável revogada',updated_at=? WHERE id=?").run(nowIso(),schedule.id);scheduleEvent('report_schedule',schedule,runId,'DENIED');});continue;}
           db.transaction(()=>{
             const pages:string[]=[];let rowCount=0,offset=0,totalBytes=0,partial=false,auditThroughId:number|undefined;
-            const auth={userId:schedule.created_by!,role:owner.role};
+            const auth={userId:schedule.created_by!,role:owner.role,correlationId:runId};
             // Synchronous local query and one transaction keep all pages on a consistent DB snapshot.
             for(let index=0;index<100;index++){
               const result=handler({type:schedule.report_type,format:'json',accountId:schedule.account_id??undefined,offset,limit:500,auditThroughId},auth);
@@ -503,6 +515,13 @@ export class LocalService {
         const runId = randomUUID();
         const batchId = randomUUID();
         scheduleEvent('sync_schedule',schedule,runId,'STARTED');
+        if(!scheduleOwnerAllowed(schedule.created_by,'execute_task')){
+          db.transaction(()=>{
+            db.db.prepare("UPDATE sync_schedules SET enabled=0,last_status='FAILED',last_error='permissão do responsável revogada ou ausente',updated_at=? WHERE id=?").run(nowIso(),schedule.id);
+            scheduleEvent('sync_schedule',schedule,runId,'DENIED');
+          });
+          continue;
+        }
         const accounts = db.rows<{ id: string; marketplace: string }>(
           `SELECT a.id,a.marketplace FROM accounts a
             WHERE a.is_active=1 AND (? IS NULL OR a.id=?)
