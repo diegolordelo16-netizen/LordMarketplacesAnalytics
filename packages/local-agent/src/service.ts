@@ -1224,17 +1224,20 @@ export class LocalService {
     });
     this.register('ai.providers.add',(payload,auth)=>db.transaction(()=>{
       if(auth?.role!=='super_admin')throw Error('super_admin necessário');
+      gemini.assertIdle();
       const id=gemini.providers.add(payload);
       this.audit(auth,'AI_PROVIDER_ADD','secrets',id,'OK');
       return {ok:true,id};
     }));
     this.register('ai.providers.remove',(payload,auth)=>db.transaction(()=>{
       if(auth?.role!=='super_admin')throw Error('super_admin necessário');
+      gemini.assertIdle();
       const i=z.object({id:z.string().uuid(),confirmed:z.literal(true)}).strict().parse(payload);
       gemini.providers.remove(i.id);this.audit(auth,'AI_PROVIDER_REMOVE','secrets',i.id,'OK');return {ok:true};
     }));
     this.register('ai.providers.toggle',(payload,auth)=>db.transaction(()=>{
       if(auth?.role!=='super_admin')throw Error('super_admin necessário');
+      gemini.assertIdle();
       const i=z.object({id:z.string().uuid(),enabled:z.boolean(),confirmed:z.literal(true)}).strict().parse(payload);
       gemini.providers.toggle(i.id,i.enabled);this.audit(auth,'AI_PROVIDER_TOGGLE','secrets',i.id,'OK',undefined,{enabled:i.enabled});return {ok:true};
     }));
