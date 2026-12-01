@@ -7,6 +7,7 @@
   "control.policy.restore": {"accountId":"active account","expectedRevision":"uuid","historyId":"positive audit id","confirmed":true},
   "control.ai.get": {"accountId":"optional active account or null"},
   "control.ai.set": {"accountId":"active account or null","expectedRevision":"uuid|null","limits":"enabled, maxInputTokens, maxOutputTokens, dailyCostLimitUsd, dailyTokenLimit, model|null","confirmed":true},
+  "control.browser.preflight": {"kind":"CAMPAIGN|LISTING|PUBLISH","id":"execution UUID","token":"UUID for campaign/listing"},
   "control.monitor.get": {},
   "control.monitor.set": {"expectedRevision":"uuid|null","policy":"enabled, intervalMinutes, retainRuns, verifyDatabase, verifyAudit","confirmed":true},
   "control.monitor.run": {"confirmed":true},
