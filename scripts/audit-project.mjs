@@ -90,6 +90,14 @@ for (const method of registered) check(permissionKeys.has(method) || special.has
 for (const method of permissionKeys) check(registered.has(method), `política IPC aponta para método registrado: ${method}`);
 
 check(Boolean(contracts && typeof contracts === 'object'), 'contracts.json é JSON válido');
+const growthMethods = [...registered].filter(method => method.startsWith('growth.'));
+const growthDeclared = Object.keys(contracts).filter(method => method.startsWith('growth.'));
+for (const method of growthMethods) {
+  check(Object.hasOwn(contracts, method), `contrato documental Growth: ${method}`);
+  check(appJs.includes("'" + method + "'") || appJs.includes('"' + method + '"'), `referência no painel Growth: ${method}`);
+}
+for (const method of growthDeclared) check(registered.has(method), `contrato documental Growth aponta para handler: ${method}`);
+
 check(Object.hasOwn(contracts, 'connector.disconnect'), 'contrato IPC de desconexão de conectores declarado');
 check(serviceTs.includes("this.register('connector.disconnect'") && serviceTs.includes('this.deps.secrets.deletePrefix'), 'handler de desconexão remove segredos do namespace');
 check(appJs.includes('data-act="connector-disconnect"') && actionKeys.has('connector-disconnect'), 'ação de desconexão acessível na interface');

@@ -4015,3 +4015,38 @@ describe('Growth E49 — inteligência regional',()=>{
  expect((await call('growth.regional.run',args)).ok).toBe(false);
  });
 });
+
+describe('Growth E/F — auditoria transversal de políticas IPC',()=>{
+ it('verifica leitura autenticada das 29 políticas, conta inexistente/inativa e opt-in padrão',async()=>{
+  const accountId='growth-audit-active',inactive='growth-audit-inactive';seedImportAccount(accountId);seedImportAccount(inactive);
+  db.db.prepare('UPDATE accounts SET is_active=0 WHERE id=?').run(inactive);
+  const methods=[
+   'growth.regional.get','growth.expansion.get','growth.suppliers.get','growth.cohorts.get','growth.repeatPurchase.get',
+   'growth.predictiveHealth.get','growth.immobilized.get','growth.reputation.get','growth.freight.get','growth.seasonality.get',
+   'growth.benchmark.get','growth.strength.get','growth.buyBox.get','growth.shareSearch.get','growth.searchSimulator.get',
+   'growth.launchIntel.get','growth.strategy.get','growth.goals.get','growth.digital.get','growth.lifecycle.get',
+   'growth.assortment.get','growth.kitAffinity.get','growth.stockCapital.get','growth.skuForecast.get','growth.portfolio.get',
+   'growth.content.get','growth.ads.get','growth.pricing.get','growth.market.get'
+  ];
+  for(const method of methods){
+   const good=await call(method,{accountId});expect(good.ok,method).toBe(true);
+   const shape=good.result as {config?:unknown};
+   expect(shape.config??good.result,method).toMatchObject({revision:null,policy:{enabled:false}});
+   expect((await call(method,{accountId},false)).ok,method+' sem token').toBe(false);
+   expect((await call(method,{accountId:inactive})).ok,method+' conta inativa').toBe(false);
+   expect((await call(method,{accountId:'absent-growth-account'})).ok,method+' conta ausente').toBe(false);
+   expect((await call(method,{accountId,unexpected:true})).ok,method+' campo não permitido').toBe(false);
+  }
+ });
+ it('verifica os métodos legados de iniciativas e árvore de métricas',async()=>{
+  const accountId='initiative-audit';seedImportAccount(accountId);
+  const c=await call('growth.initiative.upsert',{accountId,title:'Teste de iniciativa',hypothesis:'Hipótese verificável',reach:10,impact:2,confidence:0.5,effort:2});
+  expect(c.ok).toBe(true);const id=(c.result as {id:string}).id;
+  expect((await call('growth.initiative.setStatus',{id,status:'DONE',learning:'Teste concluído'})).ok).toBe(true);
+  expect((await call('growth.initiatives',{accountId})).result).toMatchObject([{id,status:'DONE',rice_score:5}]);
+  expect((await call('growth.metricTree',{})).ok).toBe(true);
+  expect(Array.isArray((await call('growth.metricTree',{})).result)).toBe(true);
+  expect((await call('growth.metricTree',{},false)).ok).toBe(false);
+  expect(db.row("SELECT actor_user_id FROM audit_log WHERE action='GROWTH_INITIATIVE_STATUS' AND entity_id=?",id)).toMatchObject({actor_user_id:expect.any(String)});
+ });
+});
