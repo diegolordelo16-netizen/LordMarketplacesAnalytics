@@ -93,7 +93,7 @@ export class ProviderPool{
  }
  benchmarkSchedules(){return this.db.rows('SELECT id,credential_id,model,task,interval_minutes,owner_id,enabled,next_at,last_at,last_status FROM ai_benchmark_schedules ORDER BY next_at,id LIMIT 200');}
  removeBenchmarkSchedule(id:string){return this.db.db.prepare('DELETE FROM ai_benchmark_schedules WHERE id=?').run(id).changes>0;}
- dueBenchmark(now=new Date().toISOString()){return this.db.row<BenchmarkSchedule>('SELECT * FROM ai_benchmark_schedules WHERE enabled=1 AND next_at<=? ORDER BY next_at,id LIMIT 1',now);}
+ dueBenchmark(now=new Date().toISOString()){return this.db.row<BenchmarkSchedule>('SELECT * FROM ai_benchmark_schedules WHERE enabled=1 AND next_at<=? ORDER BY next_at,id LIMIT 1',now)??undefined;}
  claimBenchmark(s:BenchmarkSchedule,now=Date.now()){return this.db.db.prepare("UPDATE ai_benchmark_schedules SET next_at=?,last_at=?,last_status='STARTED' WHERE id=? AND enabled=1 AND next_at=?").run(new Date(now+s.interval_minutes*60000).toISOString(),new Date(now).toISOString(),s.id,s.next_at).changes===1;}
  finishBenchmark(id:string,status:string,disable=false){this.db.db.prepare('UPDATE ai_benchmark_schedules SET last_status=?,enabled=CASE WHEN ? THEN 0 ELSE enabled END WHERE id=?').run(status,disable?1:0,id);}
  taskPeriod(x:Credential,task:string,modality:string,model:string,from:number,to:number):Sample{
