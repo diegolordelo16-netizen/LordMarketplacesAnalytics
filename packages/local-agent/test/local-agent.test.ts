@@ -3609,3 +3609,31 @@ describe('Growth E31 — simulador digital',()=>{
  expect((await call('growth.digital.simulate',args)).ok).toBe(false);
  });
 });
+
+describe('Growth E34 — metas comerciais',()=>{
+ it('seleciona recorte cumulativo exato, preserva ausência, revisão e histórico por conta',async()=>{
+ const accountId='goals-a',other='goals-b';seedImportAccount(accountId);seedImportAccount(other);
+ const policy={enabled:true,maxGoals:5,maxPeriodDays:90,paceToleranceBps:1000};
+ expect((await call('growth.goals.get',{accountId})).result).toMatchObject({policy:{enabled:false},revision:null});
+ const saved=await call('growth.goals.set',{accountId,expectedRevision:null,policy,confirmed:true});expect(saved.ok).toBe(true);
+ const goal={label:'Receita',metric:'gmv',pageKind:'seller_dashboard',from:'2025-01-01',to:'2025-01-11',target:100000,filters:[{key:'status',value:'all'}],scopeReference:'dashboard da loja',scopeConfirmed:true};
+ const args={accountId,expectedRevision:(saved.result as {revision:string}).revision,goalId:null,goal,reason:'criar meta',confirmed:true};
+ const created=await call('growth.goals.change',args);expect(created.ok).toBe(true);
+ const rec=created.result as {revision:string;goals:Array<{id:string}>};
+ expect((await call('growth.goals.change',args)).ok).toBe(false);
+ expect((await call('growth.goals.change',{...args,expectedRevision:rec.revision})).ok).toBe(false);
+ const report=()=>call('growth.goals.report',{accountId,asOf:'2025-01-06'});
+ expect((await report()).result).toMatchObject({rows:[{status:'MISSING_EVIDENCE',actual:null}]});
+ const capture=(acct:string,from:string,to:string,at:string,gmv:number,status='all')=>call('capture.ingest',{marketplace:'mercado_livre',accountId:acct,sourceClass:'A_PRIMARY_UI',referenceAt:at,collectedAt:at,method:'content_script_dom',listings:[],pageKind:'seller_dashboard',url:'https://vendedores.mercadolivre.com.br/vendas',evidence:{filtersAndPeriod:'start_date='+from+'|end_date='+to+'|status='+status},accountMetrics:{gmv}});
+ expect((await capture(accountId,'2025-01-01','2025-01-05','2025-01-06T12:00:00.000Z',300)).ok).toBe(true);
+ expect((await capture(accountId,'2025-01-02','2025-01-05','2025-01-07T12:00:00.000Z',800)).ok).toBe(true);
+ expect((await capture(accountId,'2025-01-01','2025-01-05','2025-01-08T12:00:00.000Z',900,'paid')).ok).toBe(true);
+ expect((await capture(other,'2025-01-01','2025-01-05','2025-01-09T12:00:00.000Z',999)).ok).toBe(true);
+ expect((await report()).result).toMatchObject({rows:[{actual:30000,status:'BEHIND_PACE',requiredPerDay:14000,sourceClass:'A_PRIMARY_UI'}]});
+ expect((await call('growth.goals.report',{accountId:other,asOf:'2025-01-06'})).result).toMatchObject({status:'DISABLED'});
+ expect((await call('growth.goals.change',{...args,expectedRevision:rec.revision,goalId:rec.goals[0]!.id,goal:null,reason:'revogar meta'})).ok).toBe(true);
+ expect((await report()).result).toMatchObject({rows:[]});
+ expect((await call('growth.goals.history',{accountId})).result).toMatchObject({rows:[{action:'GROWTH_GOALS_CHANGE',actor_user_id:expect.any(String)},{action:'GROWTH_GOALS_CHANGE'},{action:'GROWTH_GOALS_POLICY'}]});
+ expect((await call('growth.goals.history',{accountId:other})).result).toMatchObject({rows:[]});
+ });
+});

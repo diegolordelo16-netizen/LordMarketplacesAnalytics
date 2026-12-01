@@ -1514,6 +1514,27 @@ let adsAccount='',adsEnd='',adsOffset=0;
 const CONTENT_FEATURES=[['reverseEngineering','Referências de anúncios'],['coverAudit','Auditoria de capa'],['intent','Intenção de busca'],['attributeSales','Atributos e conversão']];
 const CONTENT_LIMITS=[['days','Dias por janela'],['maxItems','Máximo de itens'],['minReferenceSamples','Amostra mínima da referência'],['maxObservedOrder','Posição máxima observada'],['minImageWidth','Largura mínima (px)'],['minImageHeight','Altura mínima (px)'],['minAspect','Proporção mínima'],['maxAspect','Proporção máxima'],['minLuma','Luminosidade mínima'],['maxLuma','Luminosidade máxima'],['minContrast','Contraste mínimo'],['minListingsPerAttribute','Anúncios mínimos por grupo'],['minVisits','Visitas mínimas']];
 let contentAccount='',contentEnd='';
+const GOAL_LIMITS=[['maxGoals','Máximo de metas'],['maxPeriodDays','Duração máxima em dias'],['paceToleranceBps','Tolerância de atraso (pontos-base; 100 = 1%)']];
+const GOAL_METRICS={gmv:'Faturamento bruto (centavos)',netRevenue:'Receita líquida (centavos)',orders:'Pedidos',units:'Unidades',visits:'Visitas'};
+const GOAL_STATUS={NOT_STARTED:'Não iniciada',MISSING_EVIDENCE:'Sem evidência exata',BEHIND_PACE:'Abaixo do ritmo',ON_PACE:'Dentro do ritmo',REACHED_EARLY:'Meta atingida antecipadamente',MET:'Meta cumprida',MISSED:'Meta não cumprida'};
+let goalsAccount='',goalsAsOf='',goalsHistoryOffset=0;
+async function viewCommercialGoals(){
+ const accountId=state.accountId;if(!accountId)return card('Metas comerciais','<p>Selecione uma loja.</p>');
+ if(goalsAccount!==accountId){goalsAccount=accountId;goalsAsOf='';goalsHistoryOffset=0;}
+ const asOf=goalsAsOf||new Date().toISOString().slice(0,10),cfg=await api('growth.goals.get',{accountId}),p=cfg.policy;
+ const policy=card('Metas — política','<div id="goals-config" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision||'')+'"><label><input id="goals-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar</label><div class="form-grid">'+GOAL_LIMITS.map(([k,t])=>'<label>'+esc(t)+'<input id="goals-'+k+'" type="number" step="1" min="0" value="'+esc(p[k])+'"></label>').join('')+'</div><button class="btn" data-act="goals-save-policy">Salvar política</button></div>');
+ const history=await api('growth.goals.history',{accountId,offset:goalsHistoryOffset,limit:20});
+ const historyCard=card('Histórico de alterações','<button class="btn" data-act="goals-history-prev" '+(goalsHistoryOffset===0?'disabled':'')+'>Anterior</button> <button class="btn" data-act="goals-history-next" '+(!history.hasMore?'disabled':'')+'>Próximo</button>'+table(['Data','Usuário','Operação','Antes / depois'],history.rows.map(x=>'<tr><td>'+esc(x.at)+'</td><td>'+esc(x.actor_user_id)+'</td><td>'+esc(x.action)+'</td><td><details><summary>Ver revisão</summary><pre>'+esc(JSON.stringify({before:x.before,after:x.after},null,2))+'</pre></details></td></tr>'),'Sem alterações.'));
+ if(!p.enabled)return policy+historyCard;
+ const r=await api('growth.goals.report',{accountId,asOf});
+ const edit=card('Cadastrar ou editar meta','<div id="goals-edit" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision)+'" data-id=""><p>Use datas UTC com fim exclusivo e selecione a origem dos totais. Para filtros, copie os pares exatos da captura, exceto as datas, separados por |. Vazio corresponde a uma captura sem outros filtros. Não envie dados pessoais.</p><label>Nome<input id="goals-label"></label><label>Métrica<select id="goals-metric">'+Object.entries(GOAL_METRICS).map(([k,t])=>'<option value="'+esc(k)+'">'+esc(t)+'</option>').join('')+'</select></label><label>Página<select id="goals-page"><option value="seller_dashboard">Dashboard</option><option value="seller_orders">Pedidos</option></select></label><label>Início<input id="goals-from" type="date"></label><label>Fim exclusivo<input id="goals-to" type="date"></label><label>Valor alvo (centavos para valores monetários)<input id="goals-target" type="number" min="1" step="1"></label><label>Filtros exatos<input id="goals-filters" placeholder="status=all"></label><label>Referência do escopo<input id="goals-reference"></label><label>Motivo da alteração<input id="goals-reason"></label><label><input type="checkbox" id="goals-confirmed"> Confirmei o escopo, a métrica e os filtros</label><button class="btn" data-act="goals-save">Salvar meta</button> <button class="btn" data-act="goals-clear">Nova meta</button></div>');
+ const f=(v,m)=>v===null||v===undefined?'—':m==='gmv'||m==='netRevenue'?(v/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'}):num(v,2);
+ const body=card('Acompanhamento de metas','<p>Recorte cumulativo desde o início até o último dia completo anterior à data de corte, ou fim da meta. Não soma capturas. Projeção linear é apenas cenário de ritmo constante, não previsão. Metas não são aditivas.</p><label>Corte UTC exclusivo<input id="goals-asof" type="date" value="'+esc(asOf)+'"></label><button class="btn" data-act="goals-filter">Consultar</button>'+table(['Meta / período','Alvo','Realizado','Progresso','Esperado até corte','Restante / dia','Projeção linear','Situação / evidência','Ações'],r.rows.map(x=>{
+ const g=x.goal,m=g.metric,attrs=' data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision)+'" data-id="'+esc(x.id)+'"';
+ return '<tr><td>'+esc(g.label)+'<br><small>'+esc(g.from+' / '+g.to+' · '+GOAL_METRICS[m])+'</small></td><td>'+f(g.target,m)+'</td><td>'+f(x.actual,m)+'</td><td>'+esc(x.progressPct===null?'—':num(x.progressPct,2)+'%')+'</td><td>'+f(x.expectedToDate,m)+'</td><td>'+f(x.requiredPerDay,m)+'</td><td>'+f(x.linearProjection,m)+'</td><td>'+esc(GOAL_STATUS[x.status]||x.status)+'<br><small>'+esc(x.evidenceId||'')+' '+esc(x.capturedAt||'')+'</small></td><td><button class="btn" data-act="goals-edit"'+attrs+' data-goal="'+esc(JSON.stringify(g))+'">Editar</button> <button class="btn" data-act="goals-remove"'+attrs+'>Revogar</button></td></tr>';
+ }),'Nenhuma meta cadastrada.'));
+ return policy+edit+body+historyCard;
+}
 const DIGITAL_LIMITS=[['maxVisits','Máximo de visitas'],['maxStockUnits','Máximo de unidades em estoque'],['maxPriceCents','Preço máximo unitário (centavos)'],['maxAdSpendCents','Ads máximo (centavos)'],['maxRevenueCents','Receita máxima (centavos)'],['minMarginBps','Margem mínima (pontos-base)'],['sensitivityPct','Variação para sensibilidade (%)']];
 const DIGITAL_FIELDS=[['visits','Visitas'],['conversionBps','Conversão (pontos-base)'],['unitsPerOrder','Unidades por pedido'],['stockUnits','Estoque em unidades'],['priceCents','Preço unitário (centavos)'],['unitCostCents','Custo unitário (centavos)'],['otherPerOrderCents','Outros custos por pedido (centavos)'],['feeBps','Taxas sobre receita (pontos-base)'],['taxBps','Tributos sobre receita (pontos-base)'],['adSpendCents','Ads total (centavos)'],['fixedCostsCents','Custos fixos do período (centavos)']];
 async function viewDigital(){
@@ -1734,6 +1755,7 @@ const VIEWS = {
   adsIntelligence:{label:'Inteligência Ads',icon:'↗',render:viewAdsIntelligence},
   contentIntelligence:{label:'Inteligência de conteúdo',icon:'◎',render:viewContentIntelligence},
   portfolioMatrix:{label:'Matriz de portfólio',icon:'▦',render:viewPortfolioMatrix},
+  commercialGoals:{label:'Metas comerciais',icon:'↗',render:viewCommercialGoals},
   digitalSimulator:{label:'Simulador digital',icon:'↗',render:viewDigital},
   lifecycle:{label:'Ciclo de vida dos produtos',icon:'↗',render:viewLifecycle},
   assortment:{label:'Lacunas de sortimento',icon:'▦',render:viewAssortment},
@@ -1905,6 +1927,31 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'goals-save-policy':async()=>{
+    const e=$('#goals-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
+    const policy={enabled:$('#goals-enabled').checked};for(const [k] of GOAL_LIMITS){const v=$('#goals-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}
+    if(!confirm('Salvar política?'))return;await api('growth.goals.set',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,policy,confirmed:true});await renderView();
+  },
+  'goals-filter':async()=>{goalsAsOf=$('#goals-asof').value;await renderView();},
+  'goals-history-prev':async()=>{goalsHistoryOffset=Math.max(0,goalsHistoryOffset-20);await renderView();},
+  'goals-history-next':async()=>{goalsHistoryOffset+=20;await renderView();},
+  'goals-clear':async()=>{const e=$('#goals-edit');if(!e)return;e.dataset.id='';for(const k of ['label','from','to','target','filters','reference','reason'])$('#goals-'+k).value='';$('#goals-confirmed').checked=false;},
+  'goals-edit':async d=>{
+    const e=$('#goals-edit');if(!e||d.account!==state.accountId||d.revision!==e.dataset.revision)throw Error('Loja ou revisão mudou');const g=JSON.parse(d.goal);e.dataset.id=d.id;
+    for(const k of ['label','metric','from','to','target'])$('#goals-'+k).value=g[k];$('#goals-page').value=g.pageKind;$('#goals-filters').value=g.filters.map(x=>x.key+'='+x.value).join('|');$('#goals-reference').value=g.scopeReference;$('#goals-reason').value='';$('#goals-confirmed').checked=false;e.scrollIntoView({behavior:'smooth'});
+  },
+  'goals-save':async()=>{
+    const e=$('#goals-edit');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
+    const v=k=>$('#goals-'+k).value.trim(),raw=v('filters');const filters=raw?raw.split('|').map(s=>{const a=s.split('=');if(a.length!==2)throw Error('Use chave=valor em cada filtro');return {key:a[0].trim(),value:a[1].trim()};}):[];
+    if(!v('target')||!$('#goals-confirmed').checked)throw Error('Preencha a meta e confirme o escopo');
+    const goal={label:v('label'),metric:v('metric'),pageKind:v('page'),from:v('from'),to:v('to'),target:Number(v('target')),filters,scopeReference:v('reference'),scopeConfirmed:true};
+    if(!confirm('Salvar meta e registrar autoria?'))return;await api('growth.goals.change',{accountId:e.dataset.account,expectedRevision:e.dataset.revision,goalId:e.dataset.id||null,goal,reason:v('reason'),confirmed:true});goalsHistoryOffset=0;await renderView();
+  },
+  'goals-remove':async d=>{
+    if(d.account!==state.accountId)throw Error('Loja mudou');const reason=prompt('Motivo da revogação');if(reason===null||!confirm('Revogar meta? Histórico será preservado.'))return;
+    await api('growth.goals.change',{accountId:d.account,expectedRevision:d.revision,goalId:d.id,goal:null,reason,confirmed:true});goalsHistoryOffset=0;await renderView();
+  },
+
   'digital-save':async()=>{
     const e=$('#digital-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
     const policy={enabled:$('#digital-enabled').checked};for(const [k] of DIGITAL_LIMITS){const v=$('#digital-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}
