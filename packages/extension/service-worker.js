@@ -276,7 +276,7 @@ chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
   if (info.status !== 'complete' || !tab?.url) return;
   const marketplace = marketplaceOf(tab.url);
   if (marketplace) {
-    void pingPrestart({ marketplace, tabTitle: tab.title ?? '' });
+    void pingPrestart({ marketplace:sellerPageType(tab.url,marketplace)==='SELLER_PORTAL'?marketplace:'', tabTitle:'' });
     void processDraftTasks();
     void processPublishTasks();
     void processScheduledSyncs();
@@ -391,7 +391,11 @@ async function callHttp(method, payload, timeoutMs=8000) {
 /** Chama o serviço local com fallback automático. */
 async function callService(method, payload) {
   try {
-    return await callNative(method, payload);
+    const result=await callNative(method,payload);
+    if(!PUBLIC_METHODS.has(method)&&result?.error?.code==='UNAUTHORIZED'){
+      const port=await discoverPort();if(port){await syncSession(port,true);return await callHttp(method,payload);}
+    }
+    return result;
   } catch (nativeError) {
     try {
       return await callHttp(method, payload);
@@ -619,7 +623,7 @@ async function captureTabCore(tabId, expected = {}, recovery=null) {
 // Central wrapper: manual, scheduled, listing and multi-area scans share the same recovery.
 async function captureTab(tabId,expected={}){
  let result;
- try{result=await captureTabWithRecovery(tabId,expected);if(result?.ok&&result.snapshot?.accountId){const ctx=await visualContext(tabId,false).catch(()=>null);if(ctx&&ctx.accountId===result.snapshot.accountId&&ctx.url===result.snapshot.url&&ctx.filterSignature===result.snapshot.filterSignature&&ctx.pageKind===result.snapshot.pageKind)await observeLayout(ctx);}return result;}
+ try{result=await captureTabWithRecovery(tabId,expected);if(result?.ok&&result.snapshot?.accountId){const ctx=await visualContext(tabId,false).catch(()=>null);if(ctx&&ctx.accountId===result.snapshot.accountId&&ctx.url===result.snapshot.url&&ctx.filterSignature===result.snapshot.filterSignature&&ctx.pageKind===result.snapshot.pageKind){const policy=await callService('capture.vision.lookup',{accountId:ctx.accountId,origin:ctx.origin,pageKind:ctx.pageKind,layoutHash:ctx.layoutHash}).catch(()=>null);if(policy?.ok&&policy.result?.enabled)await observeLayout(ctx);}}return result;}
  finally{await recordDiagnostic(captureDiagnostic(result),{marketplace:result?.snapshot?.marketplace});}
 }
 async function captureTabWithRecovery(tabId,expected={}){
