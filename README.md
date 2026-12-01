@@ -1,6 +1,6 @@
-# Marketplace Intelligence & Autonomous Operations — 3.24.26 candidata
+# Marketplace Intelligence & Autonomous Operations — 3.24.27 candidata
 
-Plataforma Local First para inteligência e operação de marketplaces. A candidata 3.24.26 acrescenta inteligência regional com demanda observada, vendas, margem e cobertura reconciliada. Atualize a extensão junto com o serviço: a publicação assistida exige o novo protocolo de revalidação. Consulte [Growth](docs/LORD-GROWTH-ROADMAP.md) e [Control Center](docs/LORD-GROWTH-CONTROL-CENTER.md). A entrega A/B continua incremental.
+Plataforma Local First para inteligência e operação de marketplaces. A candidata 3.24.27 acrescenta inteligência regional com demanda observada, vendas, margem e cobertura reconciliada. Atualize a extensão junto com o serviço: a publicação assistida exige o novo protocolo de revalidação. Consulte [Growth](docs/LORD-GROWTH-ROADMAP.md) e [Control Center](docs/LORD-GROWTH-CONTROL-CENTER.md). A entrega A/B continua incremental.
 
 ## Instalação e operação
 
@@ -47,3 +47,6 @@ Em Windows com Inno Setup 6: `npm run package:win`. A CI executa também smoke d
 ## Regras de integridade
 
 Ausente não é zero; estimativas não são dados reais. Ações sensíveis exigem autorização, isolamento e evidência posterior; sem prova, não declarar publicação ou reversão efetiva. Consulte as limitações de cada etapa antes de habilitar mutações externas. A aprovação automatizada é requisito necessário, não suficiente para declarar todos os 365 requisitos homologados.
+
+### Importação de pedidos Growth (recompra e coortes)
+CSV UTF-8 ou XLSX (primeira planilha), cabeçalhos exatos orderToken,buyerToken,orderedOn, todos como texto, datas AAAA-MM-DD UTC. Tokens HMAC-SHA256 externos e estáveis por conta; nunca envie identificadores reais, segredo ou dados pessoais. Prévia valida linhas, duplicidades e limites; arquivo não é persistido, histórico registra apenas metadados agregados e autoria. Confirme as premissas e execute o estudo após aplicar a prévia. Não é conector automático de marketplace.

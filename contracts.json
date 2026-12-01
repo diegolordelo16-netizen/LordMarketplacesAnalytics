@@ -82,6 +82,7 @@
   "competitor.reanalyze": "relationId",
   "competitor.monitoring.set": "relationId | enabled | intervalHours",
   "competitor.monitoring.record": "relationId | observed",
+  "growth.orderImport.preview": {"accountId":"active account","module":"repeatPurchase|cohorts","expectedRevision":"uuid","from":"UTC date inclusive","to":"UTC date exclusive","file":"CSV text or XLSX base64, max 2 MB"},
   "growth.regional.get": {"accountId":"active account"},
   "growth.regional.set": {"accountId":"active account","expectedRevision":"uuid|null","policy":"regional policy","confirmed":true},
   "growth.regional.run": {"accountId":"active account","expectedRevision":"uuid","input":"regional aggregates and independent totals","confirmed":true},

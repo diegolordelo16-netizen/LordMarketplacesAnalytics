@@ -59,3 +59,6 @@ A matriz identifica presença estrutural e restrições documentadas, não homol
 4. Benchmark F complementar: SQL em base sintética com planos de consulta, memória e tempos por tamanho de base; IPC/painel e hardware real em fase separada. Não declarar otimização geral concluída com microbenchmarks.
 5. Validar previsões e escores prospectivamente e por canal; calibrar em amostra independente antes de interpretar probabilidade ou efeito incremental.
 6. Fechar matriz de aceite por requisito, com evidência de teste e origem de dados; manter lacunas explícitas. Não executar ações comerciais externas sem autorização e política.
+
+## Avanço 3.24.27 (candidata)
+Primeira ação da prioridade de entrada: importação CSV/XLSX nos estudos de recompra e coortes. A entrada JSON permanece como alternativa avançada. A próxima entrega deve ampliar o padrão para agregados de fornecedores, frete e regiões. Validação CI e homologação real distintas.
