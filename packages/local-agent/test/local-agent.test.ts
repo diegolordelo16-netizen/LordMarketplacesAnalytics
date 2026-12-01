@@ -147,7 +147,7 @@ describe('Growth E26 — previsão SKU',()=>{
   for(const id of ['sku-prev-a','sku-prev-b']){
    insert.run(id,accountId,sku.id,'mercado_livre',id,'Anúncio '+id,'ACTIVE',at,at);
    for(const [i,w] of weeks.entries()){
-    snap.run(id+'-'+i,id,accountId,'2025-03-02T12:00:00.000Z',at,JSON.stringify({units:10}),'A_PRIMARY_UI',JSON.stringify({filtersAndPeriod:'start_date='+w.from+'|end_date='+w.to+'|status=all'}));
+    snap.run(id+'-'+i,id,accountId,new Date(Date.parse('2025-03-02T12:00:00.000Z')+i*1000).toISOString(),at,JSON.stringify({units:10}),'A_PRIMARY_UI',JSON.stringify({filtersAndPeriod:'start_date='+w.from+'|end_date='+w.to+'|status=all'}));
    }
   }
   const w=weeks[0]!;
