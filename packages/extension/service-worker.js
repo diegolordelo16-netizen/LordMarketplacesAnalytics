@@ -30,6 +30,8 @@ const LOCAL_PORT = PORT_RANGE.start;
 const PROTOCOL_VERSION = 1;
 const QUEUE_KEY = 'mi.queue';
 const SESSION_KEY = 'mi.session';
+const LAYOUT_OBS_KEY='mi.layoutObservations.v1';
+let layoutWork=Promise.resolve();
 const MAX_QUEUE = 500;
 const DIAG_KEY='mi.diagnostics.v1';
 const DIAG_CODES=new Set(['CONNECTED','DISCONNECTED','SESSION_REFRESHED','NATIVE_UNAVAILABLE','HTTP_UNAVAILABLE','CAPTURE_OK','CAPTURE_QUEUED','CONTENT_UNAVAILABLE','EMPTY_CAPTURE','IDENTITY_MISSING','CONTEXT_CHANGED','CAPTURE_FAILED','LAYOUT_OBSERVED','LAYOUT_CHANGED','SYNC_INTERRUPTED','QUEUE_RECOVERED','SELLER_PORTAL_REQUIRED']);
@@ -50,6 +52,19 @@ async function diagnosticSummary(){
  const history=Array.isArray(stored[DIAG_KEY]?.history)?stored[DIAG_KEY].history.filter(e=>DIAG_CODES.has(e.code)&&Date.now()-Date.parse(e.at)<7*86400000).slice(-300):[];
  const counts={};for(const e of history)counts[e.code]=(counts[e.code]??0)+1;
  return {counts,queueDepth:Array.isArray(stored[QUEUE_KEY])?stored[QUEUE_KEY].length:0,history:history.slice(-30).reverse(),windowDays:7};
+}
+function observeLayout(ctx){
+ const work=layoutWork.then(async()=>{
+  const old=(await chrome.storage.local.get(LAYOUT_OBS_KEY))[LAYOUT_OBS_KEY];
+  const rows=Array.isArray(old)?old.filter(x=>Date.now()-Date.parse(x.lastAt)<30*86400000):[];
+  const key=[ctx.accountId,ctx.origin,ctx.pageKind].join('|');
+  const previous=rows.find(x=>x.key===key);
+  const changed=!!previous&&previous.hash!==ctx.layoutHash;
+  const next={key,hash:ctx.layoutHash,count:changed?1:Math.min(1000000,(previous?.count??0)+1),lastAt:new Date().toISOString(),changes:Math.min(1000000,(previous?.changes??0)+Number(changed))};
+  await chrome.storage.local.set({[LAYOUT_OBS_KEY]:[...rows.filter(x=>x.key!==key),next].slice(-100)});
+  await recordDiagnostic(changed?'LAYOUT_CHANGED':'LAYOUT_OBSERVED',{marketplace:marketplaceOf(ctx.origin)});
+ });
+ layoutWork=work.catch(()=>{});return layoutWork;
 }
 function captureDiagnostic(result){
  if(result?.ok)return 'CAPTURE_OK';
@@ -604,7 +619,7 @@ async function captureTabCore(tabId, expected = {}, recovery=null) {
 // Central wrapper: manual, scheduled, listing and multi-area scans share the same recovery.
 async function captureTab(tabId,expected={}){
  let result;
- try{result=await captureTabWithRecovery(tabId,expected);return result;}
+ try{result=await captureTabWithRecovery(tabId,expected);if(result?.ok&&result.snapshot?.accountId){const ctx=await visualContext(tabId,false).catch(()=>null);if(ctx&&ctx.accountId===result.snapshot.accountId&&ctx.url===result.snapshot.url&&ctx.filterSignature===result.snapshot.filterSignature&&ctx.pageKind===result.snapshot.pageKind)await observeLayout(ctx);}return result;}
  finally{await recordDiagnostic(captureDiagnostic(result),{marketplace:result?.snapshot?.marketplace});}
 }
 async function captureTabWithRecovery(tabId,expected={}){
@@ -1582,9 +1597,14 @@ async function diagnose() {
     report.http.error = `nenhuma porta respondeu entre ${PORT_RANGE.start} e ${PORT_RANGE.end}`;
   }
   report.token = Boolean(await sessionToken());
-  if (!report.token && report.http.ok) {
+  report.http.authenticated=false;
+  if(report.http.ok){
     await syncSession(port);
-    report.token = Boolean(await sessionToken());
+    const check=async()=>{const token=await sessionToken();if(!token)return null;return fetchWithTimeout(`http://127.0.0.1:${port}/api/prestart/extension`,{headers:{authorization:`Bearer ${token}`},cache:'no-store'},2000).catch(()=>null);};
+    let checked=await check();
+    if(checked?.status===401){await syncSession(port,true);checked=await check();}
+    report.http.authenticated=checked?.ok===true;
+    report.token=Boolean(await sessionToken());
   }
   return report;
 }
