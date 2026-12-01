@@ -70,6 +70,46 @@ function seedImportAccount(id: string): void {
 }
 
 
+describe('Control Center — auditoria e revogação',()=>{
+  it('bloqueia comandos quando a auditoria inicial falha e não grava segredos',async()=>{
+    seedImportAccount('audit-block');
+    const control=(await call('control.policy.get',{accountId:'audit-block'})).result as any;
+    db.db.exec("CREATE TRIGGER reject_ipc_audit BEFORE INSERT ON audit_log WHEN NEW.action='IPC_COMMAND' BEGIN SELECT RAISE(ABORT,'audit offline'); END");
+    const failed=await call('control.policy.set',{accountId:'audit-block',expectedRevision:null,policy:control.policy,confirmed:true});
+    expect(failed.error?.code).toBe('AUDIT_UNAVAILABLE');
+    expect(db.row('SELECT key FROM settings WHERE key=?','growth_control:audit-block')).toBeUndefined();
+    db.db.exec('DROP TRIGGER reject_ipc_audit');
+    const rejected=await call('control.policy.set',{accountId:'audit-block',expectedRevision:null,policy:control.policy,confirmed:true,actor_user_id:'forged-user',password:'test-secret-never-log'});
+    expect(rejected.ok).toBe(false);
+    const log=JSON.stringify(db.rows("SELECT * FROM audit_log WHERE action='IPC_COMMAND' AND account_id='audit-block'"));
+    expect(log).not.toContain('test-secret-never-log');
+    expect(log).not.toContain('forged-user');
+  });
+  it('revoga análise e coleta agendadas quando o autor perde acesso',async()=>{
+    seedImportAccount('audit-revoked');
+    const create=await call('user.upsert',{email:'revoked@local.test',displayName:'Operador',role:'operador',password:'senha-revogada-123'});
+    expect(create.ok).toBe(true);
+    const owner=(create.result as {id:string}).id;
+    const login=await call('auth.login',{email:'revoked@local.test',password:'senha-revogada-123'},false);
+    const ownerToken=(login.result as {token:string}).token;
+    const schedule=(method:string,payload:unknown)=>service.handle({id:'schedule',method,protocolVersion:1,token:ownerToken,payload});
+    const analysis=await schedule('analysis.schedule.create',{accountId:'audit-revoked',mode:'RAPIDA',days:7,cadence:'daily'});
+    const sync=await schedule('sync.schedule.create',{accountId:'audit-revoked',scope:'ACCOUNT',cadence:'daily'});
+    expect(analysis.ok).toBe(true);expect(sync.ok).toBe(true);
+    const analysisId=(analysis.result as {id:string}).id,syncId=(sync.result as {id:string}).id;
+    db.db.prepare("UPDATE analysis_schedules SET next_run_at='2000-01-01T00:00:00.000Z' WHERE id=?").run(analysisId);
+    db.db.prepare("UPDATE sync_schedules SET next_run_at='2000-01-01T00:00:00.000Z' WHERE id=?").run(syncId);
+    expect((await call('user.setActive',{userId:owner,isActive:false})).ok).toBe(true);
+    const processed=await service.processScheduledWork();
+    expect(processed).toMatchObject({analyses:0,syncs:0});
+    expect(db.row('SELECT enabled FROM analysis_schedules WHERE id=?',analysisId)).toMatchObject({enabled:0});
+    expect(db.row('SELECT enabled FROM sync_schedules WHERE id=?',syncId)).toMatchObject({enabled:0});
+    const logs=db.rows<{actor_user_id:string|null;after_json:string}>("SELECT actor_user_id,after_json FROM audit_log WHERE action='SCHEDULE_COMMAND' AND result='DENIED' AND account_id=?",'audit-revoked');
+    expect(logs).toHaveLength(2);
+    expect(logs.every(x=>x.actor_user_id===null&&JSON.parse(x.after_json).initiatorUserId===owner)).toBe(true);
+  });
+});
+
 describe('Plano de busca competitiva',()=>{
   it('prepara links públicos sem inventar candidatos e isola a conta',async()=>{
     const accountId='search-plan-a',other='search-plan-b';seedImportAccount(accountId);seedImportAccount(other);
