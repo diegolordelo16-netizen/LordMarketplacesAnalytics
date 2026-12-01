@@ -93,30 +93,37 @@ async function restore(s,root,data,base,hooks,token){
   if(digest(database)!==s.dbSha256)throw Error('restauração SQLite divergente');
   await hooks.startAndVerify(root,data,s.from,token,true);
 }
-export async function installUpdate({root,data,payload,expectedDigest,approved,hooks}){
+export function installedBuildDigest(root){return createHash('sha256').update(JSON.stringify(inventory(root))).digest('hex');}
+export async function installUpdate({root,data,payload,expectedDigest,approved,hooks,expectedInstalledDigest}){
   if(approved!==true)throw Error('aprovação explícita necessária');
   root=resolve(root);data=resolve(data);payload=resolve(payload);
   assertLocations(root,data,payload);assertTree(root);
   const verified=verifyPayload(payload,expectedDigest),from=versionAt(root);
-  if(compareVersion(verified.version,from)<=0)throw Error('use rollback para voltar a uma versão anterior');
+  const comparison=compareVersion(verified.version,from);
+  if(comparison<0)throw Error('use rollback para voltar a uma versão anterior');
+  if(comparison===0){
+    if(!hex.test(expectedInstalledDigest??'')||installedBuildDigest(root)!==expectedInstalledDigest)throw Error('revisão de mesma versão exige SHA-256 aprovado da instalação atual');
+    if(JSON.stringify(inventory(root))===JSON.stringify(verified.files))throw Error('build já instalado');
+  }
   const guard=lock(data),journal=join(guard.base,'current.json');
   let state=null;
   try{
     if(existsSync(journal)){const prior=readJson(journal);if(!['APPLIED','ROLLED_BACK'].includes(prior.phase))throw Error('recupere a atualização anterior antes de continuar');}
     await hooks.quiesce(root);
+    if(versionAt(root)!==from||(comparison===0&&installedBuildDigest(root)!==expectedInstalledDigest))throw Error('instalação mudou desde a aprovação');
     const id=randomUUID(),dir=join(guard.base,id),backup=join(dir,'previous'),staged=join(dir,'staged');
     mkdirSync(backup,{recursive:true});mkdirSync(staged);
     copyTrees(root,backup);copyTrees(payload,staged);cpSync(join(payload,'update-manifest.json'),join(staged,'update-manifest.json'));
     verifyPayload(staged,expectedDigest);
     const dbSha256=dbSnapshot(join(data,'marketplace-intelligence.db'),join(dir,'before.db'));
-    state={id,root,data,from,to:verified.version,commit:verified.commit,approvedManifestSha256:expectedDigest,previousFiles:inventory(backup),dbSha256,phase:'PREPARED',at:new Date().toISOString()};
+    state={id,root,data,from,to:verified.version,commit:verified.commit,approvedManifestSha256:expectedDigest,previousBuildDigest:installedBuildDigest(backup),previousFiles:inventory(backup),dbSha256,phase:'PREPARED',at:new Date().toISOString()};
     writeJournal(join(dir,'journal.json'),state);writeJournal(journal,state);
     state.phase='INSTALLING';writeJournal(journal,state);
     replaceTrees(staged,root);
     if(versionAt(root)!==state.to||JSON.stringify(inventory(root))!==JSON.stringify(verified.files))throw Error('arquivos instalados não conferem');
     await hooks.startAndVerify(root,data,state.to,guard.token,true);
     state.phase='APPLIED';state.finishedAt=new Date().toISOString();writeJournal(journal,state);writeJournal(join(dir,'journal.json'),state);
-    return {ok:true,version:state.to,backupId:id};
+    return {ok:true,version:state.to,commit:state.commit,buildDigest:installedBuildDigest(root),backupId:id};
   }catch(e){
     if(state&&state.phase==='INSTALLING'){
       try{await restore(state,root,data,guard.base,hooks,guard.token);state.phase='ROLLED_BACK';}
@@ -190,9 +197,11 @@ async function cli(){
   if(action==='manifest'){const [payload,version,commit]=args;const m=buildManifest(resolve(payload),version,commit);const path=join(payload,'update-manifest.json');writeFileSync(path,JSON.stringify(m,null,2));console.log(digest(path));return;}
   if(process.platform!=='win32'||!process.env.LOCALAPPDATA)throw Error('Windows e LOCALAPPDATA necessários');
   const data=join(process.env.LOCALAPPDATA,'MarketplaceIntelligence'),hooks={quiesce:windowsQuiesce,startAndVerify};
+  if(action==='build-digest'&&args.length===0){console.log(installedBuildDigest(root));return;}
+  if(action==='install-rebuild'&&args.length===4&&args[3]==='--approve'){console.log(await installUpdate({root,data,payload:args[0],expectedDigest:args[1],expectedInstalledDigest:args[2],approved:true,hooks}));return;}
   if(action==='install'&&args.length===3&&args[2]==='--approve'){console.log(await installUpdate({root,data,payload:args[0],expectedDigest:args[1],approved:true,hooks}));return;}
   if(action==='rollback'&&args.length===1&&args[0]==='--approve'){console.log(await rollbackUpdate({root,data,approved:true,hooks}));return;}
   if(action==='recover'&&args.length===1&&args[0]==='--approve'){console.log(await recoverUpdate({root,data,approved:true,hooks}));return;}
-  throw Error('Uso: node.exe update-manager.mjs install <pasta do artefato> <SHA-256 aprovado> --approve | rollback --approve | recover --approve');
+  throw Error('Uso: node.exe update-manager.mjs install <pasta do artefato> <SHA-256 aprovado> --approve | build-digest | install-rebuild <payload> <SHA-256 manifesto> <SHA-256 instalado> --approve | rollback --approve | recover --approve');
 }
 if(process.argv[1]&&samePath(process.argv[1],fileURLToPath(import.meta.url)))cli().catch(e=>{console.error(e.message);process.exitCode=1;});
