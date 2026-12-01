@@ -6118,19 +6118,25 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
     });
 
     const commercialSummary=(accountId:string,userId:string)=>{
-      const rows=db.rows<{agent_key:string;outcome_json:string;decision:string}>(`SELECT agent_key,outcome_json,decision FROM (
-        SELECT a.agent_key,f.outcome_json,f.decision,f.user_id,f.created_at,f.verification_status,ROW_NUMBER() OVER(PARTITION BY f.recommendation_id ORDER BY f.created_at DESC,f.rowid DESC) n
-        FROM human_feedback f JOIN agent_recommendations r ON r.id=f.recommendation_id JOIN agent_runs a ON a.id=r.agent_run_id WHERE r.account_id=?
-      ) WHERE n=1 AND user_id=? AND created_at>=? AND verification_status='OBSERVADO_NAO_CAUSAL' AND outcome_json IS NOT NULL AND decision IN ('IMPLEMENTADO','FALHOU') ORDER BY created_at DESC LIMIT 500`,accountId,userId,new Date(Date.now()-90*86400000).toISOString());
       const policy=readLearningPolicy(db,accountId).policy;
-      const schema=z.object({source:z.enum(['A_PRIMARY_UI','B_PLATFORM_EXPORT','F_USER_INPUT']),success:z.boolean(),baseline:z.record(z.string(),z.number().finite()),after:z.record(z.string(),z.number().finite())});
-      return commercialLearning(rows.flatMap(r=>{const o=schema.safeParse(parseJsonObject(r.outcome_json));return o.success&&policy.sources.includes(o.data.source)?[{...o.data,agent:r.agent_key,success:r.decision==='IMPLEMENTADO'&&o.data.success}]:[];})).slice(0,100);
+      const now=Date.now(),from=new Date(now-policy.days*86400000).toISOString();
+      const rows=db.rows<{agent_key:string;outcome_json:string;decision:string;recommendation_at:string}>(`SELECT agent_key,outcome_json,decision,recommendation_at FROM (
+        SELECT a.agent_key,f.outcome_json,f.decision,f.user_id,f.created_at,f.verification_status,r.created_at recommendation_at,ROW_NUMBER() OVER(PARTITION BY f.recommendation_id ORDER BY f.created_at DESC,f.rowid DESC) n
+        FROM human_feedback f JOIN agent_recommendations r ON r.id=f.recommendation_id JOIN agent_runs a ON a.id=r.agent_run_id AND a.account_id=r.account_id WHERE r.account_id=?
+      ) WHERE n=1 AND user_id=? AND created_at>=? AND created_at<=? AND verification_status='OBSERVADO_NAO_CAUSAL' AND outcome_json IS NOT NULL AND decision IN ('IMPLEMENTADO','FALHOU') ORDER BY created_at DESC LIMIT 500`,accountId,userId,from,new Date(now).toISOString());
+      const schema=z.object({source:z.enum(['A_PRIMARY_UI','B_PLATFORM_EXPORT','F_USER_INPUT']),success:z.boolean(),measuredAt:z.string().datetime(),sampleSize:z.number().int().min(1).max(10000000),baseline:z.record(z.string(),z.number().finite()),after:z.record(z.string(),z.number().finite())});
+      return commercialLearning(rows.flatMap(r=>{
+        const o=schema.safeParse(parseJsonObject(r.outcome_json));
+        if(!o.success||!policy.sources.includes(o.data.source)||o.data.sampleSize<policy.minSampleSize||o.data.measuredAt<from||Date.parse(o.data.measuredAt)<Date.parse(r.recommendation_at)||Date.parse(o.data.measuredAt)>now)return [];
+        return [{...o.data,agent:r.agent_key,success:r.decision==='IMPLEMENTADO'&&o.data.success}];
+      }),policy.minObservations).slice(0,100);
     };
     this.register('agent.workspace.learning',(payload,auth)=>{
       if(!auth)throw Error('autenticação necessária');
       const i=z.object({accountId:z.string().min(1).max(256)}).strict().parse(payload);
       if(!db.row('SELECT id FROM accounts WHERE id=? AND is_active=1',i.accountId))throw Error('loja ativa não encontrada');
-      return {enabled:readLearningPolicy(db,i.accountId).policy.enabled,observations:commercialSummary(i.accountId,auth.userId),windowDays:90,causal:false};
+      const p=readLearningPolicy(db,i.accountId).policy;
+      return {enabled:p.enabled,observations:commercialSummary(i.accountId,auth.userId),windowDays:p.days,causal:false};
     });
     this.register('agent.workspace.models',(_payload,auth)=>{
       if(!auth)throw Error('autenticação necessária');
