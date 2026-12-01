@@ -263,7 +263,7 @@ async function discoverAccounts(scan){
  try{
   const r=await call('capture.discoverSellerTabs',{marketplace:$('discover-market').value,scan});
   if(!r?.ok){out.textContent=r?.error?.message||'Falha na descoberta.';return;}
-  out.textContent=(r.result.outcomes??[]).map(o=>(MP_LABEL[o.marketplace]||o.marketplace)+' · '+(o.accountHandle?o.accountHandle+' · ':'')+o.status+(o.officialSellerId?' · ID vendedor '+o.officialSellerId:'')+(o.message?' — '+o.message:'')).join(' | ')||'Nenhuma loja detectada.';
+  out.textContent=(r.result.outcomes??[]).map(o=>(MP_LABEL[o.marketplace]||o.marketplace)+' · '+(o.accountHandle?o.accountHandle+' · ':'')+o.status+(o.officialSellerId?' · ID vendedor '+o.officialSellerId:'')+(o.pagesScanned!==undefined?' · '+o.pagesSucceeded+'/'+o.pagesScanned+' páginas':'')+(o.message?' — '+o.message:'')).join(' | ')||'Nenhuma loja detectada.';
   await loadSyncAccounts();await loadRecentSyncBatches();
  }finally{buttons.forEach(b=>b.disabled=false);}
 }
@@ -296,7 +296,7 @@ async function syncAllAccounts() {
     const partial = outcomes.filter((item) => item.status === 'PARTIAL').length;
     const skipped = outcomes.filter((item) => item.status === 'SKIPPED').length;
     const failed = outcomes.filter((item) => item.status === 'FAILED').length;
-    out.textContent = `Lote ${batchId} · ${accounts?.length ?? outcomes.length} conta(s): ${completed} completa(s), ${partial} parcial(is), ${skipped} ignorada(s), ${failed} falha(s). Nenhuma sessão foi alternada.`;
+    out.textContent = `Lote ${batchId} · ${accounts?.length ?? outcomes.length} conta(s): ${completed} completa(s), ${partial} parcial(is), ${skipped} ignorada(s), ${failed} falha(s). Nenhuma sessão foi alternada.`+outcomes.map(o=>' | '+(MP_LABEL[o.marketplace]||o.marketplace)+': '+(o.message||o.scan?.error||o.scan?.stoppedReason||o.status)).join('');
     await loadRecentSyncBatches();
   } finally {
     button.disabled = false;
@@ -395,6 +395,17 @@ async function loadRecentSyncBatches() {
     const detail = document.createElement('span');
     detail.textContent = `${new Date(batch.requested_at).toLocaleString('pt-BR')} · ${batch.scope} · ${batch.status} · ${batch.id.slice(0, 8)}`;
     line.append(detail);
+    const inspect=document.createElement('button');inspect.type='button';inspect.className='tiny';inspect.textContent='Diagnóstico';line.append(inspect);
+    const explanation=document.createElement('p');explanation.className='hint';explanation.hidden=true;line.append(explanation);
+    inspect.addEventListener('click',async()=>{
+      explanation.hidden=false;explanation.textContent='Consultando páginas e falhas…';inspect.disabled=true;
+      try{
+        const r=await call('sync.list',{batchId:batch.id,compact:true,includePageRuns:false});
+        explanation.textContent=r?.ok?(r.result.accounts??[]).map(a=>a.marketplace+' · '+a.status+' · '+(a.pages_succeeded??0)+'/'+(a.pages_scanned??0)+' páginas · '+(a.error||a.stoppedReason||'sem erro informado')).join(' | ')||'Sem contas.':r?.error?.message||'Diagnóstico indisponível.';
+        const pages=await call('sync.list',{batchId:batch.id,pageLimit:30});
+        if(pages?.ok){const errors=(pages.result.pageRuns??[]).filter(p=>!p.ok||p.error).map(p=>p.page_kind+' '+(p.page_no??'')+': '+(p.error??'não confirmada'));if(errors.length)explanation.textContent+=' | '+errors.join(' | ');}
+      }finally{inspect.disabled=false;}
+    });
     if (['PARTIAL','FAILED'].includes(batch.status)) {
       const retry = document.createElement('button'); retry.type = 'button'; retry.className = 'tiny';
       retry.textContent = 'Repetir falhas'; retry.dataset.syncRetryBatch = batch.id;
