@@ -3837,3 +3837,22 @@ describe('Growth E41 — sazonalidade',()=>{
  expect((await call('growth.seasonality.run',args)).ok).toBe(false);
  });
 });
+
+describe('Growth E42 — inteligência de frete',()=>{
+ it('compara grupos declarados, limita cenário, isola conta e audita autoria',async()=>{
+ const accountId='freight-a',other='freight-b',listingId='freight-l1',at='2025-01-01T00:00:00.000Z';seedImportAccount(accountId);seedImportAccount(other);
+ db.db.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(listingId,accountId,'mercado_livre',listingId,'Anúncio','ACTIVE',at,at);
+ const cfg=(await call('growth.freight.get',{accountId})).result as {policy:Record<string,unknown>};expect(cfg.policy.enabled).toBe(false);
+ const policy={...cfg.policy,enabled:true};
+ const saved=await call('growth.freight.set',{accountId,expectedRevision:null,policy,confirmed:true});expect(saved.ok).toBe(true);
+ const input={listingId,from:'2025-01-01',to:'2025-01-08',scope:'mesmo anúncio e período',method:'mesma metodologia',referenceRegion:'SE',referenceMode:'STANDARD',adjustmentBps:-1000,groups:[{region:'SE',mode:'STANDARD',orders:20,netRevenueCents:200000,sellerFreightCents:20000,otherCostsCents:140000,reference:'relatório a'},{region:'SE',mode:'EXPRESS',orders:20,netRevenueCents:200000,sellerFreightCents:30000,otherCostsCents:140000,reference:'relatório b'}],comparableConfirmed:true,completeCostsConfirmed:true,distinctGroupsConfirmed:true};
+ const args={accountId,expectedRevision:(saved.result as {revision:string}).revision,input,confirmed:true};
+ expect((await call('growth.freight.run',args)).result).toMatchObject({eligibleGroups:2,rows:[{profitCents:40000,scenario:{profitDeltaCents:2000}},{versusMode:{freightGapCents:500}}],source:'F_USER_INPUT'});
+ expect((await call('growth.freight.run',{...args,input:{...input,adjustmentBps:-9999}})).ok).toBe(false);
+ const otherCfg=await call('growth.freight.set',{accountId:other,expectedRevision:null,policy,confirmed:true});expect(otherCfg.ok).toBe(true);
+ expect((await call('growth.freight.run',{...args,accountId:other,expectedRevision:(otherCfg.result as {revision:string}).revision})).ok).toBe(false);
+ expect((await call('growth.freight.history',{accountId})).result).toMatchObject({rows:[{action:'GROWTH_FREIGHT_RUN',actor_user_id:expect.any(String)},{action:'GROWTH_FREIGHT_POLICY'}]});
+ expect((await call('growth.freight.set',{accountId,expectedRevision:args.expectedRevision,policy:{...policy,enabled:false},confirmed:true})).ok).toBe(true);
+ expect((await call('growth.freight.run',args)).ok).toBe(false);
+ });
+});

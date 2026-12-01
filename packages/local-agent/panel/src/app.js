@@ -1514,6 +1514,21 @@ let adsAccount='',adsEnd='',adsOffset=0;
 const CONTENT_FEATURES=[['reverseEngineering','Referências de anúncios'],['coverAudit','Auditoria de capa'],['intent','Intenção de busca'],['attributeSales','Atributos e conversão']];
 const CONTENT_LIMITS=[['days','Dias por janela'],['maxItems','Máximo de itens'],['minReferenceSamples','Amostra mínima da referência'],['maxObservedOrder','Posição máxima observada'],['minImageWidth','Largura mínima (px)'],['minImageHeight','Altura mínima (px)'],['minAspect','Proporção mínima'],['maxAspect','Proporção máxima'],['minLuma','Luminosidade mínima'],['maxLuma','Luminosidade máxima'],['minContrast','Contraste mínimo'],['minListingsPerAttribute','Anúncios mínimos por grupo'],['minVisits','Visitas mínimas']];
 let contentAccount='',contentEnd='';
+const FREIGHT_LIMITS=[['maxDays','Máximo de dias'],['minOrders','Pedidos mínimos por grupo'],['maxGroups','Máximo de grupos'],['maxAdjustmentBps','Ajuste máximo (pontos-base)'],['minGapCents','Diferença relevante (centavos/pedido)']];
+let freightAccount='',freightOffset=0;
+const freightRegions={N:'Norte',NE:'Nordeste',CO:'Centro-Oeste',SE:'Sudeste',S:'Sul'},freightModes={STANDARD:'Normal',EXPRESS:'Expresso',PICKUP:'Retirada',OTHER:'Outra'};
+const freightOptions=o=>Object.entries(o).map(([k,v])=>'<option value="'+esc(k)+'">'+esc(v)+'</option>').join('');
+async function viewFreight(){
+ const accountId=state.accountId;if(!accountId)return card('Inteligência de frete','<p>Selecione uma loja.</p>');
+ if(freightAccount!==accountId){freightAccount=accountId;freightOffset=0;}
+ const cfg=await api('growth.freight.get',{accountId}),p=cfg.policy;
+ const config=card('Frete — política','<div id="freight-config" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision||'')+'"><label><input id="freight-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar</label><div class="form-grid">'+FREIGHT_LIMITS.map(([k,t])=>'<label>'+esc(t)+'<input id="freight-'+k+'" type="number" step="1" min="0" value="'+esc(p[k])+'"></label>').join('')+'</div><button class="btn" data-act="freight-save">Salvar política</button></div>');
+ const h=await api('growth.freight.history',{accountId,offset:freightOffset,limit:20});
+ const history=card('Histórico de estudos','<button class="btn" data-act="freight-prev" '+(freightOffset===0?'disabled':'')+'>Anterior</button> <button class="btn" data-act="freight-next" '+(!h.hasMore?'disabled':'')+'>Próximo</button>'+table(['Data','Usuário','Operação','Registro'],h.rows.map(x=>'<tr><td>'+esc(x.at)+'</td><td>'+esc(x.actor_user_id)+'</td><td>'+esc(x.action)+'</td><td><details><summary>Ver registro</summary><pre>'+esc(JSON.stringify(x.after,null,2))+'</pre></details></td></tr>'),'Sem histórico.'));
+ if(!p.enabled)return config+history;
+ const example=[{region:'SE',mode:'STANDARD',orders:20,netRevenueCents:200000,sellerFreightCents:20000,otherCostsCents:140000,reference:'Relatório agregado'},{region:'SE',mode:'EXPRESS',orders:20,netRevenueCents:200000,sellerFreightCents:30000,otherCostsCents:140000,reference:'Relatório agregado'}];
+ return config+card('Comparar grupos de frete','<div id="freight-input" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision)+'"><p>Dados agregados declarados, sem CEP ou endereço. Mesmo anúncio, período e método. Receita líquida deve incluir eventual frete recebido; custo de frete do vendedor separado de todos os outros custos efetivos. Cenário altera apenas custo de frete: volume e receita fixos. 100 pontos-base = 1%. Não mede causalidade ou conciliação automática.</p><label>ID interno do anúncio<input id="freight-listing"></label><label>Início UTC<input id="freight-from" type="date"></label><label>Fim exclusivo<input id="freight-to" type="date"></label><label>Escopo<input id="freight-scope"></label><label>Método<input id="freight-method"></label><label>Região de referência<select id="freight-region">'+freightOptions(freightRegions)+'</select></label><label>Modalidade de referência<select id="freight-mode">'+freightOptions(freightModes)+'</select></label><label>Ajuste do custo do frete (pontos-base; negativo reduz)<input id="freight-adjustment" type="number" step="1" value="0"></label><label>Grupos em JSON (regiões N, NE, CO, SE, S; modalidades STANDARD, EXPRESS, PICKUP, OTHER)<textarea id="freight-groups" rows="10" placeholder="'+esc(JSON.stringify(example,null,2))+'"></textarea></label><label><input id="freight-comparable" type="checkbox"> Confirmei período, escopo e metodologia equivalentes</label><label><input id="freight-costs" type="checkbox"> Confirmei todos os custos sem dupla contagem</label><label><input id="freight-distinct" type="checkbox"> Confirmei grupos distintos de pedidos efetivos e agregados completos</label><button class="btn" data-act="freight-run">Comparar e registrar</button></div>')+'<div id="freight-result"></div>'+history;
+}
 const SEASON_LIMITS=[['cycleWeeks','Semanas por ciclo'],['trainingCycles','Ciclos de treino'],['backtestCycles','Ciclos de teste'],['minCycleUnits','Unidades mínimas por ciclo'],['maxWapePct','WAPE máximo (%)'],['minImprovementPp','Melhoria mínima (p.p.)'],['minPhaseDeviationPct','Desvio de fase mínimo (%)']];
 let seasonAccount='',seasonOffset=0;
 async function viewSeasonality(){
@@ -1880,6 +1895,7 @@ const VIEWS = {
   adsIntelligence:{label:'Inteligência Ads',icon:'↗',render:viewAdsIntelligence},
   contentIntelligence:{label:'Inteligência de conteúdo',icon:'◎',render:viewContentIntelligence},
   portfolioMatrix:{label:'Matriz de portfólio',icon:'▦',render:viewPortfolioMatrix},
+  freightIntelligence:{label:'Inteligência de frete',icon:'↗',render:viewFreight},
   seasonality:{label:'Inteligência de sazonalidade',icon:'↗',render:viewSeasonality},
   competitiveBenchmark:{label:'Benchmark competitivo',icon:'↗',render:viewBenchmark},
   commercialStrength:{label:'Índice de força comercial',icon:'↗',render:viewStrength},
@@ -2060,6 +2076,23 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'freight-save':async()=>{
+    const e=$('#freight-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');const policy={enabled:$('#freight-enabled').checked};
+    for(const [k] of FREIGHT_LIMITS){const v=$('#freight-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}
+    if(!confirm('Salvar política?'))return;await api('growth.freight.set',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,policy,confirmed:true});await renderView();
+  },
+  'freight-prev':async()=>{freightOffset=Math.max(0,freightOffset-20);await renderView();},
+  'freight-next':async()=>{freightOffset+=20;await renderView();},
+  'freight-run':async()=>{
+    const e=$('#freight-input'),root=$('#freight-result');if(!e||!root||e.dataset.account!==state.accountId)throw Error('Loja mudou');const v=k=>$('#freight-'+k).value.trim();
+    if(!$('#freight-comparable').checked||!$('#freight-costs').checked||!$('#freight-distinct').checked||!v('adjustment'))throw Error('Confirme premissas e ajuste');
+    const input={listingId:v('listing'),from:v('from'),to:v('to'),scope:v('scope'),method:v('method'),referenceRegion:v('region'),referenceMode:v('mode'),adjustmentBps:Number(v('adjustment')),groups:JSON.parse(v('groups')),comparableConfirmed:true,completeCostsConfirmed:true,distinctGroupsConfirmed:true};
+    if(!confirm('Registrar estudo declarado e autoria?'))return;
+    const r=await api('growth.freight.run',{accountId:e.dataset.account,expectedRevision:e.dataset.revision,input,confirmed:true});
+    if(!root.isConnected||e.dataset.account!==state.accountId)return;
+    const f=v=>v===null||v===undefined?'—':num(v,2),m=v=>v===null||v===undefined?'—':'R$ '+num(v/100,2);
+    root.innerHTML=card('Resultado por região e modalidade','<p>'+num(r.eligibleGroups)+' grupos elegíveis. Diferenças são próprio menos referência. Valores declarados; cenário mantém pedidos, receita e demais custos fixos.</p>'+table(['Região / modalidade','Pedidos','Frete médio','Lucro','Margem %','Dif. frete vs região','Dif. frete vs modalidade','Lucro cenário','Variação cenário'],r.rows.map(x=>'<tr><td>'+esc(freightRegions[x.region]+' / '+freightModes[x.mode])+'</td><td>'+num(x.orders)+(x.eligible?'':' (insuficiente)')+'</td><td>'+m(x.averageFreightCents)+'</td><td>'+m(x.profitCents)+'</td><td>'+f(x.marginPct)+'</td><td>'+m(x.versusRegion?.freightGapCents)+'</td><td>'+m(x.versusMode?.freightGapCents)+'</td><td>'+m(x.scenario?.profitCents)+'</td><td>'+m(x.scenario?.profitDeltaCents)+'</td></tr>'),'Sem grupos.')+'<details><summary>Comparações completas e referências</summary><pre>'+esc(JSON.stringify(r,null,2))+'</pre></details>');
+  },
   'season-save':async()=>{
     const e=$('#season-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');const policy={enabled:$('#season-enabled').checked};
     for(const [k] of SEASON_LIMITS){const v=$('#season-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}
