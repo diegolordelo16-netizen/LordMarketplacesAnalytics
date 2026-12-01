@@ -80,7 +80,7 @@ async function pingOnce(){
  const current=await call('manual.get');
  const token=current?.result?.token??'';
  const res=token?await call('auth.session',{token}):null;
- const authenticated=res?.ok===true;
+ const authenticated=res?.ok===true&&res.result?.ok===true;
  currentRole=authenticated?res.result?.role??null:null;
  const admin=$('user-admin');
  if(admin){admin.hidden=currentRole!=='super_admin';if(currentRole==='super_admin')void loadUsers();}
