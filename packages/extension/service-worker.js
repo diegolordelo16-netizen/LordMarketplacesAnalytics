@@ -1205,7 +1205,7 @@ function detectedSellerIdentity(tab,info,marketplace){
   const url=new URL(tab.url),portal=new URL(SELLER_PORTALS[marketplace]);
   if(url.protocol!=='https:'||url.origin!==portal.origin||url.username||url.password||!info?.ok||info.url!==tab.url||info.marketplace!==marketplace||info.loginRequired||info.challenge||!AUTHORIZED_AREA_KINDS.has(info.pageKind))return null;
   if(typeof info.accountId!=='string'||!new RegExp('^'+marketplace+':ui:[a-f0-9]{2,16}$').test(info.accountId)||typeof info.accountHandle!=='string'||info.accountHandle.trim().length<2||info.accountHandle.length>100)return null;
-  return {accountId:info.accountId,accountHandle:info.accountHandle.trim(),marketplace};
+  return {accountId:info.accountId,accountHandle:info.accountHandle.trim(),marketplace,officialSellerId:typeof info.officialSellerId==='string'&&/^[A-Za-z0-9][A-Za-z0-9_-]{2,63}$/.test(info.officialSellerId)?info.officialSellerId:null};
  }catch{return null;}
 }
 let discoveryRunning=false;
@@ -1236,8 +1236,8 @@ async function discoverAndScanSellerTabs(input={}){
     if(!second||current.url!==tab.url||JSON.stringify(first)!==JSON.stringify(second))continue;
     recognized++;
     const prior=identities.get(first.accountId);
-    if(prior&&prior.accountHandle!==first.accountHandle){ambiguous.add(first.accountId);continue;}
-    identities.set(first.accountId,first);
+    if(prior&&(prior.accountHandle!==first.accountHandle||(prior.officialSellerId&&first.officialSellerId&&prior.officialSellerId!==first.officialSellerId))){ambiguous.add(first.accountId);continue;}
+    identities.set(first.accountId,prior?.officialSellerId?prior:first);
    }
    if(!recognized)outcomes.push({marketplace,status:'NOT_IDENTIFIED',message:'Nenhuma conta de vendedor identificada. Abra o painel autenticado e tente novamente.'});
   }
@@ -1251,6 +1251,10 @@ async function discoverAndScanSellerTabs(input={}){
    }
    try{
     await ensureAccount(marketplace,accountId,identity);
+    if(identity.officialSellerId){
+     const recorded=await callService('account.observeSellerId',{accountId,marketplace,officialSellerId:identity.officialSellerId,origin:new URL(SELLER_PORTALS[marketplace]).origin});
+     if(!recorded?.ok)throw Error(recorded?.error?.message||'ID oficial conflitante ou não registrado');
+    }
     if(!input.scan){outcomes.push({...identity,status:'DETECTED'});continue;}
     const batch=await callService('sync.createAll',{scope:'ACCOUNT',accountId,browserRequest:false});
     if(!batch?.ok||!batch.result?.batchId)throw Error(batch?.error?.message||'lote recusado');
