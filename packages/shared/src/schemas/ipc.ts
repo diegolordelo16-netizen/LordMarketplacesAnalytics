@@ -236,6 +236,7 @@ export const PRIVILEGED_COMMANDS = new Set<string>([
   'ai.providers.benchmark.remove',
   'agent.workspace.learning',
   'agent.workspace.models',
+  'browser.agent.event',
   'agent.workspace.feedback',
   'ai.providers.catalog.useFree',
   'autoupgrade.apply',
