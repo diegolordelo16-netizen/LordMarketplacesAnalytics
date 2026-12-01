@@ -1138,7 +1138,7 @@ async function processPublishTasks() {
       const context = await chrome.tabs.sendMessage(tab.id, { type: 'MI_TASK_CONTEXT' }).catch(() => null);
       if (!context?.ok || context.sessionAuthenticated !== true || context.pageKind !== 'seller_listing_edit' || !context.externalListingId || !context.accountId) continue;
       const claim = await callService('task.claimNextPublish', {
-        marketplace, accountId: context.accountId, externalListingId: context.externalListingId,
+        marketplace, accountId: context.accountId, externalListingId: context.externalListingId,preflightSupported:true,
       }).catch(() => null);
       if (!claim?.ok || !claim.result || claim.result.ambiguous) continue;
       const claimed = claim.result;
@@ -1568,7 +1568,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const info=await chrome.tabs.sendMessage(tab.id,{type:'MI_LISTING_OPERATION_CONTEXT',action:input.action,externalListingId:input.externalListingId,variationId:input.variationId||undefined});
         if(!info?.ok)throw Error(info?.error||'controle não reconhecido');
         const {ok,...ctx}=info;
-        const claim=await callService('listing.browser.claim',{...ctx,proposalId:input.proposalId,confirmed:true});
+        const claim=await callService('listing.browser.claim',{...ctx,proposalId:input.proposalId,confirmed:true,preflightSupported:true});
         if(!claim?.ok||!claim.result){sendResponse(claim);return;}
         const grant=claim.result;
         let result;
@@ -1596,7 +1596,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const {ok,...ctx}=info;
         const payload={...ctx,proposalId:input.proposalId};
         if(message.method==='campaign.browser.verify'){sendResponse(await callService('campaign.budget.verify',payload));return;}
-        const claim=await callService('campaign.budget.claim',{...payload,confirmed:true});
+        const claim=await callService('campaign.budget.claim',{...payload,confirmed:true,preflightSupported:true});
         if(!claim?.ok||!claim.result){sendResponse(claim);return;}
         const grant=claim.result;
         let result;
