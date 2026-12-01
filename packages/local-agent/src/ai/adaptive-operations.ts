@@ -36,7 +36,7 @@ export function evidenceConsensus(results:Array<{claims:Array<{snapshotId:string
  });
 }
 export type CommercialObservation={agent:string;source:string;success:boolean;baseline:Record<string,number>;after:Record<string,number>};
-export function commercialLearning(rows:CommercialObservation[]){
+export function commercialLearning(rows:CommercialObservation[],minimumObservations=3){
  const groups=new Map<string,{agent:string;source:string;metric:string;count:number;successes:number;sumDelta:number}>();
  for(const row of rows)for(const [metric,before] of Object.entries(row.baseline)){
   if(!Object.hasOwn(row.after,metric))continue;const after=row.after[metric]!;
@@ -44,5 +44,5 @@ export function commercialLearning(rows:CommercialObservation[]){
   const key=JSON.stringify([row.agent,row.source,metric]),g=groups.get(key)??{agent:row.agent,source:row.source,metric,count:0,successes:0,sumDelta:0};
   g.count++;g.successes+=Number(row.success);g.sumDelta+=after-before;groups.set(key,g);
  }
- return [...groups.values()].filter(g=>Number.isFinite(g.sumDelta)).map(({sumDelta,...g})=>({...g,meanDelta:sumDelta/g.count,successRate:g.successes/g.count,status:g.count>=3?'OBSERVED_PATTERN':'INSUFFICIENT',causal:false})).sort((a,b)=>b.count-a.count);
+ return [...groups.values()].filter(g=>Number.isFinite(g.sumDelta)).map(({sumDelta,...g})=>({...g,meanDelta:sumDelta/g.count,successRate:g.successes/g.count,status:g.count>=minimumObservations?'OBSERVED_PATTERN':'INSUFFICIENT',causal:false})).sort((a,b)=>b.count-a.count);
 }
