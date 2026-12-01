@@ -171,7 +171,7 @@
     "sourceWindows": "boolean?; true exige loja e anúncio, captura posterior à janela"
   },
   "task.approvePublish": "taskId | confirmation=PUBLICAR <item count> | reason",
-  "task.claimNextPublish": "marketplace | accountId | externalListingId (manage_accounts; uso exclusivo da extensão na aba ativa)",
+  "task.claimNextPublish": "marketplace | accountId | externalListingId (manage_accounts; uso exclusivo da extensão na aba ativa) | preflightSupported=true",
   "task.publishResult": "approvalId | externalListingId | outcome | after evidence | sourceUrl | successText; exige manage_accounts; estado anterior vem do snapshot persistido pelo serviço",
   "task.rollbackPrepare": "approvalId (gera rascunho de reversão do título; nunca executa gravação remota)",
   "analysis.schedule.runs": {
@@ -482,7 +482,7 @@
     "budgetCents": "integer",
     "campaignStatus": "ACTIVE|PAUSED, optional",
     "roasTargetHundredths": "integer 100..3500, optional",
-    "confirmed": true
+    "preflightSupported":true,"confirmed": true
   },
   "campaign.budget.result": {
     "id": "uuid",
@@ -514,7 +514,7 @@
     "variationLabel": "string?",
     "beforePriceCents": "integer?",
     "beforeStock": "integer?",
-    "confirmed": true
+    "preflightSupported":true,"confirmed": true
   },
   "listing.browser.result": {
     "id": "uuid",
