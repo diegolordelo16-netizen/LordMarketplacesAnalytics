@@ -1231,3 +1231,17 @@ describe('descoberta de perfis autenticados',()=>{
  expect(vm.runInContext('detectedSellerIdentity({url:"https://shopee.com.br/product/1/2"},info,"shopee")',context)).toBeNull();
  });
 });
+
+
+it('compila o service worker inteiro, não apenas trechos',()=>{
+ const code=readFileSync(join(ext,'service-worker.js'),'utf8');expect(()=>new vm.Script(code)).not.toThrow();
+});
+it('não confunde identificadores de produtos ou números sem rótulo com ID da loja',()=>{
+ const code=readFileSync(join(ext,'content','dom-utils.js'),'utf8');
+ const ctx=vm.createContext({isVisible:(el:{hidden?:boolean})=>!el.hidden});
+ vm.runInContext(code.slice(code.indexOf('  function visibleOfficialSellerId('),code.indexOf('  window.MI_DOM =')),ctx);
+ Object.assign(ctx,{root:{querySelectorAll:()=>[{innerText:'ID da loja',nextElementSibling:{tagName:'DD',innerText:'123456'}},{innerText:'ID do produto: 987654'}]}});
+ expect(vm.runInContext('visibleOfficialSellerId(root,"shopee")',ctx)).toBe('123456');
+ Object.assign(ctx,{root:{querySelectorAll:()=>[{innerText:'ID do produto: 987654'},{innerText:'123456'}]}});
+ expect(vm.runInContext('visibleOfficialSellerId(root,"shopee")',ctx)).toBeNull();
+});
