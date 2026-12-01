@@ -134,6 +134,28 @@ describe('Lord Health — monitoramento contínuo',()=>{
   });
 });
 
+describe('Growth E14 — inteligência Ads',()=>{
+  const accountId='ads-growth-a',other='ads-growth-b',end='2025-01-15';
+  const policy={enabled:true,features:['budget','saturation','hours','dependency','scale'],days:7,maxItems:100,minSpendCents:1000,minClicks:20,minImpressions:1000,targetRoas:3,ctrDeclinePct:20,cpcIncreasePct:20,dependencyPct:60,minCoverageDays:14,maxStockAgeDays:7,maxTestIncreasePct:10,maxTestDailyIncreaseCents:2000,minHourlyOrders:5};
+  it('analisa campanhas com janelas comparáveis, isola a conta e registra horários declarados',async()=>{
+    seedImportAccount(accountId);seedImportAccount(other);
+    const capture=async(from:string,to:string,at:string,metrics:Record<string,number>)=>call('capture.ingest',{marketplace:'mercado_livre',accountId,sourceClass:'A_PRIMARY_UI',referenceAt:at,collectedAt:at,method:'content_script_dom',listings:[],evidence:{filtersAndPeriod:'start_date='+from+'|end_date='+to+'|status=all'},pageKind:'seller_ads',url:'https://vendedores.mercadolivre.com.br/publicidade',details:[{kind:'AD_CAMPAIGN',externalId:'C1',metrics,evidence:{adSpend:'Investimento',adAttributedRevenue:'Receita atribuída',adClicks:'Cliques',paidImpressions:'Impressões pagas'}}]});
+    expect((await capture('2025-01-01','2025-01-07','2025-01-08T12:00:00.000Z',{adSpend:100,adAttributedRevenue:400,adClicks:100,paidImpressions:1000})).ok).toBe(true);
+    expect((await capture('2025-01-08','2025-01-14','2025-01-15T12:00:00.000Z',{adSpend:150,adAttributedRevenue:450,adClicks:80,paidImpressions:2000})).ok).toBe(true);
+    expect((await call('growth.ads.report',{accountId,end})).result).toMatchObject({status:'DISABLED',campaigns:[]});
+    const saved=await call('growth.ads.set',{accountId,expectedRevision:null,policy,confirmed:true});expect(saved.ok).toBe(true);
+    const report=await call('growth.ads.report',{accountId,end});expect(report.ok).toBe(true);
+    expect(report.result).toMatchObject({campaigns:[{comparable:true,roas:3,budgetStatus:'PROFIT_NOT_RECONCILED',saturationStatus:'SATURATION_SIGNAL'}]});
+    const record={accountId,campaignRef:'C1',periodStart:'2025-01-08',periodEnd:end,reference:'Relatório horário UTC',buckets:[{hourUtc:10,spendCents:1000,attributedRevenueCents:5000,netAttributedRevenueCents:4500,otherCostsCents:2000,orders:8}],confirmed:true,confirmedCosts:true};
+    expect((await call('growth.ads.hourlyRecord',{...record,accountId:other})).ok).toBe(false);
+    expect((await call('growth.ads.hourlyRecord',{...record,buckets:[...record.buckets,...record.buckets]})).ok).toBe(false);
+    const hourly=await call('growth.ads.hourlyRecord',record);expect(hourly.ok).toBe(true);
+    expect((await call('growth.ads.hourlyRecord',record)).ok).toBe(false);
+    expect((await call('growth.ads.report',{accountId,end})).result).toMatchObject({hourly:[{sourceClass:'F_USER_INPUT',buckets:[{hourUtc:10,profitCents:1500,status:'POSITIVE_REPORTED_PROFIT'}]}]});
+    expect((await call('growth.ads.hourlyRevoke',{accountId,id:(hourly.result as {id:string}).id,reason:'Relatório corrigido',confirmed:true})).ok).toBe(true);
+    expect((await call('growth.ads.report',{accountId,end})).result).toMatchObject({hourly:[]});
+  });
+});
 describe('Growth E13 — preço observado',()=>{
   const accountId='pricing-a',other='pricing-b',listingId='pricing-listing',end='2025-01-15';
   const policy={enabled:true,features:['elasticity','competitivePrice','priceWar','discountWaste'],days:7,maxListings:100,minUnits:10,minVisits:100,minUnitPriceChangePct:5,maxCompetitorAgeDays:7,minRivals:2,rivalDropPct:5,minPriceGapPct:5};
