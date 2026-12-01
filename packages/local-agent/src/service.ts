@@ -49,6 +49,7 @@ import { revenueDrivers } from './growth/revenue-drivers';
 import { growthOpportunity } from './growth/growth-opportunity';
 import { financialOpportunity } from './growth/financial-opportunity';
 import { defaultGrowthPolicy, growthPolicySchema, growthPreset, moduleAllowed, GROWTH_MODULES, type GrowthPolicy } from './growth/control-policy';
+import { emergencySchema, restrictionRecordSchema, restrictionsSchema, RESTRICTABLE_PERMISSIONS, STOPPED_METHODS, effectivePermission } from './control/operation-policy';
 
 const nowIso = () => new Date().toISOString();
 function canonicalJson(value: unknown): string {
@@ -88,6 +89,12 @@ type Handler = (payload: unknown, auth: AuthContext | null) => unknown | Promise
  * significa acesso livre: o dispatcher nega por padrão.
  */
 const METHOD_PERMISSION: Record<string, Permission> = {
+  'control.emergency.get': 'view_reports',
+  'control.emergency.set': 'execute_task',
+  'control.user.get': 'manage_users',
+  'control.user.set': 'manage_users',
+  'control.policy.history': 'manage_financial_limits',
+  'control.policy.restore': 'manage_financial_limits',
   'control.policy.get': 'view_reports',
   'control.policy.set': 'manage_financial_limits',
   'control.audit.list': 'manage_backups',
@@ -334,6 +341,20 @@ export class LocalService {
     this.registerAll();
   }
 
+  private readEmergency(){
+    const row=this.deps.db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?','lord_control:emergency');
+    return row?emergencySchema.parse(JSON.parse(row.value_json)):{paused:false,revision:null,updatedAt:null,updatedBy:null};
+  }
+
+  private readRestrictions(userId:string){
+    const row=this.deps.db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?','lord_control:user:'+userId);
+    return row?restrictionRecordSchema.parse(JSON.parse(row.value_json)):{revision:null,denied:[] as Permission[]};
+  }
+
+  private permitted(auth:AuthContext,permission:Permission):boolean{
+    return effectivePermission(auth.role,this.readRestrictions(auth.userId).denied,permission);
+  }
+
   private register(method: string, handler: Handler): void {
     this.handlers.set(method, handler);
   }
@@ -359,6 +380,7 @@ export class LocalService {
 
   /** Executa no máximo cinco trabalhos vencidos por ciclo; nunca publica alterações. */
   async processScheduledWork(): Promise<{ analyses: number; reports: number; syncs: number; errors: string[] }> {
+    if(this.readEmergency().paused)return {analyses:0,reports:0,syncs:0,errors:['parada de emergência ativa']};
     if (this.scheduledWorkRunning) return { analyses: 0, reports: 0, syncs: 0, errors: ['ciclo de agendamento já está em execução'] };
     this.scheduledWorkRunning = true;
     try {
@@ -374,7 +396,7 @@ export class LocalService {
       const scheduleOwnerAllowed=(userId:string|null,permission:Permission)=>{
         if(!userId)return false;
         const owner=db.row<{role:AccessRole}>('SELECT role FROM users WHERE id=? AND is_active=1',userId);
-        return !!owner&&roleHasPermission(owner.role,permission);
+        return !!owner&&this.permitted({userId,role:owner.role},permission);
       };
       const dueAnalyses = db.rows<{
         id: string; account_id: string | null; mode: string; days: number; created_by:string|null;
@@ -460,7 +482,7 @@ export class LocalService {
           const handler = this.handlers.get('report.export');
           if (!handler) throw new Error('handler report.export indisponível');
           const owner=db.row<{role:AccessRole}>('SELECT role FROM users WHERE id=? AND is_active=1',schedule.created_by??'');
-          if(!owner||!roleHasPermission(owner.role,'view_reports')||(schedule.report_type==='AUDITORIA'&&owner.role!=='super_admin')){db.transaction(()=>{db.db.prepare("UPDATE report_schedules SET enabled=0,last_status='FAILED',last_error='permissão do responsável revogada',updated_at=? WHERE id=?").run(nowIso(),schedule.id);scheduleEvent('report_schedule',schedule,runId,'DENIED');});continue;}
+          if(!owner||!this.permitted({userId:schedule.created_by!,role:owner.role},'view_reports')||(schedule.report_type==='AUDITORIA'&&owner.role!=='super_admin')){db.transaction(()=>{db.db.prepare("UPDATE report_schedules SET enabled=0,last_status='FAILED',last_error='permissão do responsável revogada',updated_at=? WHERE id=?").run(nowIso(),schedule.id);scheduleEvent('report_schedule',schedule,runId,'DENIED');});continue;}
           db.transaction(()=>{
             const pages:string[]=[];let rowCount=0,offset=0,totalBytes=0,partial=false,auditThroughId:number|undefined;
             const auth={userId:schedule.created_by!,role:owner.role,correlationId:runId};
@@ -671,6 +693,42 @@ export class LocalService {
       return { ok: true };
     });
 
+    const saveControlSetting=(key:string,value:unknown,userId:string)=>{
+      db.db.prepare('INSERT INTO settings(key,value_json,updated_at,updated_by) VALUES(?,?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at,updated_by=excluded.updated_by').run(key,JSON.stringify(value),nowIso(),userId);
+    };
+    const controlRevision=(auth:AuthContext,action:string,entity:string,id:string|null,before:unknown,after:unknown,accountId:string|null=null)=>{
+      db.db.prepare('INSERT INTO audit_log(at,actor_user_id,actor_role,action,entity,entity_id,account_id,result,before_json,after_json,correlation_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(nowIso(),auth.userId,auth.role,action,entity,id,accountId,'OK',JSON.stringify(before),JSON.stringify(after),auth.correlationId??randomUUID());
+    };
+    this.register('control.emergency.get',()=>({...this.readEmergency(),scope:'INSTALLATION',inFlightMayContinue:true}));
+    this.register('control.emergency.set',(payload,auth)=>db.transaction(()=>{
+      const i=z.object({paused:z.boolean(),expectedRevision:z.string().uuid().nullable(),confirmed:z.literal(true)}).strict().parse(payload);
+      if(!auth||(auth.role!=='super_admin'&&(!i.paused||auth.role!=='operador')))throw Error('somente administrador pode retomar; operador autorizado pode parar');
+      const before=this.readEmergency();
+      if(before.revision!==i.expectedRevision)throw Error('revisão alterada; recarregue');
+      const after=emergencySchema.parse({paused:i.paused,revision:randomUUID(),updatedAt:nowIso(),updatedBy:auth.userId});
+      saveControlSetting('lord_control:emergency',after,auth.userId);
+      controlRevision(auth,'CONTROL_EMERGENCY_SET','installation',null,before,after);
+      return {...after,scope:'INSTALLATION',inFlightMayContinue:true};
+    }));
+    this.register('control.user.get',payload=>{
+      const i=z.object({userId:z.string().min(1).max(200)}).strict().parse(payload);
+      const u=db.row<{role:AccessRole}>('SELECT role FROM users WHERE id=?',i.userId);if(!u)throw Error('usuário inexistente');
+      const record=this.readRestrictions(i.userId);
+      return {...record,role:u.role,effective:RESTRICTABLE_PERMISSIONS.filter(p=>effectivePermission(u.role,record.denied,p)),available:RESTRICTABLE_PERMISSIONS.filter(p=>roleHasPermission(u.role,p))};
+    });
+    this.register('control.user.set',(payload,auth)=>db.transaction(()=>{
+      const i=z.object({userId:z.string().min(1).max(200),expectedRevision:z.string().uuid().nullable(),denied:restrictionsSchema,confirmed:z.literal(true)}).strict().parse(payload);
+      if(auth?.role!=='super_admin')throw Error('super_admin necessário');
+      const u=db.row<{role:AccessRole}>('SELECT role FROM users WHERE id=?',i.userId);
+      if(!u||u.role==='super_admin')throw Error('restrições individuais disponíveis apenas para operadores e visualizadores');
+      if(i.denied.some(p=>!roleHasPermission(u.role,p)))throw Error('permissão fora do perfil');
+      const before=this.readRestrictions(i.userId);
+      if(before.revision!==i.expectedRevision)throw Error('revisão alterada; recarregue');
+      const after={revision:randomUUID(),denied:i.denied};
+      saveControlSetting('lord_control:user:'+i.userId,after,auth.userId);
+      controlRevision(auth,'CONTROL_USER_SET','user',i.userId,before,after);
+      return {ok:true,...after};
+    }));
     const policyKey=(accountId:string)=>'growth_control:'+accountId;
     const activeControlAccount=(accountId:string)=>{
       if(!db.row('SELECT id FROM accounts WHERE id=? AND is_active=1',accountId))throw Error('conta ativa necessária');
@@ -696,6 +754,24 @@ export class LocalService {
       db.db.prepare("INSERT INTO audit_log(at,actor_user_id,actor_role,action,entity,entity_id,account_id,result,before_json,after_json,correlation_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)").run(nowIso(),auth.userId,auth.role,'GROWTH_POLICY_SET','account',i.accountId,i.accountId,'OK',JSON.stringify(before),JSON.stringify({revision,policy:i.policy}),auth.correlationId??revision);
       return {ok:true,revision,policy:i.policy,updatedBy:auth.userId};
     }));
+    this.register('control.policy.history',payload=>{
+      const i=z.object({accountId:z.string().min(1).max(200),limit:z.number().int().min(1).max(100).default(30)}).strict().parse(payload);
+      activeControlAccount(i.accountId);
+      return db.rows("SELECT a.id,a.at,a.actor_user_id,u.display_name actor_name,a.action,a.before_json,a.after_json,a.correlation_id FROM audit_log a LEFT JOIN users u ON u.id=a.actor_user_id WHERE a.account_id=? AND a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE') ORDER BY a.id DESC LIMIT ?",i.accountId,i.limit);
+    });
+    this.register('control.policy.restore',(payload,auth)=>db.transaction(()=>{
+      const i=z.object({accountId:z.string().min(1).max(200),expectedRevision:z.string().uuid(),historyId:z.number().int().positive(),confirmed:z.literal(true)}).strict().parse(payload);
+      if(auth?.role!=='super_admin')throw Error('super_admin necessário');
+      const current=readGrowthPolicy(i.accountId);
+      if(current.revision!==i.expectedRevision)throw Error('revisão alterada; recarregue');
+      const row=db.row<{before_json:string}>("SELECT before_json FROM audit_log WHERE id=? AND account_id=? AND action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE')",i.historyId,i.accountId);
+      if(!row)throw Error('revisão não pertence à loja');
+      const previous=z.object({policy:growthPolicySchema}).parse(JSON.parse(row.before_json));
+      const after={revision:randomUUID(),policy:previous.policy};
+      saveControlSetting(policyKey(i.accountId),after,auth.userId);
+      controlRevision(auth,'GROWTH_POLICY_RESTORE','account',i.accountId,current,after,i.accountId);
+      return {ok:true,...after,updatedBy:auth.userId};
+    }));
     this.register('control.simulate',(payload,auth)=>{
       const i=z.object({accountId:z.string().min(1).max(200),expectedRevision:z.string().uuid(),incrementalGmvCents:z.number().int().positive().max(1000000000),marginPct:z.number().finite().min(-100).max(100),extraCostCents:z.number().int().min(0).max(1000000000)}).strict().parse(payload);
       const {policy,revision}=readGrowthPolicy(i.accountId);
@@ -707,7 +783,7 @@ export class LocalService {
     });
     this.register('control.audit.list',payload=>{
       const i=z.object({accountId:z.string().min(1).max(200).optional(),userId:z.string().min(1).max(200).optional(),method:z.string().min(1).max(100).optional(),correlationId:z.string().uuid().optional(),limit:z.number().int().min(1).max(200).default(100),beforeId:z.number().int().positive().optional()}).strict().parse(payload??{});
-      return db.rows("SELECT a.id,a.at,a.actor_user_id,a.actor_role,u.display_name actor_name,a.action,a.entity,a.entity_id,a.account_id,a.result,a.reason,a.correlation_id,CASE WHEN a.action='GROWTH_POLICY_SET' THEN a.before_json END before_json,CASE WHEN a.action IN ('GROWTH_POLICY_SET','SCHEDULE_COMMAND','GROWTH_SIMULATE') THEN a.after_json END after_json FROM audit_log a LEFT JOIN users u ON u.id=a.actor_user_id WHERE a.action IN ('IPC_COMMAND','GROWTH_POLICY_SET','SCHEDULE_COMMAND','GROWTH_SIMULATE') AND (? IS NULL OR a.account_id=?) AND (? IS NULL OR a.actor_user_id=?) AND (? IS NULL OR a.entity_id=?) AND (? IS NULL OR a.correlation_id=?) AND (? IS NULL OR a.id<?) ORDER BY a.id DESC LIMIT ?",i.accountId??null,i.accountId??null,i.userId??null,i.userId??null,i.method??null,i.method??null,i.correlationId??null,i.correlationId??null,i.beforeId??null,i.beforeId??null,i.limit);
+      return db.rows("SELECT a.id,a.at,a.actor_user_id,a.actor_role,u.display_name actor_name,a.action,a.entity,a.entity_id,a.account_id,a.result,a.reason,a.correlation_id,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET') THEN a.before_json END before_json,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','SCHEDULE_COMMAND','GROWTH_SIMULATE') THEN a.after_json END after_json FROM audit_log a LEFT JOIN users u ON u.id=a.actor_user_id WHERE a.action IN ('IPC_COMMAND','GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','SCHEDULE_COMMAND','GROWTH_SIMULATE') AND (? IS NULL OR a.account_id=?) AND (? IS NULL OR a.actor_user_id=?) AND (? IS NULL OR a.entity_id=?) AND (? IS NULL OR a.correlation_id=?) AND (? IS NULL OR a.id<?) ORDER BY a.id DESC LIMIT ?",i.accountId??null,i.accountId??null,i.userId??null,i.userId??null,i.method??null,i.method??null,i.correlationId??null,i.correlationId??null,i.beforeId??null,i.beforeId??null,i.limit);
     });
 
     // ------------------------------------------------------------ settings & gemini
@@ -719,6 +795,7 @@ export class LocalService {
     this.register('settings.set', (payload, auth) => {
       const schema = z.object({ key: z.string().min(1).max(120), value: z.unknown() });
       const input = schema.parse(payload);
+      if(input.key.startsWith('lord_control:'))throw Error('use os métodos autorizados do Control Center');
       if(input.key.startsWith('growth_control:'))throw Error('use control.policy.set para alterar políticas Growth');
       if(input.key.startsWith('assisted_limits:'))throw Error('use operation.limits.set para confirmar limites de operação');
       if (/key|secret|token|password/i.test(input.key)) {
@@ -4982,7 +5059,7 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
           this.audit(auth, 'PERMISSION_DENIED', 'ipc', req.method, 'DENIED', 'método sem política de autorização');
           return { id: req.id, ok: false, protocolVersion: 1, error: { code: 'FORBIDDEN', message: `método ${req.method} sem política de autorização` } };
         }
-        if (!roleHasPermission(auth.role, perm)) {
+        if (!this.permitted(auth, perm)) {
           commandEvent('DENIED','ROLE_PERMISSION');
           this.audit(auth, 'PERMISSION_DENIED', 'ipc', req.method, 'DENIED', `perfil ${auth.role} sem ${perm}`);
           return { id: req.id, ok: false, protocolVersion: 1, error: { code: 'FORBIDDEN', message: `perfil ${auth.role} não possui ${perm}` } };
@@ -4992,6 +5069,7 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
 
     } catch {return {id:req.id,ok:false,protocolVersion:1,error:{code:'AUDIT_UNAVAILABLE',message:'auditoria de autorização indisponível; comando não executado'}};}
     try {
+      if(STOPPED_METHODS.has(req.method)&&this.readEmergency().paused){commandEvent('DENIED','EMERGENCY_STOP');return {id:req.id,ok:false,protocolVersion:1,error:{code:'BLOCKED_BY_GUARD',message:'parada de emergência ativa; novas operações bloqueadas'}};}
       commandEvent('STARTED');
       const result = await handler(req.payload, auth);
       const failed=result&&typeof result==='object'&&'ok' in result&&result.ok===false;
