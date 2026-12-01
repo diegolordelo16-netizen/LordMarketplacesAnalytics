@@ -1618,5 +1618,14 @@
     "adaptive": false,
     "minimumSamples": 5,
     "confirmed": true
+  },
+  "ai.providers.catalog.refresh": {
+    "id": "uuid or legacy",
+    "confirmed": true
+  },
+  "ai.providers.catalog.useFree": {
+    "id": "uuid",
+    "model": "catalog model ID",
+    "confirmed": true
   }
 }
