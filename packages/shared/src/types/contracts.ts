@@ -74,6 +74,8 @@ export const IPC_METHODS = [
   'control.policy.get',
   'control.policy.set',
   'control.audit.list',
+  'control.audit.seal',
+  'control.audit.verify',
   'control.simulate',
   'settings.get',
   'settings.set',
