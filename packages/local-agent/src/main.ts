@@ -145,7 +145,7 @@ export function bootstrap(options: BootstrapOptions = {}): Bootstrap {
     knowledge,
     autoUpgrade,
     capture,
-    version: options.version ?? process.env.MI_VERSION ?? '4.0.3',
+    version: options.version ?? process.env.MI_VERSION ?? '4.0.4',
   });
 
   // Token de sessão do painel: gerado a cada início, nunca persistido em disco.
@@ -155,7 +155,7 @@ export function bootstrap(options: BootstrapOptions = {}): Bootstrap {
     db,
     service,
     gemini,
-    version: options.version ?? process.env.MI_VERSION ?? '4.0.3',
+    version: options.version ?? process.env.MI_VERSION ?? '4.0.4',
     token,
     dataDir,
     close: async () => {
