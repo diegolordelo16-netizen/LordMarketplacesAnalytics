@@ -10,33 +10,34 @@
 <div class="shell">
   <aside class="sidebar">
     <div class="brand">
-      <div class="logo">MI</div>
+      <div class="logo" aria-hidden="true"><span></span><span></span><span></span></div>
       <div>
-        <div class="brand-name">Marketplace Intelligence</div>
-        <div class="brand-sub">Growth &amp; operações autônomas</div>
+        <div class="brand-name">Lord Analytics</div>
+        <div class="brand-sub">Marketplace Intelligence</div>
       </div>
     </div>
-    <nav id="nav" class="nav"></nav>
+    <button type="button" class="nav-toggle" aria-controls="nav" aria-expanded="false">Menu</button>
+    <nav id="nav" class="nav" aria-label="Navegação principal"></nav>
     <div class="sidebar-foot">
-      <div class="conn"><span id="dot" class="dot"></span><span id="health">conectando…</span></div>
-      <div class="tiny muted">Local First · dados na sua máquina</div>
+      <div class="conn" role="status"><span id="dot" class="dot"></span><span id="health">Conectando ao serviço local…</span></div>
+      <div id="app-version" class="sidebar-version"></div>
     </div>
   </aside>
 
   <main class="main">
     <header class="topbar">
-      <h1 id="view-title">Visão executiva</h1>
+      <h1 id="view-title" tabindex="-1">Visão executiva</h1>
       <div class="topbar-right">
         <label class="account">
-          <span class="tiny muted">Conta</span>
+          <span>Conta ativa</span>
           <select id="account"><option value="">carregando…</option></select>
         </label>
       </div>
     </header>
-    <div id="view" class="view"><div class="loading">Carregando…</div></div>
+    <div id="view" class="view"><div class="loading" role="status">Carregando…</div></div>
   </main>
 </div>
-<div id="toasts" class="toasts"></div>
+<div id="toasts" class="toasts" aria-live="polite"></div>
 <script src="app.js"></script>
 </body>
 </html>

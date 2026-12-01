@@ -2229,12 +2229,26 @@ describe('captura e KPIs', () => {
     expect((kpi.pillars.conversion_cro.cvr as unknown as { value: number }).value).toBeCloseTo(3, 5);
 
     const dashboard = (await call('kpi.dashboard')).result as {
-      totals: { gmvCents: number; netRevenueCents: number | null; adSpendCents: number; orders: number };
+      totals: { gmvCents: number; netRevenueCents: number | null; adSpendCents: number; orders: number; stockCoverageDays: number | null };
     };
     expect(dashboard.totals.gmvCents).toBe(320000);
     expect(dashboard.totals.netRevenueCents).toBeNull();
     expect(dashboard.totals.adSpendCents).toBe(20000);
     expect(dashboard.totals.orders).toBe(30);
+    expect(dashboard.totals.stockCoverageDays).toBeCloseTo(37.5);
+  });
+
+  it('não interpreta receita de publicidade ausente como zero nas missões', async () => {
+    await call('account.upsert', {
+      marketplace: 'mercado_livre', accountId: 'ml:conta1', displayName: 'Loja Teste',
+      confidence: 1, verifiedByUser: true,
+    });
+    const { adAttributedRevenue, ...listing } = payload.listings[0]!;
+    expect(adAttributedRevenue).toBe(900);
+    expect((await call('capture.ingest', { ...payload, listings: [listing] })).ok).toBe(true);
+    const missions = await call('missions.today', { accountId: 'ml:conta1' });
+    expect(missions.result).toMatchObject([{ missionClass: 'NORMAL' }]);
+    expect((missions.result as Array<{ evidence: string[] }>)[0]?.evidence.join(' ')).not.toMatch(/receita Ads/);
   });
 
   it('não apresenta subtotal como total da conta quando há anúncio sem captura', async () => {
@@ -2254,11 +2268,12 @@ describe('captura e KPIs', () => {
 
     const dashboard = (await call('kpi.dashboard')).result as {
       coverage: { totalListings: number; capturedListings: number; uncapturedListings: number };
-      totals: { gmvCents: number | null; orders: number | null };
+      totals: { gmvCents: number | null; orders: number | null; stockCoverageDays: number | null };
     };
     expect(dashboard.coverage).toEqual({ totalListings: 2, capturedListings: 1, uncapturedListings: 1, accountsWithSnapshots: 0 });
     expect(dashboard.totals.gmvCents).toBeNull();
     expect(dashboard.totals.orders).toBeNull();
+    expect(dashboard.totals.stockCoverageDays).toBeNull();
   });
 
   it('não sobrescreve histórico ao capturar de novo', async () => {
