@@ -115,6 +115,7 @@ export class GeminiClient {
     private readonly alternateTransport:typeof chatProviderTransport=chatProviderTransport,
   ) {this.providers=new ProviderPool(db,secrets);}
 
+  assertIdle():void{if(this.busy)throw Error('chamada de IA em andamento');}
   setKey(key: string): void {
     if(this.busy)throw Error('chamada em andamento');
     if(this.providers.entries().some(e=>e.provider==='gemini'&&e.apiKey===key))throw Error('chave já cadastrada');
