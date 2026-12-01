@@ -1514,6 +1514,25 @@ let adsAccount='',adsEnd='',adsOffset=0;
 const CONTENT_FEATURES=[['reverseEngineering','Referências de anúncios'],['coverAudit','Auditoria de capa'],['intent','Intenção de busca'],['attributeSales','Atributos e conversão']];
 const CONTENT_LIMITS=[['days','Dias por janela'],['maxItems','Máximo de itens'],['minReferenceSamples','Amostra mínima da referência'],['maxObservedOrder','Posição máxima observada'],['minImageWidth','Largura mínima (px)'],['minImageHeight','Altura mínima (px)'],['minAspect','Proporção mínima'],['maxAspect','Proporção máxima'],['minLuma','Luminosidade mínima'],['maxLuma','Luminosidade máxima'],['minContrast','Contraste mínimo'],['minListingsPerAttribute','Anúncios mínimos por grupo'],['minVisits','Visitas mínimas']];
 let contentAccount='',contentEnd='';
+const LAUNCH_INTEL_LIMITS=[['windowDays','Dias por janela'],['maxListings','Máximo de anúncios'],['minOrders','Pedidos mínimos por janela'],['minMarginBps','Margem mínima (pontos-base; 100 = 1%)'],['minGrowthPct','Crescimento mínimo de unidades (%)'],['minCohortListings','Anúncios mínimos por coorte']];
+const LAUNCH_INTEL_STATUS={AWAITING_FIRST_WINDOW:'Aguardando primeira janela',AWAITING_SECOND_WINDOW:'Aguardando segunda janela',INSUFFICIENT_EVIDENCE:'Sem evidência',INCOMPATIBLE_OR_MISSING_WINDOWS:'Janelas incompatíveis ou ausentes',INSUFFICIENT_SAMPLE:'Amostra insuficiente',PROFIT_NOT_RECONCILED:'Lucro não conciliado',OBSERVED_LOSS:'Prejuízo observado',GROWTH_AND_MARGIN_SIGNAL:'Sinal de crescimento e margem',REVIEW_DECLINE:'Revisar queda',BELOW_THRESHOLDS:'Abaixo dos limites'};
+let launchIntelAccount='',launchIntelOffset=0;
+async function viewLaunchIntel(){
+ const accountId=state.accountId;if(!accountId)return card('Inteligência de lançamentos','<p>Selecione uma loja.</p>');
+ if(launchIntelAccount!==accountId){launchIntelAccount=accountId;launchIntelOffset=0;}
+ const cfg=await api('growth.launchIntel.get',{accountId}),p=cfg.policy;
+ const config=card('Lançamentos — política','<div id="launch-intel-config" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision||'')+'"><label><input id="launch-intel-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar</label><div class="form-grid">'+LAUNCH_INTEL_LIMITS.map(([k,t])=>'<label>'+esc(t)+'<input id="launch-intel-'+k+'" type="number" step="any" min="0" value="'+esc(p[k])+'"></label>').join('')+'</div><button class="btn" data-act="launch-intel-policy">Salvar política</button></div>');
+ if(!p.enabled)return config;
+ const r=await api('growth.launchIntel.report',{accountId,offset:launchIntelOffset,limit:20});
+ const edit=card('Registrar lançamento','<div id="launch-intel-edit" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision)+'" data-id=""><p>Informe a data UTC efetiva de lançamento do anúncio, não a criação do cadastro. Confirme o escopo e a referência; não envie dados pessoais. As duas janelas começam nessa data e não se sobrepõem.</p><label>ID interno do anúncio<input id="launch-intel-listing"></label><label>Data UTC<input id="launch-intel-date" type="date"></label><label>Referência<input id="launch-intel-reference"></label><label>Motivo da alteração<input id="launch-intel-reason"></label><label><input id="launch-intel-confirmed" type="checkbox"> Confirmei a data efetiva e o escopo</label><button class="btn" data-act="launch-intel-save">Salvar</button> <button class="btn" data-act="launch-intel-clear">Novo lançamento</button></div>');
+ const money=v=>v===null||v===undefined?'—':(v/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'}),f=v=>v===null||v===undefined?'—':num(v,2);
+ const report=card('Desempenho por idade comercial','<p>Janelas UTC fechadas, captura primária com período explícito e filtros idênticos. Lucro somente com receita líquida conciliada e custos confirmados. Métricas do anúncio não comprovam estreia do produto nem efeito causal. Registros de lançamento são declarados pelo operador. Não some pedidos entre anúncios como compradores únicos.</p><button class="btn" data-act="launch-intel-prev" '+(launchIntelOffset===0?'disabled':'')+'>Anterior</button> <button class="btn" data-act="launch-intel-next" '+(launchIntelOffset+20>=r.totalListings?'disabled':'')+'>Próximo</button>'+table(['Anúncio / idade','Janelas 1 / 2','Unidades','Pedidos / conversão %','Lucro','Margem %','Crescimento unidades %','Situação / evidência','Ações'],r.rows.map(x=>{
+ const l=x.launch,a=x.first,b=x.second,attrs=' data-account="'+esc(accountId)+'" data-revision="'+esc(r.revision)+'" data-id="'+esc(x.id)+'"';
+ return '<tr><td>'+esc(l.listingId)+'<br>'+esc(l.date)+' · '+num(x.ageDays)+' dias</td><td>'+esc(x.windows.map(w=>w.from+' / '+w.to).join(' · '))+'</td><td>'+f(a?.units)+' / '+f(b?.units)+'</td><td>'+f(a?.orders)+' / '+f(b?.orders)+'<br>'+f(a?.conversionPct)+' / '+f(b?.conversionPct)+'</td><td>'+money(a?.profitCents)+' / '+money(b?.profitCents)+'</td><td>'+f(a?.marginPct)+' / '+f(b?.marginPct)+'</td><td>'+f(x.unitGrowthPct)+'</td><td>'+esc(LAUNCH_INTEL_STATUS[x.status]||x.status)+'<details><summary>Evidências</summary><pre>'+esc(JSON.stringify({launch:l,first:a,second:b,updatedBy:x.updatedBy},null,2))+'</pre></details></td><td><button class="btn" data-act="launch-intel-edit"'+attrs+' data-launch="'+esc(JSON.stringify(l))+'">Editar</button> <button class="btn" data-act="launch-intel-remove"'+attrs+'>Revogar</button></td></tr>';
+ }),'Sem lançamentos registrados.'));
+ const cohorts=card('Coortes mensais de lançamentos','<p>Medianas por anúncio com duas janelas completas, amostra mínima e lucro conciliado. Agrupamento por mês UTC de lançamento e assinatura de filtros; não agrega vendas como total da loja. Coortes podem ter viés de seleção.</p>'+table(['Mês','Filtros','Anúncios elegíveis','Mediana unidades 1 / 2','Mediana margem 2 (%)','Mediana lucro 2','Situação'],r.cohorts.map(c=>'<tr><td>'+esc(c.month)+'</td><td>'+esc(c.signature)+'</td><td>'+num(c.listingCount)+'</td><td>'+f(c.medianFirstUnits)+' / '+f(c.medianSecondUnits)+'</td><td>'+f(c.medianSecondMarginPct)+'</td><td>'+money(c.medianSecondProfitCents)+'</td><td>'+esc(c.status==='AVAILABLE'?'Disponível':'Coorte insuficiente')+'</td></tr>'),'Sem coortes elegíveis.'));
+ return config+edit+report+cohorts;
+}
 const STRATEGY_LIMITS=[['maxStudies','Máximo de estudos'],['maxWindowDays','Máximo de dias por janela'],['maxWashoutDays','Máximo de dias de espera após ação'],['minOrders','Pedidos mínimos por janela'],['minProfitDeltaCents','Melhora mínima do lucro (centavos)'],['minAfterMarginBps','Margem posterior mínima (pontos-base; 100 = 1%)']];
 const STRATEGY_KINDS={PRICE:'Preço',ADS:'Publicidade',CONTENT:'Conteúdo',PROMOTION:'Promoção',ASSORTMENT:'Sortimento',OPERATIONS:'Operações',OTHER:'Outra'};
 const STRATEGY_STATUS={AWAITING_CLOSED_WINDOW:'Aguardando janela encerrada',INCOMPATIBLE_OR_MISSING_WINDOWS:'Recortes ausentes ou incompatíveis',INSUFFICIENT_ORDERS:'Pedidos insuficientes',PROFIT_NOT_RECONCILED:'Lucro não conciliado',VALUE_OUT_OF_RANGE:'Valor fora da faixa',OBSERVED_LOSS:'Prejuízo observado',OBSERVED_PROFIT_DECLINE:'Redução de lucro observada',OBSERVED_PROFIT_IMPROVEMENT:'Melhora de lucro observada',BELOW_IMPROVEMENT_THRESHOLDS:'Abaixo dos critérios de melhora'};
@@ -1776,6 +1795,7 @@ const VIEWS = {
   adsIntelligence:{label:'Inteligência Ads',icon:'↗',render:viewAdsIntelligence},
   contentIntelligence:{label:'Inteligência de conteúdo',icon:'◎',render:viewContentIntelligence},
   portfolioMatrix:{label:'Matriz de portfólio',icon:'▦',render:viewPortfolioMatrix},
+  launchIntelligence:{label:'Inteligência de lançamentos',icon:'↗',render:viewLaunchIntel},
   strategyMemory:{label:'Memória de estratégias',icon:'↗',render:viewStrategyMemory},
   commercialGoals:{label:'Metas comerciais',icon:'↗',render:viewCommercialGoals},
   digitalSimulator:{label:'Simulador digital',icon:'↗',render:viewDigital},
@@ -1949,6 +1969,29 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'launch-intel-policy':async()=>{
+    const e=$('#launch-intel-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
+    const policy={enabled:$('#launch-intel-enabled').checked};for(const [k] of LAUNCH_INTEL_LIMITS){const v=$('#launch-intel-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}
+    if(!confirm('Salvar política?'))return;await api('growth.launchIntel.set',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,policy,confirmed:true});await renderView();
+  },
+  'launch-intel-prev':async()=>{launchIntelOffset=Math.max(0,launchIntelOffset-20);await renderView();},
+  'launch-intel-next':async()=>{launchIntelOffset+=20;await renderView();},
+  'launch-intel-clear':async()=>{const e=$('#launch-intel-edit');if(!e)return;e.dataset.id='';for(const k of ['listing','date','reference','reason'])$('#launch-intel-'+k).value='';$('#launch-intel-confirmed').checked=false;},
+  'launch-intel-edit':async d=>{
+    const e=$('#launch-intel-edit');if(!e||d.account!==state.accountId||d.revision!==e.dataset.revision)throw Error('Loja ou revisão mudou');const l=JSON.parse(d.launch);e.dataset.id=d.id;
+    $('#launch-intel-listing').value=l.listingId;$('#launch-intel-date').value=l.date;$('#launch-intel-reference').value=l.reference;$('#launch-intel-reason').value='';$('#launch-intel-confirmed').checked=false;e.scrollIntoView({behavior:'smooth'});
+  },
+  'launch-intel-save':async()=>{
+    const e=$('#launch-intel-edit');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');const v=k=>$('#launch-intel-'+k).value.trim();
+    if(!$('#launch-intel-confirmed').checked)throw Error('Confirme a data e escopo');
+    const launch={listingId:v('listing'),date:v('date'),reference:v('reference'),scopeConfirmed:true};
+    if(!confirm('Salvar lançamento e autoria?'))return;await api('growth.launchIntel.change',{accountId:e.dataset.account,expectedRevision:e.dataset.revision,launchId:e.dataset.id||null,launch,reason:v('reason'),confirmed:true});launchIntelOffset=0;await renderView();
+  },
+  'launch-intel-remove':async d=>{
+    if(d.account!==state.accountId)throw Error('Loja mudou');const reason=prompt('Motivo da revogação');if(reason===null||!confirm('Revogar lançamento? Histórico de auditoria permanece.'))return;
+    await api('growth.launchIntel.change',{accountId:d.account,expectedRevision:d.revision,launchId:d.id,launch:null,reason,confirmed:true});launchIntelOffset=0;await renderView();
+  },
+
   'strategy-save-policy':async()=>{
     const e=$('#strategy-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
     const policy={enabled:$('#strategy-enabled').checked};for(const [k] of STRATEGY_LIMITS){const v=$('#strategy-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}
