@@ -1514,6 +1514,23 @@ let adsAccount='',adsEnd='',adsOffset=0;
 const CONTENT_FEATURES=[['reverseEngineering','Referências de anúncios'],['coverAudit','Auditoria de capa'],['intent','Intenção de busca'],['attributeSales','Atributos e conversão']];
 const CONTENT_LIMITS=[['days','Dias por janela'],['maxItems','Máximo de itens'],['minReferenceSamples','Amostra mínima da referência'],['maxObservedOrder','Posição máxima observada'],['minImageWidth','Largura mínima (px)'],['minImageHeight','Altura mínima (px)'],['minAspect','Proporção mínima'],['maxAspect','Proporção máxima'],['minLuma','Luminosidade mínima'],['maxLuma','Luminosidade máxima'],['minContrast','Contraste mínimo'],['minListingsPerAttribute','Anúncios mínimos por grupo'],['minVisits','Visitas mínimas']];
 let contentAccount='',contentEnd='';
+const BUY_BOX_LIMITS=[['days','Dias por janela'],['maxRecords','Máximo de registros ativos'],['minSamples','Ofertas destacadas mínimas por janela'],['minDistinctDays','Dias distintos mínimos com oferta'],['minChangePp','Variação relevante (p.p.)'],['minTotalGapCents','Diferença mínima de preço total (centavos)']];
+let buyBoxAccount='',buyBoxEnd='',buyBoxOffset=0,buyBoxHistoryOffset=0;
+async function viewBuyBox(){
+ const accountId=state.accountId;if(!accountId)return card('Buy Box','<p>Selecione uma loja.</p>');
+ if(buyBoxAccount!==accountId){buyBoxAccount=accountId;buyBoxEnd='';buyBoxOffset=0;buyBoxHistoryOffset=0;}
+ const cfg=await api('growth.buyBox.get',{accountId}),p=cfg.policy,end=buyBoxEnd||new Date().toISOString().slice(0,10);
+ const policy=card('Buy Box — política','<div id="buy-box-config" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision||'')+'"><label><input id="buy-box-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar</label><div class="form-grid">'+BUY_BOX_LIMITS.map(([k,t])=>'<label>'+esc(t)+'<input id="buy-box-'+k+'" type="number" step="any" min="0" value="'+esc(p[k])+'"></label>').join('')+'</div><button class="btn" data-act="buy-box-policy">Salvar política</button></div>');
+ const records=[...cfg.records].sort((a,b)=>b.observation.capturedAt.localeCompare(a.observation.capturedAt));
+ const history=card('Observações ativas — '+num(records.length),'<button class="btn" data-act="buy-box-history-prev" '+(buyBoxHistoryOffset===0?'disabled':'')+'>Anterior</button> <button class="btn" data-act="buy-box-history-next" '+(buyBoxHistoryOffset+20>=records.length?'disabled':'')+'>Próximo</button>'+table(['Anúncio / captura','Oferta destacada','Usuário / evidência','Ações'],records.slice(buyBoxHistoryOffset,buyBoxHistoryOffset+20).map(x=>'<tr><td>'+esc(x.observation.listingId)+'<br>'+esc(x.observation.capturedAt)+'</td><td>'+esc(x.observation.winnerId||'Nenhuma explicitamente observada')+'</td><td>'+esc(x.createdBy)+'<details><summary>Detalhes</summary><pre>'+esc(JSON.stringify(x,null,2))+'</pre></details></td><td><button class="btn" data-act="buy-box-revoke" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision)+'" data-id="'+esc(x.id)+'">Revogar</button></td></tr>'),'Sem observações.'));
+ if(!p.enabled)return policy+history;
+ const offer=(side,title)=>'<h3>'+esc(title)+'</h3><div class="form-grid"><label>Preço (centavos)<input id="buy-box-'+side+'-priceCents" type="number" min="0" step="1"></label><label>Frete (centavos)<input id="buy-box-'+side+'-shippingCents" type="number" min="0" step="1"></label><label>Estoque<select id="buy-box-'+side+'-stock"><option value="UNKNOWN">Desconhecido</option><option value="AVAILABLE">Disponível</option><option value="UNAVAILABLE">Indisponível</option></select></label><label>Prazo (dias)<input id="buy-box-'+side+'-deliveryDays" type="number" min="0" step="1"></label></div>';
+ const form=card('Registrar oferta em destaque','<div id="buy-box-input" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision)+'"><p>Registre somente uma oferta destacada explicitamente observada na plataforma ou ausência explicitamente constatada. Não use a primeira posição de busca como substituto. Contexto deve identificar produto/oferta, região, dispositivo, condição e modalidade comparáveis, sem dados pessoais. Campos numéricos vazios = desconhecidos, zero somente se observado.</p><label>ID interno do anúncio próprio<input id="buy-box-listing"></label><label>Contexto<input id="buy-box-scope"></label><label>Método<input id="buy-box-method"></label><label>Captura UTC (ISO 8601)<input id="buy-box-at" value="'+esc(new Date().toISOString())+'"></label><label>Referência da evidência<input id="buy-box-reference"></label><label>ID externo da oferta destacada<input id="buy-box-winner"></label><label><input id="buy-box-none" type="checkbox"> Confirmei ausência explícita de oferta destacada</label>'+offer('own','Oferta própria')+offer('winner','Oferta destacada')+'<label><input id="buy-box-featured" type="checkbox"> Confirmei a oferta destacada ou ausência explícita</label><label><input id="buy-box-context" type="checkbox"> Confirmei mesmo contexto e identificação da oferta</label><button class="btn" data-act="buy-box-record">Registrar observação</button></div>');
+ const r=await api('growth.buyBox.report',{accountId,end,offset:buyBoxOffset,limit:20}),f=v=>v===null||v===undefined?'—':num(v,2),money=v=>v===null||v===undefined?'—':(v/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+ const labels={OBSERVED_GAIN:'Ganho observado',OBSERVED_LOSS:'Perda observada',BELOW_THRESHOLD:'Abaixo do limite',INSUFFICIENT_EVIDENCE:'Evidência insuficiente'},signals={HIGHER_OBSERVED_TOTAL:'Total próprio maior',OWN_UNAVAILABLE:'Oferta própria indisponível',LONGER_OBSERVED_DELIVERY:'Prazo próprio maior',HIGHER_OBSERVED_SHIPPING:'Frete próprio maior'};
+ const report=card('Participação amostral na Buy Box','<p>Duas janelas UTC iguais, apenas contextos idênticos. A participação usa capturas com oferta destacada identificada, excluindo ausência explícita; não mede tempo contínuo de domínio nem causalidade. Diferenças são sinais para revisão, sem recomendação automática de preço.</p><label>Fim UTC exclusivo<input id="buy-box-end" type="date" value="'+esc(end)+'"></label><button class="btn" data-act="buy-box-filter">Consultar</button><button class="btn" data-act="buy-box-prev" '+(buyBoxOffset===0?'disabled':'')+'>Anterior</button> <button class="btn" data-act="buy-box-next" '+(buyBoxOffset+20>=r.totalGroups?'disabled':'')+'>Próximo</button>'+table(['Anúncio / contexto','Amostras com destaque','Share anterior / atual (%)','Diferença (p.p.)','Ausências','Última diferença total','Sinais / evidências'],r.rows.map(x=>'<tr><td>'+esc(x.listingId)+'<br>'+esc(x.scope)+' · '+esc(x.method)+'</td><td>'+num(x.previous.withFeatured)+' / '+num(x.current.withFeatured)+'</td><td>'+f(x.previous.ownSharePct)+' / '+f(x.current.ownSharePct)+'</td><td>'+f(x.deltaPp)+'</td><td>'+num(x.previous.noFeatured)+' / '+num(x.current.noFeatured)+'</td><td>'+money(x.current.latest?.totalGapCents)+'</td><td>'+esc(labels[x.status]||x.status)+'<br>'+esc((x.current.latest?.signals||[]).map(s=>signals[s]||s).join(' · '))+'<details><summary>Evidências</summary><pre>'+esc(JSON.stringify({previous:x.previous,current:x.current},null,2))+'</pre></details></td></tr>'),'Sem observações nas janelas.'));
+ return policy+form+report+history;
+}
 const SHARE_SEARCH_LIMITS=[['depth','Profundidade top N'],['days','Dias por janela'],['minSamples','Capturas mínimas por janela'],['minDistinctDays','Dias distintos mínimos'],['maxSamples','Máximo de capturas por janela'],['minChangePp','Variação relevante (pontos percentuais)']];
 let shareSearchAccount='',shareSearchOffset=0;
 async function viewShareSearch(){
@@ -1826,6 +1843,7 @@ const VIEWS = {
   adsIntelligence:{label:'Inteligência Ads',icon:'↗',render:viewAdsIntelligence},
   contentIntelligence:{label:'Inteligência de conteúdo',icon:'◎',render:viewContentIntelligence},
   portfolioMatrix:{label:'Matriz de portfólio',icon:'▦',render:viewPortfolioMatrix},
+  buyBox:{label:'Inteligência de Buy Box',icon:'↗',render:viewBuyBox},
   shareSearch:{label:'Share of Search',icon:'↗',render:viewShareSearch},
   searchSimulator:{label:'Simulador de busca',icon:'↗',render:viewSearchSimulator},
   launchIntelligence:{label:'Inteligência de lançamentos',icon:'↗',render:viewLaunchIntel},
@@ -2002,6 +2020,29 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'buy-box-policy':async()=>{
+    const e=$('#buy-box-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');const policy={enabled:$('#buy-box-enabled').checked};
+    for(const [k] of BUY_BOX_LIMITS){const v=$('#buy-box-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}
+    if(!confirm('Salvar política?'))return;await api('growth.buyBox.set',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,policy,confirmed:true});await renderView();
+  },
+  'buy-box-filter':async()=>{buyBoxEnd=$('#buy-box-end').value;buyBoxOffset=0;await renderView();},
+  'buy-box-prev':async()=>{buyBoxOffset=Math.max(0,buyBoxOffset-20);await renderView();},
+  'buy-box-next':async()=>{buyBoxOffset+=20;await renderView();},
+  'buy-box-history-prev':async()=>{buyBoxHistoryOffset=Math.max(0,buyBoxHistoryOffset-20);await renderView();},
+  'buy-box-history-next':async()=>{buyBoxHistoryOffset+=20;await renderView();},
+  'buy-box-record':async()=>{
+    const e=$('#buy-box-input');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');const v=k=>$('#buy-box-'+k).value.trim(),n=k=>v(k)===''?null:Number(v(k));
+    const offer=side=>({priceCents:n(side+'-priceCents'),shippingCents:n(side+'-shippingCents'),stock:v(side+'-stock'),deliveryDays:n(side+'-deliveryDays')});
+    const none=$('#buy-box-none').checked;if(none&&v('winner')||!none&&!v('winner'))throw Error('Informe vencedor ou confirme ausência, não ambos');
+    if(!$('#buy-box-featured').checked||!$('#buy-box-context').checked)throw Error('Confirme oferta e contexto');
+    const observation={listingId:v('listing'),scope:v('scope'),method:v('method'),capturedAt:v('at'),reference:v('reference'),winnerId:none?null:v('winner'),own:offer('own'),winner:none?null:offer('winner'),featuredConfirmed:true,sameContextConfirmed:true};
+    if(!confirm('Registrar evidência declarada e autoria?'))return;await api('growth.buyBox.record',{accountId:e.dataset.account,expectedRevision:e.dataset.revision,observation,confirmed:true});buyBoxHistoryOffset=0;await renderView();
+  },
+  'buy-box-revoke':async d=>{
+    if(d.account!==state.accountId)throw Error('Loja mudou');const reason=prompt('Motivo da revogação');if(reason===null||!confirm('Revogar observação? Histórico de auditoria permanece.'))return;
+    await api('growth.buyBox.revoke',{accountId:d.account,expectedRevision:d.revision,id:d.id,reason,confirmed:true});buyBoxHistoryOffset=0;await renderView();
+  },
+
   'share-search-save':async()=>{
     const e=$('#share-search-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');const policy={enabled:$('#share-search-enabled').checked};
     for(const [k] of SHARE_SEARCH_LIMITS){const v=$('#share-search-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}
