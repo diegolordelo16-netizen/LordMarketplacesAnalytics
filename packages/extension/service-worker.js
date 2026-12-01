@@ -1982,7 +1982,8 @@ async function runDueCompetitorSchedule(){
 
 // --- Browser agent 4.0.8: bounded, read-only, site-scoped exploration. ---
 const BROWSER_AGENT_KEY='mi.browserAgent.v1';
-const BROWSER_AGENT_GOALS=new Set(['ALL','SALES','LISTINGS','ADS','STOCK','SERVICE','RESEARCH']);
+const BROWSER_AGENT_GOALS=new Set(['ALL','CUSTOM','SALES','LISTINGS','ADS','STOCK','SERVICE','RESEARCH']);
+const BROWSER_PLAN_CATEGORIES=['SALES','LISTINGS','ADS','STOCK','SERVICE','RESEARCH'];
 const BROWSER_AGENT_READ=/(?:^|\/)(?:resumo|summary|dashboard|home|vendas|sales|orders|order|pedidos|anuncios|listings|products|product|produtos|publicaciones|mis-publicaciones|inventory|estoque|stock|datacenter|metrics|metricas|analytics|reports|report|performance|ads|publicidade|advertising|product_ads|promocoes|questions|perguntas|reputation|reputacao|returns|devolucoes|complaints|reclamacoes|catalog|catalogo|search|results|help|docs|documentation|pricing|about|categories|category|collections|collection)(?:\/|$)/i;
 const BROWSER_AGENT_DENY=/(?:^|[\/_-])(?:edit|editar|modify|update|delete|remove|logout|signout|login|signin|checkout|payment|payments|pagamento|bank|banking|billing|password|senha|auth|oauth|account|accounts|profile|settings|admin|token|secret|download|export|publish|publicar|create|criar|cancel|cancelar|approve|confirm|transfer|transferencia)(?:[\/_-]|$)/i;
 let browserAgentWork=Promise.resolve();
@@ -2008,23 +2009,124 @@ function browserAgentPriority(url,goal){
  const rules={SALES:/vendas|sales|orders?|pedidos|report|metric/i,LISTINGS:/anuncios|listings|products?|produtos|catalog/i,ADS:/ads|publicidade|advertising/i,STOCK:/inventory|estoque|stock/i,SERVICE:/questions|perguntas|reputation|reputacao|returns|devolucoes|complaints|reclamacoes/i,RESEARCH:/search|results|catalog|docs|help|pricing/i};
  return goal==='ALL'?1:rules[goal]?.test(path)?3:0;
 }
-function browserAgentPlan(links,origins,seen,goal,memory=[]){
+function browserAgentPlan(links,origins,seen,goal,memory=[],custom='',preferred=null){
  const known=new Set(memory.filter(m=>m.captured===true).map(m=>m.url));
- return [...new Set((Array.isArray(links)?links:[]).map(u=>browserAgentUrl(u,origins)).filter(u=>u&&!seen.includes(u)))].sort((a,b)=>browserAgentPriority(b,goal)-browserAgentPriority(a,goal)||Number(known.has(b))-Number(known.has(a))||a.localeCompare(b)).slice(0,100);
+ const words=browserAgentWords(custom);
+ const score=url=>browserAgentPriority(url,goal)+ (preferred?browserAgentPriority(url,preferred):0)+words.filter(w=>new URL(url).pathname.toLowerCase().includes(w)).length*4;
+ return [...new Set((Array.isArray(links)?links:[]).map(u=>browserAgentUrl(u,origins)).filter(u=>u&&!seen.includes(u)))].sort((a,b)=>score(b)-score(a)||Number(known.has(b))-Number(known.has(a))||a.localeCompare(b)).slice(0,100);
 }
 // Runs in the isolated world: no credentials, raw page text, inputs, screenshots,
 // executable selectors or external model commands. Only semantic geometry and links.
-function browserAgentInspect(allowScroll){
+function browserAgentWords(custom){
+ return typeof custom==='string'?custom.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().split(/[^a-z]+/).filter(w=>w.length>=3).slice(0,16):[];
+}
+function browserAgentControls(value){
+ const keys=['menus','buttons','fields','filters'];
+ return Object.fromEntries(keys.map(k=>[k,Math.max(0,Math.min(120,Number.isInteger(value?.[k])?value[k]:0))]));
+}
+function browserAgentParsePlan(value,categories){
+ const answer=typeof value==='string'?value.trim():'';
+ return BROWSER_PLAN_CATEGORIES.includes(answer)&&categories.includes(answer)?answer:null;
+}
+// Inspect only semantic roles, coarse geometry, safe disclosure labels and links.
+// No raw text, form values, screenshots, HTML or arbitrary selectors leave the tab.
+function browserAgentInspect(allowScroll,allowMenus=false,limit=0){
  const visible=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>0&&r.height>0&&s.visibility!=='hidden'&&s.display!=='none'&&!e.closest('[hidden],[aria-hidden="true"]');};
  const blocked=!!document.querySelector('input[type="password"],iframe[src*="captcha" i],iframe[src*="challenge" i],form[action*="login" i],form[action*="signin" i]');
- if(blocked)return {blocked:true,links:[],shape:[]};
+ if(blocked)return {blocked:true,links:[],shape:[],controls:{},opened:0};
+ let opened=0;
  if(allowScroll){
-  for(const el of [...document.querySelectorAll('nav details,aside details,[role="navigation"] details')].slice(0,12)){if(visible(el))el.open=true;}
+  for(const el of [...document.querySelectorAll('nav details,aside details,[role="navigation"] details')].slice(0,12)){if(visible(el)&&!el.open){el.open=true;opened++;}}
   window.scrollBy({top:Math.min(innerHeight,900),behavior:'instant'});
  }
- const shape=[...document.querySelectorAll('main,nav,aside,table,[role="grid"],[role="table"],canvas,svg,[role="tablist"],details,h1,h2,h3')].filter(visible).slice(0,120).map(e=>[e.tagName,e.getAttribute('role')||'',Math.min(50,e.children.length)]);
+ // Dynamic disclosures are limited to explicitly labelled navigation buttons
+ // whose target is a navigation container; never click form or action controls.
+ if(allowMenus){
+  const candidates=[...document.querySelectorAll('nav button[aria-expanded="false"][aria-controls],aside button[aria-expanded="false"][aria-controls],[role="navigation"] button[aria-expanded="false"][aria-controls]')].filter(e=>{
+   const label=(e.getAttribute('aria-label')||e.textContent||'').trim();
+   const target=document.getElementById(e.getAttribute('aria-controls'));
+   return visible(e)&&!e.disabled&&!e.form&&!e.closest('form,[contenteditable="true"]')&&e.getAttribute('aria-disabled')!=='true'&&e.type==='button'&&/^(menu|navigation|navega(?:ção|cao)|expandir menu|mostrar menu|mais op(?:ções|coes)|more navigation|show menu|open menu)$/i.test(label)&&target?.matches('nav,[role="navigation"],[role="menu"]')&&target!==e;
+  });
+  // One disclosure per pass. No selector or click instruction from the model.
+  if(candidates.length===1&&limit>0){candidates[0].click();opened++;}
+ }
+ const shape=[...document.querySelectorAll('main,nav,aside,table,[role="grid"],[role="table"],canvas,svg,[role="tablist"],details,h1,h2,h3,button,[role="button"],input,select,[role="combobox"],[role="menu"]')].filter(visible).slice(0,120).map(e=>{
+  const r=e.getBoundingClientRect(),role=e.getAttribute('role')||'';
+  return [e.tagName,['grid','table','tablist','button','combobox','menu','navigation'].includes(role)?role:'',Math.min(50,e.children.length),Math.max(0,Math.min(10,Math.round(r.width/Math.max(1,innerWidth)*10))),Math.max(0,Math.min(10,Math.round(r.height/Math.max(1,innerHeight)*10)))];
+ });
+ const count=s=>Math.min(120,[...document.querySelectorAll(s)].filter(visible).length);
+ const controls={menus:count('nav,[role="navigation"],[role="menu"],details'),buttons:count('button,[role="button"]'),fields:count('input:not([type="password"]):not([type="hidden"]),textarea'),filters:count('select,[role="combobox"],input[type="date"],input[type="search"]')};
  const links=[...document.querySelectorAll('a[href]')].filter(visible).slice(0,300).map(e=>e.href);
- return {blocked:false,links,shape};
+ return {blocked:false,links,shape,controls,opened};
+}
+// The model receives only a fixed goal category and observed category/count data.
+// The free-form objective and all URLs remain on this device.
+function browserAgentPrompt(p){
+ return 'Escolha exatamente UMA categoria dentre '+p.categories.join(',')+'. Objetivo: '+p.goal+'. Controles visíveis (contagens): '+JSON.stringify(p.controls)+'. Responda somente a categoria, sem URL, ação ou explicação.';
+}
+async function browserAgentWebPrepare(prompt){
+ if(location.origin!=='https://gemini.google.com'||location.pathname!=='/app')return false;
+ const visible=e=>e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
+ for(let i=0;i<20;i++){
+  if(location.origin!=='https://gemini.google.com'||location.pathname!=='/app'||document.querySelector('model-response,user-query'))return false;
+  const editors=[...document.querySelectorAll('rich-textarea [contenteditable="true"],.ql-editor[contenteditable="true"]')].filter(visible);
+  if(editors.length===1){const e=editors[0];if(e.innerText.trim())return false;e.focus();document.execCommand('insertText',false,prompt);return e.innerText.trim()===prompt;}
+  await new Promise(r=>setTimeout(r,400));
+ }
+ return false;
+}
+function browserAgentWebSend(prompt){
+ if(location.origin!=='https://gemini.google.com'||location.pathname!=='/app'||document.querySelector('model-response,user-query'))return {sent:false};
+ const visible=e=>e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
+ const editors=[...document.querySelectorAll('rich-textarea [contenteditable="true"],.ql-editor[contenteditable="true"]')].filter(visible);
+ const buttons=[...document.querySelectorAll('button[aria-label]')].filter(e=>visible(e)&&!e.disabled&&e.getAttribute('aria-disabled')!=='true'&&/^(send message|enviar mensagem|enviar)$/i.test(e.getAttribute('aria-label').trim()));
+ if(editors.length!==1||editors[0].innerText.trim()!==prompt||buttons.length!==1)return {sent:false};
+ buttons[0].click();return {sent:true};
+}
+async function browserAgentExternalPlan(j,categories,controls){
+ const p={jobId:j.id,ownerId:j.ownerId,accountId:j.accountId,goal:j.goal,categories,controls,confirmed:true};
+ let tabId=null,sent=false;
+ if(visionRunning)return {source:'LOCAL',category:null};
+ visionRunning=true;
+ try{
+  if(j.aiWeb&&await chrome.permissions.contains({origins:['https://gemini.google.com/*']})){
+   try{
+    const check=await callService('browser.agent.plan',{...p,mode:'WEB_CHECK'});
+    if(!check?.ok||!check.result?.ok)throw Error('planejamento recusado');
+    const key='mi.browserPlanWebAttempts',now=Date.now(),stored=await chrome.storage.local.get(key);
+    const recent=(Array.isArray(stored[key])?stored[key]:[]).filter(t=>Number.isSafeInteger(t)&&t<=now&&now-t<86400000);
+    if(recent.length>=5||recent.some(t=>now-t<60000))throw Error('limite Web atingido');
+    await chrome.storage.local.set({[key]:[...recent,now]});
+    const tab=await chrome.tabs.create({url:GEMINI_VISION_URL,active:false});tabId=tab.id;
+    if(!tabId)throw Error('aba indisponível');
+    await waitForTabComplete(tabId,GEMINI_VISION_URL,12000);
+    const prompt=browserAgentPrompt(p);
+    const prepared=(await chrome.scripting.executeScript({target:{tabId},func:browserAgentWebPrepare,args:[prompt]}))[0]?.result;
+    if(!prepared)throw Error('editor não reconhecido');
+    const current=await chrome.tabs.get(tabId),allowed=await callService('browser.agent.plan',{...p,mode:'WEB_CHECK'});
+    if(current.active||current.url!==GEMINI_VISION_URL||!allowed?.ok||!allowed.result?.ok||!await chrome.permissions.contains({origins:['https://gemini.google.com/*']}))throw Error('contexto Gemini alterado');
+    sent=true;
+    const submit=(await chrome.scripting.executeScript({target:{tabId},func:browserAgentWebSend,args:[prompt]}))[0]?.result;
+    if(submit?.sent===false){sent=false;throw Error('envio não iniciado');}
+    if(submit?.sent!==true)throw Error('envio incerto');
+    for(let n=0;n<20;n++){
+     await new Promise(r=>setTimeout(r,1000));
+     const answer=(await chrome.scripting.executeScript({target:{tabId},func:geminiWebRead}))[0]?.result;
+     const category=browserAgentParsePlan(answer,categories);
+     if(category){const current=await chrome.tabs.get(tabId);if(!current.active)await chrome.tabs.remove(tabId).catch(()=>{});tabId=null;return {source:'WEB',category};}
+    }
+    return {source:'UNCERTAIN',category:null};
+   }catch{if(sent)return {source:'UNCERTAIN',category:null};}
+  }
+  if(j.aiApi){
+   try{const answer=await callHttp('browser.agent.plan',{...p,mode:'API'},27000);const category=answer?.ok&&answer.result?.ok?browserAgentParsePlan(answer.result.category,categories):null;return {source:category?'API':'LOCAL',category};}
+   catch{return {source:'UNCERTAIN',category:null};}
+  }
+  return {source:'LOCAL',category:null};
+ }finally{
+  if(tabId&&!sent){const tab=await chrome.tabs.get(tabId).catch(()=>null);if(tab&&!tab.active&&tab.url===GEMINI_VISION_URL)await chrome.tabs.remove(tabId).catch(()=>{});}
+  visionRunning=false;
+ }
 }
 async function browserAgentLoad(){
  const v=(await chrome.storage.local.get(BROWSER_AGENT_KEY))[BROWSER_AGENT_KEY];
@@ -2073,7 +2175,11 @@ async function browserAgentCommand(action,input={}){
    for(const u of seeds)if(!await browserAgentPermission(new URL(u).origin))throw Error('permissão do site revogada');
    const accountId=typeof input.accountId==='string'&&input.accountId.length<=200?input.accountId:null;
    if(accountId){const r=await callService('account.list',{});if(!r?.ok||!r.result?.some(a=>a.id===accountId&&a.is_active&&a.verified_by_user))throw Error('confirme uma conta ativa antes de coletar');}
-   const job={id:crypto.randomUUID(),ownerId:s.ownerId,status:'RUNNING',goal:input.goal,accountId,maxPages:input.maxPages,scroll:input.scroll===true,queue:[...new Set(seeds)],seeds:[...new Set(seeds)],seen:[],results:[],current:null,tabId:null,attempts:0,startedAt:Date.now()};
+   const custom=typeof input.custom==='string'?input.custom.trim().slice(0,200):'';
+   if(input.goal==='CUSTOM'&&!browserAgentWords(custom).length)throw Error('descreva o objetivo personalizado');
+   const maxAi=Number.isInteger(input.maxAi)&&input.maxAi>=0&&input.maxAi<=5?input.maxAi:0;
+   if(maxAi&&(input.aiWeb===true||input.aiApi===true)&&input.confirmedExternal!==true)throw Error('confirme o planejamento externo');
+   const job={id:crypto.randomUUID(),ownerId:s.ownerId,status:'RUNNING',goal:input.goal,custom,aiWeb:input.aiWeb===true,aiApi:input.aiApi===true,maxAi,aiUsed:0,menus:input.menus===true,accountId,maxPages:input.maxPages,scroll:input.scroll===true,queue:[...new Set(seeds)],seeds:[...new Set(seeds)],seen:[],results:[],current:null,tabId:null,attempts:0,startedAt:Date.now()};
    await browserAgentEvent(job,'START',undefined,job.queue.length);s.job=job;browserAgentLog(s,'START');await browserAgentSave(s);return s;
   }
   if(!s.job)throw Error('nenhum trabalho');
@@ -2093,6 +2199,7 @@ async function browserAgentTick(){
   if(j.seen.length>=j.maxPages||(!j.current&&!j.queue.length)){try{await browserAgentEvent(j,'COMPLETE',undefined,j.seen.length);}catch{await finish('PAUSED','SESSION_BLOCKED');return;}await finish('COMPLETE','COMPLETE');return;}
   if(!j.current){j.current=j.queue.shift();j.attempts=0;await browserAgentSave(s);}
   const url=j.current,origin=new URL(url).origin;
+  if(j.planPending===url){j.planPending=null;browserAgentLog(s,'PLAN_UNKNOWN',origin);await browserAgentSave(s);}
   try{
    await browserAgentEvent(j,'CHECK',origin);
    if(!browserAgentUrl(url,s.sites,j.seeds.includes(url))||!await browserAgentPermission(origin)){await finish('PAUSED','PERMISSION_REVOKED');return;}
@@ -2105,8 +2212,9 @@ async function browserAgentTick(){
    await waitForTabComplete(tab.id,url,15000);
    const before=await chrome.tabs.get(tab.id);if(before.active||before.url!==url){await finish('PAUSED','TAB_CHANGED');return;}
    await browserAgentEvent(j,'INSPECT',origin);
-   let inspected=(await chrome.scripting.executeScript({target:{tabId:tab.id},func:browserAgentInspect,args:[j.scroll]}))[0]?.result;
-   if(j.scroll&&!inspected?.blocked){await new Promise(r=>setTimeout(r,500));const second=(await chrome.scripting.executeScript({target:{tabId:tab.id},func:browserAgentInspect,args:[false]}))[0]?.result;if(second?.blocked)inspected=second;else if(second){inspected={...second,links:[...(inspected?.links??[]),...(second.links??[])]};}}
+   let inspected=(await chrome.scripting.executeScript({target:{tabId:tab.id},func:browserAgentInspect,args:[j.scroll,false,0]}))[0]?.result;
+   if(j.menus&&!inspected?.blocked){const current=await chrome.tabs.get(tab.id);if(current.active||current.url!==url||!await browserAgentPermission(origin)){await finish('PAUSED','CONTEXT_CHANGED');return;}await browserAgentEvent(j,'DISCLOSURE',origin);const expanded=(await chrome.scripting.executeScript({target:{tabId:tab.id},func:browserAgentInspect,args:[false,true,1]}))[0]?.result;if(expanded?.blocked)inspected=expanded;else if(expanded)inspected={...expanded,links:[...(inspected?.links??[]),...(expanded.links??[])]};}
+   if((j.scroll||j.menus)&&!inspected?.blocked){await new Promise(r=>setTimeout(r,500));const second=(await chrome.scripting.executeScript({target:{tabId:tab.id},func:browserAgentInspect,args:[false]}))[0]?.result;if(second?.blocked)inspected=second;else if(second){inspected={...second,links:[...(inspected?.links??[]),...(second.links??[])]};}}
    const after=await chrome.tabs.get(tab.id);
    if(!inspected||after.active||after.url!==url||!await browserAgentPermission(origin)){await finish('PAUSED','CONTEXT_CHANGED');return;}
    if(inspected.blocked){await browserAgentEvent(j,'BLOCKED',origin);await finish('PAUSED','LOGIN_OR_CHALLENGE');return;}
@@ -2128,10 +2236,30 @@ async function browserAgentTick(){
      await browserAgentEvent(j,result.ok?'CAPTURE':result.queued?'CAPTURE_PENDING':'UNKNOWN',origin);
     }else{state='UNKNOWN';await browserAgentEvent(j,'UNKNOWN',origin);}
    }
-   const previous=s.memory.find(m=>m.url===url);
-   s.memory=[...s.memory.filter(m=>m.url!==url),{url,hash:digest,observations:Math.min(1000000,(previous?.observations??0)+1),changes:(previous?.changes??0)+Number(!!previous&&previous.hash!==digest),captured:state==='CAPTURED',lastAt:Date.now()}].slice(-200);
-   j.results.push({url,state,layoutChanged:!!previous&&previous.hash!==digest});j.seen.push(url);
-   j.queue=browserAgentPlan([...j.queue,...inspected.links],s.sites,j.seen,j.goal,s.memory);
+   const previous=s.memory.find(m=>m.url===url&&m.accountId===j.accountId);
+   const controls=browserAgentControls(inspected.controls);
+   const choices=browserAgentPlan([...j.queue,...inspected.links],s.sites,[...j.seen,url],j.goal,s.memory,j.custom);
+   const categories=BROWSER_PLAN_CATEGORIES.filter(cat=>choices.some(u=>browserAgentPriority(u,cat)>0));
+   let plan={source:'LOCAL',category:null};
+   const learned=previous?.hash===digest&&previous?.validatedCategory&&categories.includes(previous.validatedCategory)?previous.validatedCategory:null;
+   if(learned)plan={source:'MEMORY',category:learned};
+   else if(categories.length>=2&&(j.aiWeb||j.aiApi)&&(j.aiUsed??0)<(j.maxAi??0)){
+    // Reserve before asynchronous submission; never retry this attempt on restart.
+    j.aiUsed=(j.aiUsed??0)+1;j.planPending=url;await browserAgentSave(s);
+    plan=await browserAgentExternalPlan(j,categories,controls);
+    j.planPending=null;
+    await browserAgentEvent(j,plan.source==='WEB'?'PLAN_WEB':plan.source==='API'?'PLAN_API':plan.source==='UNCERTAIN'?'PLAN_UNKNOWN':'PLAN_LOCAL',origin);
+   }
+   const incoming=j.strategy;
+   if(incoming&&incoming.target===url&&state==='CAPTURED'){
+    const entry=s.memory.find(m=>m.url===incoming.from&&m.accountId===j.accountId&&m.hash===incoming.hash);
+    if(entry){entry.validatedCategory=incoming.category;entry.validatedAt=Date.now();}
+   }
+   j.strategy=null;
+   s.memory=[...s.memory.filter(m=>m.url!==url||m.accountId!==j.accountId),{url,accountId:j.accountId,hash:digest,observations:Math.min(1000000,(previous?.observations??0)+1),changes:(previous?.changes??0)+Number(!!previous&&previous.hash!==digest),captured:state==='CAPTURED',controls,...(learned?{validatedCategory:learned,validatedAt:previous.validatedAt}:{}),lastAt:Date.now()}].slice(-200);
+   j.results.push({url,state,controls,planSource:plan.source,category:plan.category,layoutChanged:!!previous&&previous.hash!==digest});j.seen.push(url);
+   j.queue=browserAgentPlan([...j.queue,...inspected.links],s.sites,j.seen,j.goal,s.memory.filter(m=>m.accountId===j.accountId),j.custom,plan.category);
+   if(plan.category&&j.queue[0]&&browserAgentPriority(j.queue[0],plan.category)>0)j.strategy={from:url,hash:digest,target:j.queue[0],category:plan.category};
    // Preserve explicitly approved seeds even if the URL is not a recognized read route.
    for(const seed of j.seeds)if(!j.seen.includes(seed)&&!j.queue.includes(seed))j.queue.unshift(seed);
    await browserAgentClose(j);j.current=null;j.captureStarted=null;j.attempts=0;browserAgentLog(s,state,origin);await browserAgentSave(s);
