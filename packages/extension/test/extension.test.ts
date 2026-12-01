@@ -1301,3 +1301,27 @@ it('prévia de varredura usa a mesma recuperação semântica e recusa perfil am
  vm.runInContext(source,vmctx);expect(await vm.runInContext('readCaptureWithVision(1,info,true)',vmctx)).toMatchObject({visionRecovery:{rule:'SEMANTIC_GRID'}});
  ambiguous=true;expect(await vm.runInContext('readCaptureWithVision(1,info,true)',vmctx)).toEqual(ordinary);
 });
+
+
+it('recupera linhas virtualizadas sem atributos de ID, vinculadas ao grid e aos índices declarados',async()=>{
+ class E{
+  scrollTop=0;clientHeight=100;scrollHeight=200;
+  constructor(public attrs:Record<string,string>={},public innerText=''){}
+  getBoundingClientRect(){return {width:20,height:10}}
+  getAttribute(n:string){return this.attrs[n]??null}
+  querySelector(_selector?:string):E|null{return null}
+  querySelectorAll(_selector?:string):E[]{return []}
+  matches(){return false}
+ }
+ const window:any={getComputedStyle:()=>({visibility:'visible',display:'block',opacity:'1'})};
+ const ctx=vm.createContext({window,Element:E});vm.runInContext(readFileSync(join(ext,'content','dom-utils.js'),'utf8'),ctx);
+ const grid=new E({'aria-rowcount':'3'});grid.scrollTop=25;grid.matches=()=>true;
+ const header=new E();header.querySelectorAll=()=>[new E({},'ID do produto'),new E({},'Preço')];grid.querySelector=()=>header;
+ const indices=()=>grid.scrollTop>=100?[2,3]:[1,2];let conflict=false;
+ grid.querySelectorAll=()=>indices().map(i=>{const row=new E({'aria-rowindex':String(i)});row.querySelectorAll=()=>[new E({},String(100000+i)),new E({},conflict&&i===2&&grid.scrollTop>=100?'R$ 99,00':'R$ 10,00')];return row;});
+ const root={querySelectorAll:()=>[grid],querySelector:()=>null,body:{innerText:''}};
+ const read=()=>{const result=window.MI_DOM.semanticListingRows(root,'shopee','SEMANTIC_GRID');return {pageKind:'seller_listings',marketplace:'shopee',accountId:'a',url:'https://seller.shopee.com.br/list',filterSignature:'',visionProfile:result.profile,visionRows:result.indexes,coverageWarnings:['TABELA_VIRTUALIZADA','COBERTURA_VISUAL_PARCIAL'],listings:result.listings,accountMetrics:{}};};
+ const initial=read(),result=await window.MI_DOM.collectVirtualizedListings(root,initial,read,async()=>{});
+ expect(result.listings.map((x:any)=>x.listingId)).toEqual(['100001','100002','100003']);expect(result.coverageWarnings).toEqual(['COBERTURA_VISUAL_PARCIAL']);expect(grid.scrollTop).toBe(25);
+ conflict=true;const partial=await window.MI_DOM.collectVirtualizedListings(root,initial,read,async()=>{});expect(partial.coverageWarnings).toContain('TABELA_VIRTUALIZADA');expect(grid.scrollTop).toBe(25);
+});
