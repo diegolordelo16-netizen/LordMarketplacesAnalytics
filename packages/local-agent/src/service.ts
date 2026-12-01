@@ -3568,7 +3568,7 @@ export class LocalService {
       const i=z.object({accountId:z.string().min(1),from:z.string().datetime(),to:z.string().datetime(),kind:z.enum(['AD','AD_CAMPAIGN']).optional(),externalId:z.string().max(200).optional()}).strict().parse(payload);
       const account=operationAccount(i.accountId);
       if(i.from>i.to||Date.parse(i.to)-Date.parse(i.from)>366*86400000)throw new Error('intervalo inválido');
-      const rows=db.rows<Record<string,unknown>>(`SELECT * FROM capture_detail_snapshots WHERE account_id=? AND marketplace=? AND kind IN ('AD','AD_CAMPAIGN') AND captured_at>=? AND captured_at<=? AND (? IS NULL OR kind=?) AND (? IS NULL OR external_id=?) ORDER BY captured_at DESC,id DESC LIMIT 501`,account.id,account.marketplace,i.from,i.to,i.kind??null,i.kind??null,i.externalId??null,i.externalId??null);
+      const rows=db.rows<Record<string,unknown>>(`SELECT s.*,c.net_attributed_revenue_cents joined_net_revenue,c.costs_json joined_costs,c.source_reference joined_source_reference FROM capture_detail_snapshots s LEFT JOIN campaign_profit_observations c ON c.snapshot_id=s.id AND c.account_id=s.account_id WHERE s.account_id=? AND s.marketplace=? AND s.kind IN ('AD','AD_CAMPAIGN') AND s.captured_at>=? AND s.captured_at<=? AND (? IS NULL OR s.kind=?) AND (? IS NULL OR s.external_id=?) ORDER BY s.captured_at DESC,s.id DESC LIMIT 501`,account.id,account.marketplace,i.from,i.to,i.kind??null,i.kind??null,i.externalId??null,i.externalId??null);
       const seen=new Set<string>();
       const items=[];
       for(const r of rows.slice(0,500)){
@@ -3577,10 +3577,11 @@ export class LocalService {
         const metrics=parseJsonObject(String(r.metrics_json)),context=parseJsonObject(String(r.context_json)),window=observedWindow(context);
         const spend=knownNumber(metrics,'adSpend'),revenue=knownNumber(metrics,'adAttributedRevenue');
         const verified=window!==null&&r.source_class==='A_PRIMARY_UI'&&!parseJsonObject(String(r.evidence_json)).coverageWarnings;
-        const rec=verified&&r.kind==='AD_CAMPAIGN'?db.row<{net_attributed_revenue_cents:number;costs_json:string;source_reference:string}>(`SELECT net_attributed_revenue_cents,costs_json,source_reference FROM campaign_profit_observations WHERE snapshot_id=? AND account_id=?`,r.id,account.id):null;
+        const rec=verified&&r.kind==='AD_CAMPAIGN'&&typeof r.joined_net_revenue==='number'&&typeof r.joined_costs==='string'?{net_attributed_revenue_cents:r.joined_net_revenue,costs_json:r.joined_costs,source_reference:r.joined_source_reference}:null;
         const costs=rec?parseJsonObject(rec.costs_json):null;
         const profit=rec&&spend!==null&&costs&&campaignCostKeys.every(k=>knownNumber(costs,k)!==null)?rec.net_attributed_revenue_cents-Math.round(spend*100)-campaignCostKeys.reduce((s,k)=>s+Number(costs[k]),0):null;
-        items.push({...r,metrics,context,window,verified,profitCents:profit,profitSource:rec?.source_reference??null,signal:profit!==null&&profit<0?'REPORTED_NEGATIVE_ATTRIBUTED_PROFIT':verified&&spend!==null&&spend>0&&revenue!==null&&revenue<spend?'REVIEW_SPEND':null});
+        const {joined_net_revenue,joined_costs,joined_source_reference,...publicRow}=r;
+        items.push({...publicRow,metrics,context,window,verified,profitCents:profit,profitSource:rec?.source_reference??null,signal:profit!==null&&profit<0?'REPORTED_NEGATIVE_ATTRIBUTED_PROFIT':verified&&spend!==null&&spend>0&&revenue!==null&&revenue<spend?'REVIEW_SPEND':null});
       }
       const snapshots=db.rows<Record<string,unknown>>(`SELECT * FROM account_snapshots WHERE account_id=? AND marketplace=? AND page_kind IN ('seller_ads','seller_dashboard','seller_orders') AND captured_at>=? AND captured_at<=? ORDER BY captured_at DESC,id DESC LIMIT 501`,account.id,account.marketplace,i.from,i.to);
       const pick=(metric:string,kinds:string[])=>snapshots.find(s=>kinds.includes(String(s.page_kind))&&knownNumber(parseJsonObject(String(s.metrics_json)),metric)!==null);
@@ -3591,12 +3592,19 @@ export class LocalService {
       const listingCandidates=[];
       if(!i.kind&&!i.externalId){
         const latest=db.rows<Record<string,unknown>>(`SELECT * FROM (SELECT s.*,l.external_id,l.title,l.sku_id,ROW_NUMBER() OVER(PARTITION BY s.listing_id ORDER BY s.captured_at DESC,s.id DESC) rn FROM listing_snapshots s JOIN listings l ON l.id=s.listing_id AND l.account_id=s.account_id WHERE s.account_id=? AND s.captured_at>=? AND s.captured_at<=?) WHERE rn=1 ORDER BY captured_at DESC,id LIMIT 501`,account.id,i.from,i.to);
+        const requested=latest.slice(0,500).flatMap(row=>{const w=observedWindow(parseJsonObject(String(row.evidence_json)));return w?[{listingId:row.listing_id,start:w.from+'T00:00:00.000Z',end:w.to+'T23:59:59.999Z'}]:[];});
+        const financeByWindow=new Map<string,Record<string,unknown>[]>();
+        if(requested.length){
+          const tuples=requested.map(()=>'(?,?,?)').join(',');
+          const records=db.rows<Record<string,unknown>>('WITH wanted(listing_id,period_start,period_end) AS (VALUES '+tuples+') SELECT r.* FROM realized_profit_snapshots r JOIN wanted w ON w.listing_id=r.listing_id AND w.period_start=r.period_start AND w.period_end=r.period_end WHERE r.account_id=?',...requested.flatMap(w=>[w.listingId,w.start,w.end]),account.id);
+          for(const row of records){const key=JSON.stringify([row.listing_id,row.period_start,row.period_end]),list=financeByWindow.get(key)??[];list.push(row);financeByWindow.set(key,list);}
+        }
         for(const row of latest.slice(0,500)){
           const m=parseJsonObject(String(row.metrics_json)),window=observedWindow(parseJsonObject(String(row.evidence_json)));
           if(!window||row.source_class!=='A_PRIMARY_UI')continue;
           const spend=knownNumber(m,'adSpend'),revenue=knownNumber(m,'adAttributedRevenue'),stock=knownNumber(m,'stockAvailable'),orders=knownNumber(m,'adAttributedOrders');
           if(spend===null||spend<=0||revenue===null||stock===null||stock<=0||orders===null||orders<=0||revenue<=spend)continue;
-          const records=db.rows<Record<string,unknown>>('SELECT * FROM realized_profit_snapshots WHERE account_id=? AND listing_id=? AND period_start=? AND period_end=?',account.id,row.listing_id,window.from+'T00:00:00.000Z',window.to+'T23:59:59.999Z');
+          const records=financeByWindow.get(JSON.stringify([row.listing_id,window.from+'T00:00:00.000Z',window.to+'T23:59:59.999Z']))??[];
           const r=records[0];
           if(records.length!==1||!r||parseJsonObject(String(r.evidence_json)).costFieldsConfirmed!==true||profitFields.some(k=>knownNumber(r,k)===null))continue;
           const profit=Number(r.net_revenue_cents)-profitFields.slice(1).reduce((s,k)=>s+Number(r[k]),0);
