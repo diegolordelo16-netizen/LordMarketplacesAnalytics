@@ -55,6 +55,7 @@ import { scopeSchema, scopeRuleSchema, scopeRecordSchema, scopeKey, scopeRecords
 import { defaultHealthThresholds, healthThresholdSchema, systemHealth } from './control/system-health';
 import { monitorSchema,readMonitor,monitorStatus,runMonitor } from './control/continuous-monitor';
 import { learningPolicySchema,learningKey,readLearningPolicy,observedLearning,learningActionKey } from './control/observed-learning';
+import { marketPolicySchema,marketPolicyKey,readMarketPolicy,researchSchema,topicKey,marketWindows,researchSignals,newObservedCompetitors,type ResearchRow } from './growth/market-research';
 import { aiLimitSchema, aiLimitKey, readAiLimits, effectiveAiLimits } from './control/ai-limits';
 
 const nowIso = () => new Date().toISOString();
@@ -228,6 +229,11 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'competitor.monitoring.history': 'view_reports',
   'competitor.stats': 'view_reports',
   'market.categorySnapshot': 'manage_market_intelligence',
+  'growth.market.get': 'view_reports',
+  'growth.market.set': 'manage_financial_limits',
+  'growth.market.record': 'manage_market_intelligence',
+  'growth.market.revoke': 'manage_market_intelligence',
+  'growth.market.report': 'view_reports',
   'market.opportunities': 'view_reports',
   'voc.ingest': 'manage_market_intelligence',
   'voc.topics': 'view_reports',
@@ -1015,7 +1021,7 @@ export class LocalService {
     this.register('control.audit.list',payload=>{
       const i=z.object({accountId:z.string().min(1).max(200).optional(),userId:z.string().min(1).max(200).optional(),method:z.string().min(1).max(100).optional(),result:z.string().min(1).max(80).optional(),from:z.string().datetime().optional(),to:z.string().datetime().optional(),correlationId:z.string().uuid().optional(),limit:z.number().int().min(1).max(200).default(100),beforeId:z.number().int().positive().optional()}).strict().parse(payload??{});
       if(i.from&&i.to&&i.from>i.to)throw Error('período inválido');
-      return db.rows("SELECT a.id,a.at,a.actor_user_id,a.actor_role,u.display_name actor_name,a.action,a.entity,a.entity_id,a.account_id,a.result,a.reason,a.correlation_id,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_MONITOR_SET','CONTROL_LEARNING_SET','CONTROL_AI_SET') THEN a.before_json END before_json,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_MONITOR_SET','CONTROL_LEARNING_SET','CONTROL_AI_SET','CONTROL_ACTION_RESERVED','CONTROL_BROWSER_CLICK','SCHEDULE_COMMAND','CONTROL_MONITOR_RUN','GROWTH_SIMULATE') THEN a.after_json END after_json FROM audit_log a LEFT JOIN users u ON u.id=a.actor_user_id WHERE a.action IN ('IPC_COMMAND','GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_MONITOR_SET','CONTROL_LEARNING_SET','CONTROL_AI_SET','CONTROL_ACTION_RESERVED','CONTROL_BROWSER_CLICK','SCHEDULE_COMMAND','CONTROL_MONITOR_RUN','GROWTH_SIMULATE') AND (? IS NULL OR a.account_id=?) AND (? IS NULL OR a.actor_user_id=? OR (a.action IN ('SCHEDULE_COMMAND','CONTROL_ACTION_RESERVED','CONTROL_MONITOR_RUN') AND json_extract(a.after_json,'$.initiatorUserId')=?)) AND (? IS NULL OR a.entity_id=? OR a.action=?) AND (? IS NULL OR a.result=?) AND (? IS NULL OR a.at>=?) AND (? IS NULL OR a.at<=?) AND (? IS NULL OR a.correlation_id=?) AND (? IS NULL OR a.id<?) ORDER BY a.id DESC LIMIT ?",i.accountId??null,i.accountId??null,i.userId??null,i.userId??null,i.userId??null,i.method??null,i.method??null,i.method??null,i.result??null,i.result??null,i.from??null,i.from??null,i.to??null,i.to??null,i.correlationId??null,i.correlationId??null,i.beforeId??null,i.beforeId??null,i.limit);
+      return db.rows("SELECT a.id,a.at,a.actor_user_id,a.actor_role,u.display_name actor_name,a.action,a.entity,a.entity_id,a.account_id,a.result,a.reason,a.correlation_id,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_MONITOR_SET','CONTROL_LEARNING_SET','GROWTH_MARKET_POLICY','GROWTH_MARKET_RECORD','GROWTH_MARKET_REVOKE','CONTROL_AI_SET') THEN a.before_json END before_json,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_MONITOR_SET','CONTROL_LEARNING_SET','GROWTH_MARKET_POLICY','GROWTH_MARKET_RECORD','GROWTH_MARKET_REVOKE','CONTROL_AI_SET','CONTROL_ACTION_RESERVED','CONTROL_BROWSER_CLICK','SCHEDULE_COMMAND','CONTROL_MONITOR_RUN','GROWTH_SIMULATE') THEN a.after_json END after_json FROM audit_log a LEFT JOIN users u ON u.id=a.actor_user_id WHERE a.action IN ('IPC_COMMAND','GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_MONITOR_SET','CONTROL_LEARNING_SET','GROWTH_MARKET_POLICY','GROWTH_MARKET_RECORD','GROWTH_MARKET_REVOKE','CONTROL_AI_SET','CONTROL_ACTION_RESERVED','CONTROL_BROWSER_CLICK','SCHEDULE_COMMAND','CONTROL_MONITOR_RUN','GROWTH_SIMULATE') AND (? IS NULL OR a.account_id=?) AND (? IS NULL OR a.actor_user_id=? OR (a.action IN ('SCHEDULE_COMMAND','CONTROL_ACTION_RESERVED','CONTROL_MONITOR_RUN') AND json_extract(a.after_json,'$.initiatorUserId')=?)) AND (? IS NULL OR a.entity_id=? OR a.action=?) AND (? IS NULL OR a.result=?) AND (? IS NULL OR a.at>=?) AND (? IS NULL OR a.at<=?) AND (? IS NULL OR a.correlation_id=?) AND (? IS NULL OR a.id<?) ORDER BY a.id DESC LIMIT ?",i.accountId??null,i.accountId??null,i.userId??null,i.userId??null,i.userId??null,i.method??null,i.method??null,i.method??null,i.result??null,i.result??null,i.from??null,i.from??null,i.to??null,i.to??null,i.correlationId??null,i.correlationId??null,i.beforeId??null,i.beforeId??null,i.limit);
     });
 
     // ------------------------------------------------------------ settings & gemini
@@ -2628,15 +2634,22 @@ export class LocalService {
       const account=db.row<{marketplace:string}>('SELECT marketplace FROM accounts WHERE id=? AND is_active=1',i.accountId);
       if(!account) throw new Error('conta ativa não encontrada');
       const to=nowIso(),from=new Date(Date.parse(to)-i.days*86_400_000).toISOString();
-      const snapshots=db.rows<{id:string;term:string;captured_at:string;results_count:number}>('SELECT id,term,captured_at,results_count FROM search_snapshots WHERE account_id=? AND marketplace=? AND captured_at>=? AND captured_at<=? ORDER BY captured_at DESC,id DESC',i.accountId,account.marketplace,from,to);
-      const summaries=snapshots.flatMap((snap)=>{
-        const results=db.rows<{position:number;is_own:number}>('SELECT position,is_own FROM search_results WHERE snapshot_id=? AND position BETWEEN 1 AND 20 ORDER BY position',snap.id);
-        if(!results.length||new Set(results.map(r=>r.position)).size!==results.length)return [];
-        const own=results.filter((r)=>r.is_own===1);
-        const weighted=results.reduce((sum,r)=>sum+1/Math.log2(Math.max(2,r.position+1)),0);
-        const ownWeighted=own.reduce((sum,r)=>sum+1/Math.log2(Math.max(2,r.position+1)),0);
-        return [{ term:snap.term,capturedAt:snap.captured_at,ownTop3:own.some((r)=>r.position<=3),ownTop10:own.some((r)=>r.position<=10),ownTop20:own.length>0,ownCount:own.length,totalCount:results.length,weightedShare:weighted>0?ownWeighted/weighted:null }];
-      });
+      const count=db.row<{n:number}>('SELECT COUNT(*) n FROM search_snapshots WHERE account_id=? AND marketplace=? AND captured_at>=? AND captured_at<=?',i.accountId,account.marketplace,from,to)?.n??0;
+      if(count>50000)throw Error('mais de 50000 snapshots de busca; reduza o período');
+      // Compute the same fixed rank weights in one aggregate, avoiding one SQL query per snapshot.
+      const weight='CASE r.position '+Array.from({length:20},(_,j)=>'WHEN '+(j+1)+' THEN '+(1/Math.log2(j+2))).join(' ')+' ELSE 0 END';
+      const snapshots=db.rows<{term:string;captured_at:string;totalCount:number;distinctPositions:number;ownCount:number;ownTop3:number;ownTop10:number;weighted:number;ownWeighted:number}>(`
+        SELECT s.term,s.captured_at,COUNT(r.position) totalCount,COUNT(DISTINCT r.position) distinctPositions,
+        SUM(CASE WHEN r.is_own=1 THEN 1 ELSE 0 END) ownCount,
+        MAX(CASE WHEN r.is_own=1 AND r.position<=3 THEN 1 ELSE 0 END) ownTop3,
+        MAX(CASE WHEN r.is_own=1 AND r.position<=10 THEN 1 ELSE 0 END) ownTop10,
+        SUM(${weight}) weighted,SUM(CASE WHEN r.is_own=1 THEN ${weight} ELSE 0 END) ownWeighted
+        FROM search_snapshots s LEFT JOIN search_results r ON r.snapshot_id=s.id AND r.position BETWEEN 1 AND 20
+        WHERE s.account_id=? AND s.marketplace=? AND s.captured_at>=? AND s.captured_at<=?
+        GROUP BY s.id ORDER BY s.captured_at DESC,s.id DESC`,i.accountId,account.marketplace,from,to);
+      const summaries=snapshots.flatMap(snap=>!snap.totalCount||snap.totalCount!==snap.distinctPositions?[]:[{
+        term:snap.term,capturedAt:snap.captured_at,ownTop3:snap.ownTop3===1,ownTop10:snap.ownTop10===1,ownTop20:snap.ownCount>0,ownCount:snap.ownCount,totalCount:snap.totalCount,weightedShare:snap.weighted>0?snap.ownWeighted/snap.weighted:null
+      }]);
       const byTerm=new Map<string,typeof summaries>();
       for(const item of summaries){const group=byTerm.get(item.term)??[];group.push(item);byTerm.set(item.term,group);}
       const output=[...byTerm.entries()].map(([term,items])=>{
@@ -2833,6 +2846,52 @@ export class LocalService {
     });
 
     // ------------------------------------------------------------ mercado, VOC, growth
+    const researchAccount=(accountId:string)=>{if(!db.row('SELECT id FROM accounts WHERE id=? AND is_active=1',accountId))throw Error('conta ativa necessária');};
+    const researchAccountInput=z.object({accountId:z.string().min(1).max(200)});
+    this.register('growth.market.get',payload=>{
+      const i=researchAccountInput.strict().parse(payload);researchAccount(i.accountId);return readMarketPolicy(db,i.accountId);
+    });
+    this.register('growth.market.set',(payload,auth)=>db.transaction(()=>{
+      if(auth?.role!=='super_admin')throw Error('super_admin necessário');
+      const i=researchAccountInput.extend({expectedRevision:z.string().uuid().nullable(),policy:marketPolicySchema,confirmed:z.literal(true)}).strict().parse(payload);researchAccount(i.accountId);
+      const before=readMarketPolicy(db,i.accountId);if(before.revision!==i.expectedRevision)throw Error('revisão alterada; recarregue');
+      const after={revision:randomUUID(),policy:i.policy};
+      saveControlSetting(marketPolicyKey(i.accountId),after,auth.userId);
+      controlRevision(auth,'GROWTH_MARKET_POLICY','account',i.accountId,before,after,i.accountId);
+      return after;
+    }));
+    this.register('growth.market.record',(payload,auth)=>db.transaction(()=>{
+      if(!auth)throw Error('usuário autenticado necessário');
+      const i=researchAccountInput.extend({record:researchSchema,confirmed:z.literal(true)}).strict().parse(payload);researchAccount(i.accountId);
+      if(!readMarketPolicy(db,i.accountId).policy.enabled)throw Error('módulo de pesquisa desativado');
+      const v=i.record,id=randomUUID();
+      const topic=redactPII(v.topic),method=redactPII(v.method),evidenceRef=redactPII(v.evidenceRef);
+      const metrics={...v.metrics,themes:v.metrics.themes.map(t=>({...t,label:redactPII(t.label)}))};
+      const clean=researchSchema.parse({...v,topic,method,evidenceRef,metrics});
+      db.db.prepare('INSERT INTO growth_market_research(id,account_id,topic,topic_key,marketplace,method,period_start,period_end,evidence_ref,metrics_json,created_at,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run(id,i.accountId,clean.topic,topicKey(clean.topic),clean.marketplace,clean.method,clean.periodStart,clean.periodEnd,clean.evidenceRef,JSON.stringify(clean.metrics),nowIso(),auth.userId);
+      controlRevision(auth,'GROWTH_MARKET_RECORD','growth_market_research',id,null,{id,topic:clean.topic,marketplace:clean.marketplace,periodStart:clean.periodStart,periodEnd:clean.periodEnd,sourceClass:'F_USER_INPUT'},i.accountId);
+      return {id,sourceClass:'F_USER_INPUT',remoteWritesEnabled:false};
+    }));
+    this.register('growth.market.revoke',(payload,auth)=>db.transaction(()=>{
+      if(!auth)throw Error('usuário autenticado necessário');
+      const i=researchAccountInput.extend({id:z.string().uuid(),reason:z.string().trim().min(5).max(500),confirmed:z.literal(true)}).strict().parse(payload);researchAccount(i.accountId);
+      const changed=db.db.prepare('UPDATE growth_market_research SET revoked_at=?,revoked_by=?,revoke_reason=? WHERE id=? AND account_id=? AND revoked_at IS NULL').run(nowIso(),auth.userId,redactPII(i.reason),i.id,i.accountId);
+      if(changed.changes!==1)throw Error('registro não encontrado ou já revogado');
+      controlRevision(auth,'GROWTH_MARKET_REVOKE','growth_market_research',i.id,null,{reason:redactPII(i.reason)},i.accountId);
+      return {revoked:true};
+    }));
+    this.register('growth.market.report',(payload,auth)=>db.transaction(()=>{
+      const i=researchAccountInput.extend({end:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),offset:z.number().int().min(0).max(50000).default(0),limit:z.number().int().min(1).max(200).default(100)}).strict().parse(payload);researchAccount(i.accountId);
+      const {policy,revision}=readMarketPolicy(db,i.accountId),windows=marketWindows(i.end,policy.days);
+      if(!policy.enabled)return {status:'DISABLED',revision,windows,signals:[],records:[],newCompetitors:[],totalSignals:0,totalRecords:0,remoteWritesEnabled:false};
+      const raw=db.rows<{id:string;topic:string;topic_key:string;marketplace:string;method:string;period_start:string;period_end:string;evidence_ref:string;metrics_json:string;created_by:string;created_at:string}>('SELECT id,topic,topic_key,marketplace,method,period_start,period_end,evidence_ref,metrics_json,created_by,created_at FROM growth_market_research WHERE account_id=? AND revoked_at IS NULL AND ((period_start=? AND period_end=?) OR (period_start=? AND period_end=?)) ORDER BY topic_key,marketplace,method,period_end,id LIMIT 5001',i.accountId,windows.previousStart,windows.currentStart,windows.currentStart,windows.end);
+      if(raw.length>5000)throw Error('mais de 5000 observações na janela; reduza o escopo antes de analisar');
+      const rows:ResearchRow[]=raw.map(r=>({...researchSchema.parse({topic:r.topic,marketplace:r.marketplace,method:r.method,periodStart:r.period_start,periodEnd:r.period_end,evidenceRef:r.evidence_ref,metrics:JSON.parse(r.metrics_json)}),id:r.id,topicKey:r.topic_key,sourceClass:'F_USER_INPUT'}));
+      const signals=researchSignals(rows,policy,windows);
+      const competitors=policy.features.includes('newCompetitors')?newObservedCompetitors(db,i.accountId,windows,policy.minSearchRuns):[];
+      this.audit(auth,'GROWTH_MARKET_REPORT','account',i.accountId,'OK',String(rows.length)+' observações declaradas; sem escrita externa');
+      return {status:'AVAILABLE',revision,windows,totalSignals:signals.length,signals:signals.slice(i.offset,i.offset+i.limit),totalRecords:rows.length,records:rows.slice(i.offset,i.offset+i.limit),newCompetitors:competitors.slice(0,1000),competitorsTruncated:competitors.length>1000,remoteWritesEnabled:false};
+    }));
     this.register('market.categorySnapshot', (payload) => {
       const i = z.object({ marketplace: z.string(), category: z.string() }).parse(payload);
       return db.rows<Record<string, unknown>>(
