@@ -4392,3 +4392,26 @@ it('4.0.4 catalog monitoring is opt-in, bounded and revision-aware',async()=>{
  expect(c.providers.dueCatalog(5)).toBeUndefined();
  expect(JSON.stringify(c.providers.catalogHistory(5))).not.toContain('monitor-fixture-key');
 });
+
+it('4.0.5 stores deterministic quality and scores only the matching task and revision',async()=>{
+ const c=new GeminiClient(db,new SecretStore(db,join(dir,'reliability-405')),async()=>({ok:true,status:200,json:{candidates:[{content:{parts:[{text:'42'}]}}],usageMetadata:{promptTokenCount:5,candidatesTokenCount:2}}}));
+ const id=c.providers.add(poolInput('reliability-fixture-key-12345'));
+ const entry=c.providers.entries().find(x=>x.id===id)!;
+ c.providers.setPolicy({adaptive:false,minimumSamples:3});
+ c.providers.setScoring({enabled:true,quality:60,cost:20,speed:20});
+ const input={agentKey:'benchmark.arithmetic',model:'gemini-2.5-flash' as const,credentialId:id,systemPrompt:'synthetic',userContent:'17+25',qualityCheck:(t:string)=>t==='42'?'VALID' as const:'INVALID' as const};
+ for(let n=0;n<3;n++)expect(await c.call(input)).toMatchObject({ok:true,quality:'VALID',credentialId:id});
+ expect(c.providers.taskSample(entry,'benchmark.arithmetic','TEXT',entry.model||input.model)).toMatchObject({samples:3,valid:3,invalid:0});
+ expect(c.providers.reliabilityOverview(10)[0]?.score).toBeGreaterThan(0);
+ expect(c.providers.taskSample(entry,'workspace.debate','TEXT',entry.model||input.model).samples).toBe(0);
+ c.providers.update(id,{apiKey:'reliability-new-key-123456'});
+ expect(c.providers.reliabilityOverview(10)).toEqual([]);
+});
+it('4.0.5 rejects malformed scoring and duplicate comparison selections before external calls',async()=>{
+ expect((await call('ai.providers.scoring.set',{policy:{enabled:true,quality:60,cost:40,speed:40},confirmed:true})).ok).toBe(false);
+ expect((await call('ai.providers.scoring.set',{policy:{enabled:true,quality:60,cost:20,speed:20},confirmed:true})).ok).toBe(true);
+ expect((await call('ai.providers.overview',{})).result).toMatchObject({scoring:{enabled:true,quality:60,cost:20,speed:20}});
+ seedImportAccount('compare-405');
+ expect((await call('agent.workspace.ask',{accountId:'compare-405',topic:'Comparar',credentialIds:['legacy','legacy'],confirmedExternal:true})).ok).toBe(false);
+ expect((await call('ai.providers.benchmark',{id:'legacy',task:'arithmetic',repeats:4,confirmed:true})).ok).toBe(false);
+});

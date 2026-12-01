@@ -3,6 +3,7 @@ import {z} from 'zod';
 import type {LocalDatabase} from '../db/database';
 import type {SecretStore} from '../security/secrets';
 import type {GeminiTransport} from './gemini-client';
+import {reliability,defaultScoring,scoringSchema,type Sample} from './reliability';
 import {discoverModels,modelInfoSchema,type ModelInfo} from './model-catalog';
 
 export const providerSchema=z.enum(['gemini','openrouter','mistral','huggingface','cloudflare']);
@@ -32,6 +33,7 @@ export type Credential=CredentialInput&{id:string};
 export const routingPolicySchema=z.object({adaptive:z.boolean(),minimumSamples:z.number().int().min(3).max(100).default(5)}).strict();
 const ROUTING='lord_control:ai_routing_policy';
 const MONITOR='lord_control:ai_monitor_policy';
+const SCORING='lord_control:ai_scoring_policy';
 export const monitorPolicySchema=z.object({enabled:z.boolean(),intervalMinutes:z.number().int().min(5).max(1440),ownerId:z.string().min(1).max(256)}).strict();
 const PREFIX='ai.provider.';
 const QUOTA='lord_control:ai_quota:';
@@ -63,6 +65,15 @@ export class ProviderPool{
  revision(x:Credential){return this.secrets.signAuditCheckpoint(JSON.stringify([x.provider,x.apiKey,x.model,x.text,x.vision]));}
  policy(){const row=this.db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?',ROUTING);return row?routingPolicySchema.parse(JSON.parse(row.value_json)):{adaptive:false,minimumSamples:5};}
  setPolicy(input:unknown){const p=routingPolicySchema.parse(input);this.db.db.prepare('INSERT INTO settings(key,value_json,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at').run(ROUTING,JSON.stringify(p),new Date().toISOString());return p;}
+ scoringPolicy(){const row=this.db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?',SCORING);return row?scoringSchema.parse(JSON.parse(row.value_json)):defaultScoring;}
+ setScoring(input:unknown){const p=scoringSchema.parse(input);this.db.db.prepare('INSERT INTO settings(key,value_json,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at').run(SCORING,JSON.stringify(p),new Date().toISOString());return p;}
+ taskSample(x:Credential,task:string,modality:string,model:string):Sample{
+  return this.db.row<Sample>("SELECT COUNT(*) samples,COALESCE(SUM(status='OK'),0) successes,COALESCE(SUM(quality='VALID'),0) valid,COALESCE(SUM(quality='INVALID'),0) invalid,AVG(CASE WHEN status='OK' THEN latency_ms END) latency,AVG(cost_usd) cost FROM ai_provider_attempts WHERE credential_id=? AND credential_revision=? AND task=? AND modality=? AND model=? AND status<>'PENDING' AND started_at>=?",x.id,this.revision(x),task,modality,model,new Date(Date.now()-30*86400000).toISOString())!;
+ }
+ reliabilityOverview(limit:number){
+  const policy=this.scoringPolicy(),minimum=this.policy().minimumSamples;
+  return this.all().flatMap(x=>this.db.rows<Sample&{task:string;modality:string;model:string}>("SELECT task,modality,model,COUNT(*) samples,COALESCE(SUM(status='OK'),0) successes,COALESCE(SUM(quality='VALID'),0) valid,COALESCE(SUM(quality='INVALID'),0) invalid,AVG(CASE WHEN status='OK' THEN latency_ms END) latency,AVG(cost_usd) cost FROM ai_provider_attempts WHERE credential_id=? AND credential_revision=? AND status<>'PENDING' AND started_at>=? GROUP BY task,modality,model ORDER BY samples DESC LIMIT ?",x.id,this.revision(x),new Date(Date.now()-30*86400000).toISOString(),limit).map(s=>({...s,credentialId:x.id,provider:x.provider,score:reliability(s,minimum,policy)}))).sort((a,b)=>b.samples-a.samples).slice(0,limit);
+ }
  monitorPolicy(){
   const r=this.db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?',MONITOR);
   const p=monitorPolicySchema.safeParse(r?JSON.parse(r.value_json):null);
@@ -118,7 +129,8 @@ export class ProviderPool{
  available(x:Credential,reservedTokens:number,cost:number){const u=this.usage(x.id);return u.requests+1<=x.dailyRequests&&u.tokensIn+u.tokensOut+reservedTokens<=x.dailyTokens&&u.costUsd+cost<=x.dailyUsd;}
  learn(x:Credential,task:string,modality:string,model:string){return this.db.row<{samples:number;successes:number;latency:number|null}>("SELECT COUNT(*) samples,COALESCE(SUM(status='OK'),0) successes,AVG(CASE WHEN status='OK' THEN latency_ms END) latency FROM ai_provider_attempts WHERE credential_id=? AND credential_revision=? AND task=? AND modality=? AND model=? AND status<>'PENDING' AND started_at>=?",x.id,this.revision(x),task,modality,model,new Date(Date.now()-30*86400000).toISOString())!;}
  rank(entries:Credential[],task:string,modality:string,model:string){
-  const policy=this.policy();if(!policy.adaptive||task==='system.key_test')return entries;
+  const policy=this.policy();const weighted=this.scoringPolicy();if((!policy.adaptive&&!weighted.enabled)||task==='system.key_test'||task.startsWith('benchmark.'))return entries;
+  if(weighted.enabled){const scores=new Map(entries.map(x=>[x.id,reliability(this.taskSample(x,task,modality,x.model||model),policy.minimumSamples,weighted)]));return [...entries].sort((a,b)=>a.priority-b.priority||((scores.get(b.id)??-1)-(scores.get(a.id)??-1))||a.id.localeCompare(b.id));}
   const scores=new Map(entries.map(x=>[x.id,this.learn(x,task,modality,x.model||model)]));
   // Preserve explicit priority; prefer sufficient task/modality/model evidence within each tier.
   return [...entries].sort((a,b)=>{const priority=a.priority-b.priority;if(priority)return priority;const l=scores.get(a.id)!,r=scores.get(b.id)!;const lKnown=l.samples>=policy.minimumSamples,rKnown=r.samples>=policy.minimumSamples;if(lKnown!==rKnown)return lKnown?-1:1;if(!lKnown)return a.id.localeCompare(b.id);return (r.successes/r.samples-l.successes/l.samples)||((l.latency??Infinity)-(r.latency??Infinity))||a.id.localeCompare(b.id);});

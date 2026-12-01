@@ -37,7 +37,8 @@ import { firstOccurrence, nextOccurrence, retryDecision, type ScheduleCadence } 
 import { SecretStore, hashPassword, sha256, verifyPassword } from './security/secrets';
 import { DEFAULT_BUDGET, type GeminiClient } from './ai/gemini-client';
 import {renderVisionImage,visionLayoutSchema} from './ai/vision-image';
-import {validateEvidence,evidencePrompt,compactSnapshots,feedbackSchema} from './ai/evidence-review';
+import {validateEvidence,evidencePrompt,compactSnapshots,feedbackSchema,type EvidenceSnapshot} from './ai/evidence-review';
+import {scoringSchema,benchmarkSchema,benchmarkQuality,syntheticCases,evidenceQuality,detailSchema,verifiedCorrection,comparisonAgreement} from './ai/reliability';
 import type { KnowledgeBase } from './ai/knowledge-base';
 import type { AutoUpgradeEngine } from './ai/auto-upgrade';
 import type { CaptureService } from './capture/capture-service';
@@ -170,6 +171,8 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'ai.providers.routing.set': 'manage_gemini_key',
   'ai.providers.catalog.refresh': 'manage_gemini_key',
   'ai.providers.monitor.set': 'manage_gemini_key',
+  'ai.providers.scoring.set': 'manage_gemini_key',
+  'ai.providers.benchmark': 'manage_gemini_key',
   'ai.providers.catalog.useFree': 'manage_gemini_key',
   'account.upsert': 'manage_accounts',
   'account.list': 'view_reports',
@@ -420,6 +423,7 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'agent.workspace.ask': 'use_gemini_workspace',
   'agent.workspace.history': 'use_gemini_workspace',
   'agent.workspace.feedback': 'use_gemini_workspace',
+  'agent.workspace.models': 'use_gemini_workspace',
   'agent.memory': 'use_gemini_workspace',
   'agent.budget': 'view_reports',
   'autoupgrade.propose': 'approve_auto_upgrade',
@@ -1265,7 +1269,33 @@ export class LocalService {
     this.register('ai.providers.overview',(payload,auth)=>{
       if(auth?.role!=='super_admin')throw Error('super_admin necessário');
       const i=z.object({limit:z.number().int().min(1).max(200).default(100)}).strict().parse(payload??{});
-      return {credentials:gemini.providers.overview(),policy:gemini.providers.policy(),history:gemini.providers.history(i.limit),performance:gemini.providers.performance(i.limit),savings:gemini.savings(),monitor:gemini.providers.monitorPolicy(),catalogHistory:gemini.providers.catalogHistory(i.limit),monitorSummary:gemini.providers.monitorSummary(),evidenceSummary:db.rows("SELECT reason validationStatus,COUNT(*) sessions FROM audit_log WHERE action='AI_EVIDENCE_REVIEW' AND at>=? GROUP BY reason",new Date(Date.now()-30*86400000).toISOString()),feedbackSummary:db.rows('SELECT correction,COUNT(*) samples FROM ai_workspace_feedback WHERE created_at>=? GROUP BY correction',new Date(Date.now()-30*86400000).toISOString()),windowHours:24,learningDays:30};
+      return {credentials:gemini.providers.overview(),policy:gemini.providers.policy(),history:gemini.providers.history(i.limit),performance:gemini.providers.performance(i.limit),savings:gemini.savings(),scoring:gemini.providers.scoringPolicy(),reliability:gemini.providers.reliabilityOverview(i.limit),monitor:gemini.providers.monitorPolicy(),catalogHistory:gemini.providers.catalogHistory(i.limit),monitorSummary:gemini.providers.monitorSummary(),evidenceSummary:db.rows("SELECT reason validationStatus,COUNT(*) sessions FROM audit_log WHERE action='AI_EVIDENCE_REVIEW' AND at>=? GROUP BY reason",new Date(Date.now()-30*86400000).toISOString()),feedbackSummary:db.rows('SELECT correction,COUNT(*) samples FROM ai_workspace_feedback WHERE created_at>=? GROUP BY correction',new Date(Date.now()-30*86400000).toISOString()),windowHours:24,learningDays:30};
+    });
+    this.register('ai.providers.scoring.set',(payload,auth)=>db.transaction(()=>{
+      if(auth?.role!=='super_admin')throw Error('super_admin necessário');
+      gemini.assertIdle();
+      const i=z.object({policy:scoringSchema,confirmed:z.literal(true)}).strict().parse(payload);
+      const result=gemini.providers.setScoring(i.policy);
+      this.audit(auth,'AI_SCORING_SET','settings','ai_scoring_policy','OK',undefined,result);return result;
+    }));
+    this.register('ai.providers.benchmark',async(payload,auth)=>{
+      if(auth?.role!=='super_admin')throw Error('super_admin necessário');
+      const i=z.object({id:z.union([z.literal('legacy'),z.string().uuid()]),task:benchmarkSchema,repeats:z.number().int().min(1).max(3),legacyModel:z.enum(['gemini-2.5-flash','gemini-2.5-flash-lite','gemini-2.5-pro']).optional(),confirmed:z.literal(true)}).strict().parse(payload);
+      const entry=gemini.providers.all().find(x=>x.id===i.id&&x.enabled&&(i.task==='vision'?x.vision:x.text));
+      if(!entry||i.id!=='legacy'&&i.legacyModel)throw Error('credencial e modalidade compatíveis necessárias');
+      const revision=gemini.providers.revision(entry),runId=randomUUID();
+      const rows=[];
+      for(let n=0;n<i.repeats;n++){
+        if(this.readEmergency().paused||!this.permitted(auth,'manage_gemini_key')||!effectiveAiLimits(db).enabled)break;
+        const current=gemini.providers.all().find(x=>x.id===i.id&&x.enabled);
+        if(!current||gemini.providers.revision(current)!==revision)break;
+        this.audit(auth,'AI_BENCHMARK_ATTEMPT','secrets',i.id,'STARTED',undefined,{runId,task:i.task,iteration:n+1});
+        const res=await gemini.call({credentialId:i.id,agentKey:'benchmark.'+i.task,model:i.legacyModel??'gemini-2.5-flash-lite',systemPrompt:'Responda somente a saída solicitada. Teste sintético sem dados comerciais.',userContent:i.task==='vision'?'Classifique a geometria: TABLE para tabela ou CHART para gráfico.':syntheticCases[i.task].prompt,...(i.task==='vision'?{visionPng:renderVisionImage([{kind:'TABLE',x:10,y:10,w:80,h:80}])}:{}),temperature:0,budget:{maxOutputTokens:16},qualityCheck:text=>benchmarkQuality(i.task,text)});
+        const row=res.ok?{ok:true,model:res.model,quality:res.quality,latencyMs:res.latencyMs,costUsd:res.costUsd,tokensIn:res.tokensIn,tokensOut:res.tokensOut}:{ok:false,error:res.errorCode};
+        rows.push(row);this.audit(auth,'AI_BENCHMARK_RESULT','secrets',i.id,res.ok&&res.quality==='VALID'?'OK':'FAILED',undefined,{runId,task:i.task,...row});
+        if(!res.ok)break;
+      }
+      return {runId,requested:i.repeats,completed:rows.length,rows};
     });
     this.register('ai.providers.monitor.set',(payload,auth)=>db.transaction(()=>{
       if(auth?.role!=='super_admin')throw Error('super_admin necessário');
@@ -6038,8 +6068,12 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
       return { ok: true, text: res.text, tokensIn: res.tokensIn, tokensOut: res.tokensOut, costUsd: res.costUsd };
     });
 
+    this.register('agent.workspace.models',(_payload,auth)=>{
+      if(!auth)throw Error('autenticação necessária');
+      return gemini.providers.all().filter(x=>x.enabled&&x.text).map(x=>({id:x.id,label:x.label,provider:x.provider,model:x.model||'Gemini (política vigente)'}));
+    });
     this.register('agent.workspace.ask',async(payload,auth)=>{
-      const i=z.object({accountId:z.string().min(1),topic:z.string().trim().min(3).max(4000),confirmedExternal:z.literal(true)}).parse(payload??{});
+      const i=z.object({accountId:z.string().min(1),topic:z.string().trim().min(3).max(4000),credentialIds:z.array(z.union([z.literal('legacy'),z.string().uuid()])).min(2).max(3).refine(x=>new Set(x).size===x.length).optional(),confirmedExternal:z.literal(true)}).strict().parse(payload??{});
       if(!auth)throw Error('autenticação necessária');
       const account=db.row<{id:string;marketplace:string}>('SELECT id,marketplace FROM accounts WHERE id=? AND is_active=1',i.accountId);if(!account)throw Error('loja ativa não encontrada');
       const snapshots=db.rows<{id:string;page_kind:string;reference_at:string;source_class:string;metrics_json:string}>('SELECT id,page_kind,reference_at,source_class,metrics_json FROM account_snapshots WHERE account_id=? ORDER BY captured_at DESC,id DESC LIMIT 20',i.accountId).map(row=>({id:row.id,pageKind:row.page_kind,referenceAt:row.reference_at,sourceClass:row.source_class,metrics:Object.fromEntries(Object.entries(parseJsonObject(row.metrics_json)).flatMap(([k,v])=>typeof v==='number'&&Number.isFinite(v)?[[k,v] as const]:[]))}));
@@ -6048,10 +6082,46 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
       const context={marketplace:account.marketplace,snapshots,seo,recommendations:recs,limitations:'capturas observadas, períodos podem divergir; não somar snapshots; SEO externo não é demanda interna; sem textos de clientes, tokens ou credenciais'};
       const topic=redactPII(i.topic),id=randomUUID(),started=nowIso();
       const corrections=db.rows<{correction:string}>('SELECT correction FROM ai_workspace_feedback WHERE user_id=? AND account_id=? AND created_at>=? ORDER BY created_at DESC LIMIT 20',auth.userId,i.accountId,new Date(Date.now()-90*86400000).toISOString()).flatMap(x=>{const p=feedbackSchema.safeParse(x.correction);return p.success?[p.data]:[];});
+      const learned=db.rows<{detail_json:string}>('SELECT detail_json FROM ai_workspace_feedback WHERE user_id=? AND account_id=? AND detail_json IS NOT NULL AND created_at>=? ORDER BY created_at DESC LIMIT 20',auth.userId,i.accountId,new Date(Date.now()-90*86400000).toISOString()).flatMap(x=>{
+        const d=detailSchema.safeParse(parseJsonObject(x.detail_json));
+        return d.success&&verifiedCorrection(d.data,snapshots)?[{snapshotId:d.data.snapshotId,metric:d.data.metric,expectedValue:d.data.expectedValue}]:[];
+      });
       const compact={...context,snapshots:compactSnapshots(snapshots)};
-      const res=await gemini.call({agentKey:'workspace.debate',model:'gemini-2.5-flash',systemPrompt:evidencePrompt(corrections),userContent:JSON.stringify({topic,context:compact}),accountId:i.accountId});
+      const prompt=evidencePrompt(corrections)+(learned.length?' Revise especialmente as referências numéricas em verifiedCorrections, sem inferir outros períodos.':'');
+      const input={agentKey:'workspace.debate',model:'gemini-2.5-flash' as const,systemPrompt:prompt,userContent:JSON.stringify({topic,context:compact,verifiedCorrections:learned}),accountId:i.accountId,qualityCheck:(text:string)=>evidenceQuality(text,snapshots)};
+      if(i.credentialIds){
+        const entries=gemini.providers.all().filter(x=>x.enabled&&x.text&&i.credentialIds!.includes(x.id));
+        if(entries.length!==i.credentialIds.length)throw Error('selecione credenciais de texto ativas');
+        const identities=entries.map(x=>[x.id,gemini.providers.revision(x)] as const);
+        const responses=[];
+        for(const [credentialId,revision] of identities){
+          if(this.readEmergency().paused||!this.permitted(auth,'use_gemini_workspace')||!effectiveAiLimits(db,i.accountId).enabled)break;
+          const current=gemini.providers.all().find(x=>x.id===credentialId&&x.enabled&&x.text);
+          if(!current||gemini.providers.revision(current)!==revision)break;
+          this.audit(auth,'AI_COMPARE_ATTEMPT','debate',id,'STARTED',undefined,{credentialId});
+          const answer=await gemini.call({...input,credentialId});
+          if(answer.ok){
+            const v=validateEvidence(answer.text,snapshots);
+            responses.push({credentialId,ok:true as const,model:answer.model,validation:{...v,hypotheses:v.hypotheses.map(redactPII),missing:v.missing.map(redactPII)},costUsd:answer.costUsd,latencyMs:answer.latencyMs,tokensIn:answer.tokensIn,tokensOut:answer.tokensOut});
+            this.audit(auth,'AI_EVIDENCE_REVIEW','debate',id,'OK',v.status,{credentialId,claims:v.claims.length});
+          }else{
+            responses.push({credentialId,ok:false as const,error:answer.errorCode});
+            this.audit(auth,'AI_COMPARE_RESULT','debate',id,'FAILED',answer.errorCode,{credentialId});
+            if(['NETWORK','HTTP_ERROR','BUDGET_EXCEEDED','EMPTY_RESPONSE'].includes(answer.errorCode))break;
+          }
+        }
+        const successful=responses.filter(r=>r.ok);
+        const comparison={ok:successful.length>0,requested:i.credentialIds.length,completed:responses.length,responses,agreement:comparisonAgreement(successful.map(r=>r.validation)),costUsd:successful.reduce((sum,r)=>sum+r.costUsd,0),costNote:'Somente respostas recebidas; reservas de falhas permanecem no orçamento.',context};
+        db.transaction(()=>{
+          db.db.prepare('INSERT INTO ai_comparison_runs(id,user_id,account_id,created_at,result_json) VALUES(?,?,?,?,?)').run(id,auth.userId,i.accountId,started,JSON.stringify(comparison));
+          db.db.prepare('INSERT INTO debate_sessions(id,user_id,account_id,topic,context_json,started_at,ended_at,tokens_used,decision) VALUES(?,?,?,?,?,?,?,?,?)').run(id,auth.userId,i.accountId,topic,JSON.stringify({context,result:comparison}),started,nowIso(),successful.reduce((sum,r)=>sum+r.tokensIn+r.tokensOut,0),successful.length?'ANSWERED':'UNAVAILABLE');
+          this.audit(auth,'AI_COMPARE_COMPLETE','debate',id,successful.length?'OK':'FAILED',undefined,{requested:i.credentialIds!.length,completed:responses.length});
+        });
+        return {id,...comparison};
+      }
+      const res=await gemini.call(input);
       const validation=res.ok?validateEvidence(res.text,snapshots):null;
-      const result=res.ok?{ok:true,text:redactPII(res.text),validation:validation?{...validation,hypotheses:validation.hypotheses.map(redactPII),missing:validation.missing.map(redactPII)}:null,tokensIn:res.tokensIn,tokensOut:res.tokensOut,costUsd:res.costUsd,model:res.model}:{ok:false,error:res.errorCode,pauseExternal:res.pauseExternal};
+      const result=res.ok?{ok:true,text:redactPII(res.text),validation:validation?{...validation,hypotheses:validation.hypotheses.map(redactPII),missing:validation.missing.map(redactPII)}:null,tokensIn:res.tokensIn,tokensOut:res.tokensOut,costUsd:res.costUsd,model:res.model,credentialId:res.credentialId,quality:res.quality}:{ok:false,error:res.errorCode,pauseExternal:res.pauseExternal};
       db.db.prepare('INSERT INTO debate_sessions (id,user_id,account_id,topic,context_json,started_at,ended_at,tokens_used,decision) VALUES (?,?,?,?,?,?,?,?,?)').run(id,auth.userId,i.accountId,topic,JSON.stringify({context,result}),started,nowIso(),res.ok?res.tokensIn+res.tokensOut:0,res.ok?'ANSWERED':'UNAVAILABLE');
       if(validation)this.audit(auth,'AI_EVIDENCE_REVIEW','debate',id,'OK',validation.status,{claims:validation.claims.length,supported:validation.claims.filter(c=>c.status==='SUPPORTED').length});
       this.audit(auth,'AGENT_DEBATE','debate',id,res.ok?'OK':'FAILED',res.ok?'resposta Gemini':'Gemini indisponível');
@@ -6059,12 +6129,15 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
     });
     this.register('agent.workspace.feedback',(payload,auth)=>db.transaction(()=>{
       if(!auth)throw Error('autenticação necessária');
-      const i=z.object({sessionId:z.string().uuid(),accountId:z.string().min(1).max(256),correction:feedbackSchema,confirmed:z.literal(true)}).strict().parse(payload);
-      const session=db.row('SELECT id FROM debate_sessions WHERE id=? AND user_id=? AND account_id=? AND decision=\'ANSWERED\'',i.sessionId,auth.userId,i.accountId);
+      const i=z.object({sessionId:z.string().uuid(),accountId:z.string().min(1).max(256),correction:feedbackSchema,detail:detailSchema.optional(),confirmed:z.literal(true)}).strict().parse(payload);
+      const session=db.row<{context_json:string}>('SELECT context_json FROM debate_sessions WHERE id=? AND user_id=? AND account_id=? AND decision=\'ANSWERED\'',i.sessionId,auth.userId,i.accountId);
       if(!session)throw Error('resposta própria não encontrada');
-      db.db.prepare('INSERT INTO ai_workspace_feedback(session_id,user_id,account_id,correction,created_at) VALUES(?,?,?,?,?) ON CONFLICT(session_id,user_id) DO UPDATE SET correction=excluded.correction,created_at=excluded.created_at').run(i.sessionId,auth.userId,i.accountId,i.correction,nowIso());
+      const detail=i.detail?{...i.detail,note:redactPII(i.detail.note)}:null;
+      const prior=parseJsonObject(session.context_json).context as {snapshots?:EvidenceSnapshot[]}|undefined;
+      if(detail?.snapshotId&&!verifiedCorrection(detail,prior?.snapshots??[]))throw Error('correção numérica sem evidência na sessão');
+      db.db.prepare('INSERT INTO ai_workspace_feedback(session_id,user_id,account_id,correction,created_at,detail_json) VALUES(?,?,?,?,?,?) ON CONFLICT(session_id,user_id) DO UPDATE SET correction=excluded.correction,created_at=excluded.created_at,detail_json=excluded.detail_json').run(i.sessionId,auth.userId,i.accountId,i.correction,nowIso(),detail?JSON.stringify(detail):null);
       this.audit(auth,'AI_WORKSPACE_FEEDBACK','debate',i.sessionId,'OK',i.correction);
-      return {ok:true};
+      return {ok:true,verified:!!detail?.snapshotId};
     }));
     this.register('agent.workspace.history',(payload,auth)=>{
       const i=z.object({accountId:z.string().min(1),limit:z.number().int().min(1).max(50).default(20)}).parse(payload??{});
