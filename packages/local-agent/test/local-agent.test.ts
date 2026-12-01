@@ -3822,7 +3822,7 @@ describe('Growth E41 — sazonalidade',()=>{
  const end='2025-02-12',t=Date.parse(end+'T00:00:00Z'),day=86400000;
  for(let j=0;j<6;j++){
   const from=new Date(t-(6-j)*7*day).toISOString().slice(0,10),to=new Date(t-(5-j)*7*day-day).toISOString().slice(0,10);
-  db.db.prepare('INSERT INTO listing_snapshots(id,listing_id,account_id,captured_at,reference_at,metrics_json,source_class,evidence_json) VALUES(?,?,?,?,?,?,?,?)').run('season-obs-'+j,listingId,accountId,'2025-02-12T12:00:00.000Z',at,JSON.stringify({units:j%2?30:10}),'A_PRIMARY_UI',JSON.stringify({filtersAndPeriod:'start_date='+from+'|end_date='+to+'|status=all'}));
+  db.db.prepare('INSERT INTO listing_snapshots(id,listing_id,account_id,captured_at,reference_at,metrics_json,source_class,evidence_json) VALUES(?,?,?,?,?,?,?,?)').run('season-obs-'+j,listingId,accountId,new Date(Date.parse('2025-02-12T12:00:00.000Z')+j*1000).toISOString(),at,JSON.stringify({units:j%2?30:10}),'A_PRIMARY_UI',JSON.stringify({filtersAndPeriod:'start_date='+from+'|end_date='+to+'|status=all'}));
  }
  const cfg=(await call('growth.seasonality.get',{accountId})).result as {policy:Record<string,unknown>};expect(cfg.policy.enabled).toBe(false);
  const policy={...cfg.policy,enabled:true,cycleWeeks:2,trainingCycles:2,backtestCycles:1,minCycleUnits:1};
