@@ -4415,3 +4415,27 @@ it('4.0.5 rejects malformed scoring and duplicate comparison selections before e
  expect((await call('agent.workspace.ask',{accountId:'compare-405',topic:'Comparar',credentialIds:['legacy','legacy'],confirmedExternal:true})).ok).toBe(false);
  expect((await call('ai.providers.benchmark',{id:'legacy',task:'arithmetic',repeats:4,confirmed:true})).ok).toBe(false);
 });
+
+it('4.0.6 benchmark schedules are bounded, claimed once and tied to the authorized credential revision',async()=>{
+ const client=new GeminiClient(db,new SecretStore(db,join(dir,'adaptive-406')));
+ const id=client.providers.add(poolInput('adaptive-fixture-key-12345'));
+ const pool=client.providers;
+ expect(pool.dueBenchmark()).toBeUndefined();
+ const sid=pool.setBenchmarkSchedule(id,'arithmetic',undefined,15,'owner');
+ expect(pool.dueBenchmark()).toBeUndefined();
+ db.db.prepare('UPDATE ai_benchmark_schedules SET next_at=? WHERE id=?').run(new Date(Date.now()-1000).toISOString(),sid);
+ const due=pool.dueBenchmark()!;
+ expect(due.owner_id).toBe('owner');expect(pool.claimBenchmark(due)).toBe(true);expect(pool.claimBenchmark(due)).toBe(false);
+ pool.finishBenchmark(sid,'VALID');
+ expect(pool.benchmarkSchedules()[0]).toMatchObject({last_status:'VALID'});
+ pool.update(id,{apiKey:'adaptive-replaced-key-123456'});
+ expect(pool.revision(pool.entries()[0]!)).not.toBe(due.credential_revision);
+ expect(pool.removeBenchmarkSchedule(sid)).toBe(true);
+});
+it('4.0.6 adaptive controls are opt-in and reject invalid scheduling',async()=>{
+ const initial=await call('ai.providers.overview',{});
+ expect(initial.result).toMatchObject({adaptiveOps:{costOptimization:false,recovery:false},benchmarkSchedules:[]});
+ expect((await call('ai.providers.benchmark.schedule',{id:'legacy',task:'arithmetic',intervalMinutes:1,confirmed:true})).ok).toBe(false);
+ expect((await call('ai.providers.adaptive.set',{policy:{costOptimization:true,recovery:true,qualityFloor:90,degradationPoints:20,minimumSamples:5},confirmed:true})).ok).toBe(true);
+ expect((await call('ai.providers.adaptive.set',{policy:{costOptimization:true,recovery:true,qualityFloor:101,degradationPoints:20,minimumSamples:5},confirmed:true})).ok).toBe(false);
+});
