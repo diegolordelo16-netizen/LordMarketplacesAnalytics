@@ -826,3 +826,42 @@ document.addEventListener('DOMContentLoaded', async () => {
   await loadSyncAccounts();
   await loadRecentSyncBatches();
 });
+
+async function renderBrowserAgent(){
+ const r=await call('browser.agent.status',{}),out=$('agent-state');
+ if(!r?.ok){out.textContent=r?.error?.message||'Agente indisponível';return;}
+ const s=r.result,j=s.job,sites=$('agent-sites'),selected=sites.value;
+ sites.replaceChildren(...s.sites.map(origin=>{const option=document.createElement('option');option.value=origin;option.textContent=origin;return option;}));
+ if(s.sites.includes(selected))sites.value=selected;
+ out.textContent=j?j.status+' · '+j.seen.length+'/'+j.maxPages+' páginas · '+j.queue.length+' na fila · '+j.results.filter(r=>r.state==='CAPTURED').length+' capturas confirmadas':'Nenhuma tarefa iniciada.';
+ $('agent-log').textContent=[...(j?.results??[]).slice(-15).map(v=>v.state+' · '+v.url+(v.layoutChanged?' · layout alterado':'')),...s.log.slice(-10).map(v=>v.at+' · '+v.event+(v.origin?' · '+v.origin:''))].join('\n');
+ const busy=j&&['RUNNING','PAUSED'].includes(j.status);
+ $('agent-start').disabled=!!busy;$('agent-pause').disabled=j?.status!=='RUNNING';$('agent-resume').disabled=j?.status!=='PAUSED';$('agent-stop').disabled=!busy;
+}
+async function browserAgentPanelAction(action,payload){
+ const r=await call('browser.agent.'+action,payload??{});
+ if(!r?.ok){$('agent-state').textContent=r?.error?.message||'Operação não concluída';return;}
+ await renderBrowserAgent();
+}
+document.addEventListener('DOMContentLoaded',async()=>{
+ const field=$('agent-site');if(!field)return;
+ $('agent-site-add').addEventListener('click',async()=>{
+  let origin;try{const u=new URL(field.value.trim());if(u.protocol!=='https:'||u.username||u.password||u.port||!u.hostname.includes('.'))throw Error();origin=u.origin;}catch{$('agent-state').textContent='Informe uma origem HTTPS válida.';return;}
+  if(!confirm('Autorizar leitura estrutural e navegação no site '+origin+'? Não concede autorização para alterações comerciais.'))return;
+  const granted=await chrome.permissions.request({origins:[origin+'/*']}).catch(()=>false);
+  if(!granted){$('agent-state').textContent='Permissão não concedida.';return;}
+  await browserAgentPanelAction('siteAdd',{origin,confirmed:true});
+ });
+ $('agent-site-remove').addEventListener('click',()=>{const origin=$('agent-sites').value;if(origin&&confirm('Remover '+origin+' do escopo do agente? Permissões usadas por outros recursos não serão alteradas.'))void browserAgentPanelAction('siteRemove',{origin,confirmed:true});});
+ $('agent-start').addEventListener('click',()=>{
+  const seeds=$('agent-seeds').value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+  if(!confirm('Iniciar navegação autônoma somente leitura nas origens autorizadas?'))return;
+  void browserAgentPanelAction('start',{seeds,goal:$('agent-goal').value,accountId:$('agent-account').value||null,maxPages:Number($('agent-limit').value),scroll:$('agent-scroll').checked,confirmed:true});
+ });
+ for(const action of ['pause','resume','stop'])$('agent-'+action).addEventListener('click',()=>void browserAgentPanelAction(action));
+ $('agent-refresh').addEventListener('click',()=>void renderBrowserAgent());
+ const accounts=await call('account.list',{});
+ if(accounts?.ok&&Array.isArray(accounts.result))for(const a of accounts.result.filter(a=>a.is_active&&a.verified_by_user)){const option=document.createElement('option');option.value=a.id;option.textContent=(MP_LABEL[a.marketplace]||a.marketplace)+' · '+a.display_name;$('agent-account').append(option);}
+ await renderBrowserAgent();
+ setInterval(()=>{if(document.visibilityState==='visible')void renderBrowserAgent();},15000);
+});
