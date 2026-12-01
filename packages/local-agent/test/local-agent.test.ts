@@ -158,7 +158,7 @@ describe('Growth E26 — previsão SKU',()=>{
   const report=await call('growth.skuForecast.report',{accountId,end});expect(report.ok).toBe(true);
   expect(report.result).toMatchObject({totalSkus:1,rows:[{skuId:sku.id,completeWeeks:8,listingCount:2,status:'FORECAST_AVAILABLE',expectedWeeklyUnits:20,wapePct:0,horizon:[{expectedUnits:20},{expectedUnits:20}]}]});
   const detail={accountId,end,skuId:sku.id,expectedRevision:(saved.result as {revision:string}).revision};
-  expect((await call('growth.skuForecast.detail',{...detail,evidenceWeek:{from:w.from,offset:1,limit:1}})).result).toMatchObject({row:{observations:expect.arrayContaining([expect.objectContaining({from:w.from,units:20,evidenceTotal:2,evidence:[{listingId:'sku-prev-b',observation:{units:10}}]})]),backtest:expect.arrayContaining([expect.objectContaining({actual:20,prediction:20})])}});
+  expect((await call('growth.skuForecast.detail',{...detail,evidenceWeek:{from:w.from,offset:1,limit:1}})).result).toMatchObject({row:{observations:expect.arrayContaining([expect.objectContaining({from:w.from,units:20,evidenceTotal:2,evidence:[{listingId:'sku-prev-b',observation:{id:'sku-prev-b-0',units:10,capturedAt:'2025-03-02T12:00:00.000Z',signature:JSON.stringify([['status','all']])}}]})]),backtest:expect.arrayContaining([expect.objectContaining({actual:20,prediction:20})])}});
   expect((await call('growth.skuForecast.detail',{...detail,skuId:otherSku.id})).ok).toBe(false);
   expect((await call('growth.skuForecast.report',{accountId:other,end,skuId:sku.id})).ok).toBe(false);
   expect(db.row("SELECT actor_user_id FROM audit_log WHERE account_id=? AND action='GROWTH_SKU_FORECAST_POLICY'",accountId)).toMatchObject({actor_user_id:expect.any(String)});
