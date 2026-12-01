@@ -3559,3 +3559,34 @@ describe('Growth E29 — lacunas de sortimento',()=>{
  expect(db.row("SELECT actor_user_id FROM audit_log WHERE account_id=? AND action='GROWTH_ASSORTMENT_MAPPING'",accountId)).toMatchObject({actor_user_id:expect.any(String)});
  });
 });
+
+describe('Growth E30 — ciclo de vida',()=>{
+ it('agrega anúncios por produto, mantém evidência e bloqueia acesso de outra conta',async()=>{
+ const accountId='life-a',other='life-b',end='2025-03-01',at='2025-01-01T00:00:00.000Z';seedImportAccount(accountId);seedImportAccount(other);
+ const product=(await call('catalog.product.upsert',{accountId,name:'Produto ciclo'})).result as {id:string};
+ const foreign=(await call('catalog.product.upsert',{accountId:other,name:'Produto externo'})).result as {id:string};
+ const sku=(await call('catalog.sku.upsert',{accountId,productId:product.id,sku:'LIFE-A'})).result as {id:string};
+ const insert=db.db.prepare('INSERT INTO listings(id,account_id,sku_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)');
+ const snap=db.db.prepare('INSERT INTO listing_snapshots(id,listing_id,account_id,captured_at,reference_at,metrics_json,source_class,evidence_json) VALUES(?,?,?,?,?,?,?,?)');
+ const day=86400000,t=Date.parse(end+'T00:00:00Z'),values=[10,10,15,15,25,25];
+ for(const id of ['life-l1','life-l2']){
+  insert.run(id,accountId,sku.id,'mercado_livre',id,id,'ACTIVE',at,at);
+  for(let i=0;i<6;i++){const from=new Date(t-(6-i)*7*day).toISOString().slice(0,10),to=new Date(t-(5-i)*7*day-day).toISOString().slice(0,10);
+  snap.run(id+'-'+i,id,accountId,new Date(Date.parse('2025-03-02T12:00:00.000Z')+i*1000).toISOString(),at,JSON.stringify({units:values[i]}),'A_PRIMARY_UI',JSON.stringify({filtersAndPeriod:'start_date='+from+'|end_date='+to+'|status=all'}));}
+ }
+ expect((await call('growth.lifecycle.report',{accountId,end})).result).toMatchObject({status:'DISABLED'});
+ const policy={enabled:true,blockWeeks:2,launchMaxWeeks:4,launchMinWeeks:2,minBlockUnits:10,growthPct:20,declinePct:20,stabilityPct:10,maxProducts:100};
+ const saved=await call('growth.lifecycle.set',{accountId,expectedRevision:null,policy,confirmed:true});expect(saved.ok).toBe(true);
+ const report=()=>call('growth.lifecycle.report',{accountId,end});
+ expect((await report()).result).toMatchObject({rows:[{productId:product.id,status:'GROWTH_SIGNAL',olderUnits:40,priorUnits:60,recentUnits:100}]});
+ const args={accountId,end,productId:product.id,expectedRevision:(saved.result as {revision:string}).revision};
+ expect((await call('growth.lifecycle.detail',{...args,evidenceWeek:{from:'2025-02-22',offset:1,limit:1}})).result).toMatchObject({row:{series:expect.arrayContaining([expect.objectContaining({from:'2025-02-22',units:50,evidenceTotal:2,evidence:[{listingId:'life-l2',observation:{id:'life-l2-5',units:25,signature:JSON.stringify([['status','all']]),capturedAt:'2025-03-02T12:00:05.000Z'}}]})])}});
+ expect((await call('growth.lifecycle.detail',{...args,productId:foreign.id})).ok).toBe(false);
+ const launch={date:'2025-02-15',reference:'registro ERP',confirmed:true},record=await call('growth.lifecycle.launch',{accountId,productId:product.id,expectedRevision:null,launch,reason:'teste lançamento',confirmed:true});expect(record.ok).toBe(true);
+ expect((await report()).result).toMatchObject({rows:[{status:'LAUNCH_DATE_CONFLICT'}]});
+ expect((await call('growth.lifecycle.launch',{accountId,productId:product.id,expectedRevision:(record.result as {revision:string}).revision,launch:null,reason:'corrigir data',confirmed:true})).ok).toBe(true);
+ db.db.prepare('DELETE FROM listing_snapshots WHERE id=?').run('life-l2-4');
+ expect((await report()).result).toMatchObject({rows:[{status:'INSUFFICIENT_EVIDENCE'}]});
+ expect(db.row("SELECT actor_user_id FROM audit_log WHERE account_id=? AND action='GROWTH_LIFECYCLE_LAUNCH'",accountId)).toMatchObject({actor_user_id:expect.any(String)});
+ });
+});

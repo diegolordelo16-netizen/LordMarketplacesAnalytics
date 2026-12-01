@@ -1514,6 +1514,19 @@ let adsAccount='',adsEnd='',adsOffset=0;
 const CONTENT_FEATURES=[['reverseEngineering','Referências de anúncios'],['coverAudit','Auditoria de capa'],['intent','Intenção de busca'],['attributeSales','Atributos e conversão']];
 const CONTENT_LIMITS=[['days','Dias por janela'],['maxItems','Máximo de itens'],['minReferenceSamples','Amostra mínima da referência'],['maxObservedOrder','Posição máxima observada'],['minImageWidth','Largura mínima (px)'],['minImageHeight','Altura mínima (px)'],['minAspect','Proporção mínima'],['maxAspect','Proporção máxima'],['minLuma','Luminosidade mínima'],['maxLuma','Luminosidade máxima'],['minContrast','Contraste mínimo'],['minListingsPerAttribute','Anúncios mínimos por grupo'],['minVisits','Visitas mínimas']];
 let contentAccount='',contentEnd='';
+const LIFE_LIMITS=[['blockWeeks','Semanas por bloco'],['launchMaxWeeks','Idade máxima de lançamento (semanas)'],['launchMinWeeks','Semanas completas após lançamento'],['minBlockUnits','Unidades mínimas'],['growthPct','Crescimento mínimo (%)'],['declinePct','Queda mínima (%)'],['stabilityPct','Faixa de estabilidade (%)'],['maxProducts','Máximo de produtos']];
+const LIFE_LABELS={LAUNCH_SIGNAL:'Lançamento',GROWTH_SIGNAL:'Crescimento',MATURITY_SIGNAL:'Maturidade (estabilidade)',DECLINE_SIGNAL:'Declínio',TRANSITION_OR_MIXED:'Transição / misto',INSUFFICIENT_EVIDENCE:'Evidência insuficiente',INSUFFICIENT_LAUNCH_EVIDENCE:'Histórico de lançamento insuficiente',INSUFFICIENT_POST_LAUNCH_HISTORY:'Histórico após lançamento insuficiente',LAUNCH_DATE_CONFLICT:'Data de lançamento conflitante'};
+let lifeAccount='',lifeEnd='',lifeProduct='',lifeOffset=0;
+async function viewLifecycle(){
+ const accountId=state.accountId;if(!accountId)return card('Ciclo de vida','<p>Selecione uma loja.</p>');
+ if(lifeAccount!==accountId){lifeAccount=accountId;lifeEnd='';lifeProduct='';lifeOffset=0;}
+ const end=lifeEnd||new Date().toISOString().slice(0,10),cfg=await api('growth.lifecycle.get',{accountId}),p=cfg.policy;
+ const config=card('Ciclo de vida — configuração','<div id="life-config" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision||'')+'"><label><input id="life-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar</label><div class="form-grid">'+LIFE_LIMITS.map(([k,t])=>'<label>'+esc(t)+'<input id="life-'+k+'" type="number" step="any" min="0" value="'+esc(p[k])+'"></label>').join('')+'</div><button class="btn" data-act="life-save">Salvar política</button></div>');
+ if(!p.enabled)return config;
+ const r=await api('growth.lifecycle.report',{accountId,end,productId:lifeProduct||undefined,offset:lifeOffset,limit:50});
+ const f=v=>typeof v==='number'&&Number.isFinite(v)?num(v,2):'—';
+ return config+card('Ciclo observado do produto','<p>Três blocos completos de semanas UTC, mesmas condições de filtro e todos os anúncios atualmente vinculados ao produto. Crescimento/declínio exigem duas mudanças consecutivas; estabilidade exige ambas dentro da faixa. Lançamento exige data declarada e semanas completas posteriores. Não comprova fase de mercado, composição histórica do catálogo ou causalidade. Ausência não é zero.</p><label>Fim UTC exclusivo<input id="life-end" type="date" value="'+esc(end)+'"></label><label>ID interno de produto (opcional)<input id="life-product" value="'+esc(lifeProduct)+'"></label><button class="btn" data-act="life-filter">Consultar</button><p>'+num(r.availableProducts)+' / '+num(r.totalProducts)+' produtos'+(r.truncated?' (limite de exibição)':'')+'</p><button class="btn" data-act="life-prev" '+(lifeOffset===0?'disabled':'')+'>Anterior</button> <button class="btn" data-act="life-next" '+(lifeOffset+50>=r.availableProducts?'disabled':'')+'>Próximo</button>'+table(['Produto','Unidades (3 blocos)','Variações %','Semanas completas','Fase observada','Lançamento','Detalhar'],r.rows.map(x=>'<tr><td>'+esc(x.product)+'<br><small>'+esc(x.productId)+'</small></td><td>'+f(x.olderUnits)+' / '+f(x.priorUnits)+' / '+f(x.recentUnits)+'</td><td>'+f(x.firstChangePct)+' / '+f(x.latestChangePct)+'</td><td>'+num(x.completeWeeks)+' / '+num(r.weeks.length)+'</td><td>'+esc(LIFE_LABELS[x.status]||x.status)+'</td><td>'+esc(x.launch?.date||'—')+'<br><button class="btn" data-act="life-launch" data-account="'+esc(accountId)+'" data-product="'+esc(x.productId)+'" data-revision="'+esc(x.launchRevision||'')+'" data-launch="'+esc(JSON.stringify(x.launch))+'">Registrar</button></td><td><button class="btn" data-act="life-detail" data-account="'+esc(accountId)+'" data-product="'+esc(x.productId)+'" data-end="'+esc(end)+'" data-revision="'+esc(r.revision)+'">Abrir</button></td></tr>'),'Sem produtos cadastrados.'))+'<div id="life-detail"></div>';
+}
 const ASSORTMENT_LIMITS=[['minSearches','Buscas mínimas'],['minSearchesPerOffer','Buscas por oferta mínimas (se ofertas > 0)'],['maxResearchAgeDays','Idade máxima da pesquisa (dias)'],['maxCatalogAgeDays','Idade máxima da revisão do catálogo (dias)'],['maxRows','Máximo de linhas']];
 let assortmentAccount='',assortmentOffset=0;
 async function viewAssortment(){
@@ -1711,6 +1724,7 @@ const VIEWS = {
   adsIntelligence:{label:'Inteligência Ads',icon:'↗',render:viewAdsIntelligence},
   contentIntelligence:{label:'Inteligência de conteúdo',icon:'◎',render:viewContentIntelligence},
   portfolioMatrix:{label:'Matriz de portfólio',icon:'▦',render:viewPortfolioMatrix},
+  lifecycle:{label:'Ciclo de vida dos produtos',icon:'↗',render:viewLifecycle},
   assortment:{label:'Lacunas de sortimento',icon:'▦',render:viewAssortment},
   kitAffinity:{label:'Kits inteligentes',icon:'▦',render:viewKitAffinity},
   stockCapital:{label:'Capital em estoque',icon:'▦',render:viewStockCapital},
@@ -1880,6 +1894,34 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'life-save':async()=>{
+    const e=$('#life-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
+    const policy={enabled:$('#life-enabled').checked};for(const [k] of LIFE_LIMITS){const v=$('#life-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}
+    if(!confirm('Salvar política?'))return;await api('growth.lifecycle.set',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,policy,confirmed:true});lifeOffset=0;await renderView();
+  },
+  'life-filter':async()=>{lifeEnd=$('#life-end').value;lifeProduct=$('#life-product').value.trim();lifeOffset=0;await renderView();},
+  'life-prev':async()=>{lifeOffset=Math.max(0,lifeOffset-50);await renderView();},
+  'life-next':async()=>{lifeOffset+=50;await renderView();},
+  'life-launch':async d=>{
+    if(d.account!==state.accountId)throw Error('Loja mudou');const old=JSON.parse(d.launch);
+    const date=prompt('Data UTC de lançamento efetivo (AAAA-MM-DD), ou REVOGAR',old?.date||'');if(date===null)return;let launch=null;
+    if(date.trim().toUpperCase()!=='REVOGAR'){const reference=prompt('Referência comprobatória do lançamento',old?.reference||'');if(reference===null)return;if(!confirm('Confirma a data efetiva, não apenas a criação do cadastro?'))return;launch={date:date.trim(),reference,confirmed:true};}
+    const reason=prompt('Motivo da alteração');if(reason===null)return;
+    if(d.account!==state.accountId)throw Error('Loja mudou');await api('growth.lifecycle.launch',{accountId:d.account,productId:d.product,expectedRevision:d.revision||null,launch,reason,confirmed:true});await renderView();
+  },
+  'life-detail':async d=>{
+    if(d.account!==state.accountId)throw Error('Loja mudou');const root=$('#life-detail');if(!root)return;
+    const r=await api('growth.lifecycle.detail',{accountId:d.account,productId:d.product,end:d.end,expectedRevision:d.revision});
+    if(!root.isConnected||d.account!==state.accountId)return;const x=r.row;if(!x)throw Error('Produto indisponível');
+    const attrs=' data-account="'+esc(d.account)+'" data-product="'+esc(d.product)+'" data-end="'+esc(d.end)+'" data-revision="'+esc(d.revision)+'"';
+    root.innerHTML=card('Histórico — '+esc(x.product),'<p>Referência de lançamento: '+esc(x.launch?.reference||'—')+' · '+esc(x.launchUpdatedBy||'—')+'</p>'+table(['Semana','Unidades','Anúncios observados','Evidências'],x.series.map(w=>'<tr><td>'+esc(w.from+' / '+w.to)+'</td><td>'+esc(w.units??'—')+'</td><td>'+num(w.observedListings)+'/'+num(x.listingCount)+'</td><td><div data-life-week><button class="btn" data-act="life-evidence"'+attrs+' data-week="'+esc(w.from)+'" data-offset="0">Ver evidências</button><pre></pre></div></td></tr>'),'Sem histórico.'));root.scrollIntoView({behavior:'smooth'});
+  },
+  'life-evidence':async d=>{
+    if(d.account!==state.accountId)throw Error('Loja mudou');const button=[...document.querySelectorAll('[data-act="life-evidence"]')].find(el=>el.dataset===d);if(!button||button.disabled)return;const root=button.closest('[data-life-week]');if(!root)return;button.disabled=true;
+    try{const offset=Number(d.offset),r=await api('growth.lifecycle.detail',{accountId:d.account,productId:d.product,end:d.end,expectedRevision:d.revision,evidenceWeek:{from:d.week,offset,limit:50}});if(!root.isConnected||d.account!==state.accountId)return;
+    const w=r.row?.series?.find(x=>x.from===d.week);if(!w?.evidence)throw Error('Evidência indisponível');root.querySelector('pre').textContent=JSON.stringify(w.evidence,null,2);d.offset=String(offset+w.evidence.length);button.textContent='Próximas evidências';button.disabled=Number(d.offset)>=w.evidenceTotal||!w.evidence.length;}catch(e){button.disabled=false;throw e;}
+  },
+
   'assortment-save':async()=>{
     const e=$('#assortment-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
     const policy={enabled:$('#assortment-enabled').checked};for(const [k] of ASSORTMENT_LIMITS){const v=$('#assortment-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}
