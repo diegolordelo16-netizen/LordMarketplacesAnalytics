@@ -200,6 +200,7 @@ export const IPC_METHODS = [
   'growth.portfolio.get',
   'growth.portfolio.set',
   'growth.portfolio.report',
+  'growth.portfolio.evidence',
   'growth.content.get',
   'growth.content.set',
   'growth.content.report',
