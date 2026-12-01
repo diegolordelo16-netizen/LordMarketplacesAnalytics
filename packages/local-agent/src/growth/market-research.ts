@@ -82,18 +82,18 @@ export function newObservedCompetitors(db:LocalDatabase,accountId:string,w:Retur
  const begin=w.previousStart+'T00:00:00.000Z',middle=w.currentStart+'T00:00:00.000Z',end=w.end+'T00:00:00.000Z';
  return db.rows<{ownProductId:string;marketplace:string;candidateId:string;externalId:string;title:string;firstCurrent:string;baselineRuns:number;currentRuns:number}>(`
  WITH scoped AS (
- SELECT o.own_product_id,o.marketplace,o.candidate_id,o.run_id,o.observed_at
+ SELECT o.own_product_id,o.marketplace,o.candidate_id,o.observed_at,o.source_url,o.title
  FROM competitor_public_search_observations o JOIN own_products p ON p.id=o.own_product_id AND p.account_id=o.account_id
  JOIN competitor_candidates c ON c.id=o.candidate_id AND c.own_product_id=o.own_product_id AND c.marketplace=o.marketplace
  WHERE o.account_id=? AND o.observed_at>=? AND o.observed_at<?
  ), runs AS (
- SELECT own_product_id,marketplace,COUNT(DISTINCT CASE WHEN observed_at<? THEN run_id END) baselineRuns,COUNT(DISTINCT CASE WHEN observed_at>=? THEN run_id END) currentRuns
+ SELECT own_product_id,marketplace,COUNT(DISTINCT CASE WHEN observed_at<? THEN observed_at||'|'||source_url END) baselineRuns,COUNT(DISTINCT CASE WHEN observed_at>=? THEN observed_at||'|'||source_url END) currentRuns
  FROM scoped GROUP BY own_product_id,marketplace
  ), candidates AS (
  SELECT own_product_id,marketplace,candidate_id,MIN(CASE WHEN observed_at>=? THEN observed_at END) firstCurrent,MAX(CASE WHEN observed_at<? THEN 1 ELSE 0 END) inBaseline
  FROM scoped GROUP BY own_product_id,marketplace,candidate_id
  )
- SELECT s.own_product_id ownProductId,s.marketplace,s.candidate_id candidateId,c.external_id externalId,c.title,s.firstCurrent,r.baselineRuns,r.currentRuns
+ SELECT s.own_product_id ownProductId,s.marketplace,s.candidate_id candidateId,c.external_id externalId,(SELECT MIN(o.title) FROM scoped o WHERE o.own_product_id=s.own_product_id AND o.marketplace=s.marketplace AND o.candidate_id=s.candidate_id AND o.observed_at=s.firstCurrent) title,s.firstCurrent,r.baselineRuns,r.currentRuns
  FROM candidates s JOIN runs r ON r.own_product_id=s.own_product_id AND r.marketplace=s.marketplace
  JOIN competitor_candidates c ON c.id=s.candidate_id
  WHERE s.inBaseline=0 AND s.firstCurrent IS NOT NULL AND r.baselineRuns>=? AND r.currentRuns>=?
