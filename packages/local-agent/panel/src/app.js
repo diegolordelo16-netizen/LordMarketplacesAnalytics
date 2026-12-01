@@ -1514,6 +1514,22 @@ let adsAccount='',adsEnd='',adsOffset=0;
 const CONTENT_FEATURES=[['reverseEngineering','Referências de anúncios'],['coverAudit','Auditoria de capa'],['intent','Intenção de busca'],['attributeSales','Atributos e conversão']];
 const CONTENT_LIMITS=[['days','Dias por janela'],['maxItems','Máximo de itens'],['minReferenceSamples','Amostra mínima da referência'],['maxObservedOrder','Posição máxima observada'],['minImageWidth','Largura mínima (px)'],['minImageHeight','Altura mínima (px)'],['minAspect','Proporção mínima'],['maxAspect','Proporção máxima'],['minLuma','Luminosidade mínima'],['maxLuma','Luminosidade máxima'],['minContrast','Contraste mínimo'],['minListingsPerAttribute','Anúncios mínimos por grupo'],['minVisits','Visitas mínimas']];
 let contentAccount='',contentEnd='';
+const KIT_LIMITS=[['minOrders','Pedidos mínimos'],['minPairOrders','Compras conjuntas mínimas'],['minSupportPct','Suporte mínimo (%)'],['minConfidencePct','Confiança mínima em pelo menos uma direção (%)'],['minLift','Lift mínimo'],['maxPairs','Máximo de pares'],['minMarginPct','Margem mínima do cenário (%)']];
+let kitAccount='',kitOffset=0;
+async function viewKitAffinity(){
+ const accountId=state.accountId;if(!accountId)return card('Kits inteligentes','<p>Selecione uma loja.</p>');
+ if(kitAccount!==accountId){kitAccount=accountId;kitOffset=0;}
+ const cfg=await api('growth.kitAffinity.get',{accountId}),p=cfg.policy;
+ const config=card('Kits — política','<div id="kit-config" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision||'')+'"><label><input id="kit-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar</label><div class="form-grid">'+KIT_LIMITS.map(([k,t])=>'<label>'+esc(t)+'<input id="kit-'+k+'" type="number" step="any" min="0" value="'+esc(p[k])+'"></label>').join('')+'</div><button class="btn" data-act="kit-save">Salvar</button></div>');
+ if(!p.enabled)return config;
+ const r=await api('growth.kitAffinity.report',{accountId,offset:kitOffset,limit:50}),e=r.evidence;
+ const input=card('Evidência de pedidos','<div id="kit-dataset" data-account="'+esc(accountId)+'" data-revision="'+esc(e.revision||'')+'"><p>Importe JSON de um único recorte completo, até 1000 pedidos efetivos pagos não cancelados, incluindo pedidos de um único SKU. Não envie nome, e-mail ou identificadores originais de clientes/pedidos. Use token pseudonimizado de 64 caracteres hexadecimais e IDs internos de SKU; cada SKU aparece uma vez na cesta. Datas UTC, fim exclusivo.</p><p>Exemplo: '+esc(JSON.stringify({from:"2025-01-01",to:"2025-02-01",reference:"ERP relatório",method:"pagos não cancelados",completeConfirmed:true,baskets:[{orderToken:"a".repeat(64),skuIds:["ID-SKU-A","ID-SKU-B"]}]}))+'</p><textarea id="kit-json" rows="8" placeholder="JSON de pedidos"></textarea><label>Motivo da substituição/revogação<input id="kit-reason"></label><button class="btn" data-act="kit-import">Registrar recorte</button> <button class="btn" data-act="kit-revoke" '+(!e.dataset?'disabled':'')+'>Revogar</button><p>Recorte ativo: '+esc(e.dataset?e.dataset.from+' / '+e.dataset.to+' · '+e.dataset.reference+' · '+e.dataset.method+' · '+e.dataset.orders+' pedidos · '+e.updatedBy:'nenhum')+'</p><small>'+esc(e.digest||'')+'</small></div>');
+ const f=v=>typeof v==='number'&&Number.isFinite(v)?num(v,2):'—';
+ const money=v=>v===null?'—':(v/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+ const labels={NO_DATASET:'Sem dados',INSUFFICIENT_ORDERS:'Amostra insuficiente',CATALOG_CHANGED:'Catálogo alterado; reimporte evidências',AVAILABLE:'Disponível'};
+ const results=card('Afinidade observada','<p>'+esc(labels[r.status]||r.status)+' · '+num(r.orders)+' pedidos · '+num(r.eligiblePairs)+' pares elegíveis. Suporte = pedidos com ambos / todos os pedidos; confiança A→B = pedidos com ambos / pedidos com A; lift = suporte conjunto / produto dos suportes individuais. Não prova incremento de vendas.</p><button class="btn" data-act="kit-prev" '+(kitOffset===0?'disabled':'')+'>Anterior</button> <button class="btn" data-act="kit-next" '+(kitOffset+50>=r.availablePairs?'disabled':'')+'>Próximo</button>'+table(['SKU A','SKU B','Juntos','Suporte %','A→B %','B→A %','Lift','Custo A / B','Cenário'],r.rows.map(x=>'<tr><td>'+esc(x.itemA.sku)+'</td><td>'+esc(x.itemB.sku)+'</td><td>'+num(x.count)+'</td><td>'+f(x.supportPct)+'</td><td>'+f(x.confidenceAB)+'</td><td>'+f(x.confidenceBA)+'</td><td>'+f(x.lift)+'</td><td>'+esc(money(x.itemA.costCents)+' / '+money(x.itemB.costCents))+'</td><td><button class="btn" data-act="kit-sim" data-account="'+esc(accountId)+'" data-a="'+esc(x.a)+'" data-b="'+esc(x.b)+'" data-revision="'+esc(r.revision)+'" data-dataset="'+esc(e.revision)+'">Simular</button></td></tr>'),'Nenhum par elegível.'));
+ return config+input+results+'<div id="kit-result"></div>';
+}
 let stockCapitalAccount='',stockCapitalOffset=0;
 async function viewStockCapital(){
  const accountId=state.accountId;if(!accountId)return card('Capital em estoque','<p>Selecione uma loja.</p>');
@@ -1680,6 +1696,7 @@ const VIEWS = {
   adsIntelligence:{label:'Inteligência Ads',icon:'↗',render:viewAdsIntelligence},
   contentIntelligence:{label:'Inteligência de conteúdo',icon:'◎',render:viewContentIntelligence},
   portfolioMatrix:{label:'Matriz de portfólio',icon:'▦',render:viewPortfolioMatrix},
+  kitAffinity:{label:'Kits inteligentes',icon:'▦',render:viewKitAffinity},
   stockCapital:{label:'Capital em estoque',icon:'▦',render:viewStockCapital},
   skuForecast:{label:'Previsão por SKU',icon:'↗',render:viewSkuForecast},
   revenueRadar: { label: 'Radar de vendas perdidas', icon: '◎', render: viewRevenueRadar },
@@ -1847,6 +1864,27 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'kit-save':async()=>{
+    const e=$('#kit-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
+    const policy={enabled:$('#kit-enabled').checked};for(const [k] of KIT_LIMITS){const v=$('#kit-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}
+    if(!confirm('Salvar política?'))return;await api('growth.kitAffinity.set',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,policy,confirmed:true});kitOffset=0;await renderView();
+  },
+  'kit-import':async()=>{const e=$('#kit-dataset');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');const dataset=JSON.parse($('#kit-json').value);if(!confirm('Confirma o recorte completo, sem pedidos duplicados, e substituição do anterior?'))return;await api('growth.kitAffinity.dataset',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,dataset,reason:$('#kit-reason').value,confirmed:true});kitOffset=0;await renderView();},
+  'kit-revoke':async()=>{const e=$('#kit-dataset');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');if(!confirm('Revogar recorte?'))return;await api('growth.kitAffinity.dataset',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,dataset:null,reason:$('#kit-reason').value,confirmed:true});kitOffset=0;await renderView();},
+  'kit-prev':async()=>{kitOffset=Math.max(0,kitOffset-50);await renderView();},
+  'kit-next':async()=>{kitOffset+=50;await renderView();},
+  'kit-sim':async d=>{
+    if(d.account!==state.accountId)throw Error('Loja mudou');const root=$('#kit-result');if(!root)return;
+    const price=prompt('Receita do kit (centavos), uma unidade de cada SKU');if(price===null)return;
+    const costs=prompt('Todos os outros custos (centavos): embalagem, frete, taxas, impostos, Ads e demais custos estimados');if(costs===null)return;
+    if(!price.trim()||!costs.trim())throw Error('Valores obrigatórios');
+    if(!confirm('Confirma que incluiu todos os demais custos? Cenário não é lucro realizado.'))return;
+    const r=await api('growth.kitAffinity.simulate',{accountId:d.account,a:d.a,b:d.b,expectedRevision:d.revision,datasetRevision:d.dataset,scenario:{priceCents:Number(price),otherCostsCents:Number(costs),allOtherCostsConfirmed:true}});
+    if(!root.isConnected||d.account!==state.accountId)return;
+    const m=v=>v===null?'—':(v/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+    root.innerHTML=card('Cenário de kit — não realizado','<p>'+esc(r.items.map(x=>x.sku).join(' + '))+'</p><p>Receita: '+esc(m(r.scenario.priceCents))+' · Custo dos produtos: '+esc(m(r.productCostCents))+' · Demais custos: '+esc(m(r.scenario.otherCostsCents))+' · Lucro hipotético: '+esc(m(r.profitCents))+' · Margem: '+esc(r.marginPct===null?'—':num(r.marginPct,2)+'%')+'</p><p>'+esc(({MEETS_MARGIN:'Atinge margem configurada',BELOW_MARGIN:'Abaixo da margem configurada',MISSING_OR_INVALID_COST:'Custo inválido ou indisponível'})[r.status]||r.status)+'</p>');root.scrollIntoView({behavior:'smooth'});
+  },
+
   'stock-capital-save':async()=>{
     const e=$('#stock-capital-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
     const read=id=>{const v=$(id).value.trim();if(!v)throw Error('Preencha todos os limites');return Number(v);};
