@@ -1,0 +1,27 @@
+name: Download da extensão 3.24.26
+
+on:
+  push:
+    branches: ['codex/extension-download-3.24.26']
+
+permissions:
+  contents: read
+
+jobs:
+  extension:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: f6a203d99aa4ea2a4cf414f0135d1e7d16b56d86
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.16.0
+      - run: npm run ext:build
+      - name: Verificar manifesto
+        run: node -e "if (require('./dist/extension/manifest.json').version !== '3.24.26') process.exit(1)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MarketplaceIntelligence-Extension-3.24.26
+          path: dist/extension/
+          if-no-files-found: error
