@@ -1281,3 +1281,23 @@ it('orquestra Gemini Web antes da API e não reenvia consulta de resultado incer
  const fallback=await run('preflight-fail');expect(fallback.result.diagnosis).toBe('TABLE_LAYOUT_CHANGED');expect(fallback.calls).toContain('API');expect(fallback.calls).not.toContain('send');
  const uncertain=await run('uncertain');expect(uncertain.result.diagnosis).toBeUndefined();expect(uncertain.calls).not.toContain('API');
 });
+
+
+it('valida perfil semântico por cabeçalho, índice e identidade de linha sem seletores remotos',()=>{
+ const source=readFileSync(join(ext,'content','dom-utils.js'),'utf8');
+ const ctx=vm.createContext({isVisible:()=>true});vm.runInContext(source.slice(source.indexOf('  function semanticListingRows('),source.indexOf('  // Scroll only a recognized grid')),ctx);
+ const cell=(innerText:string)=>({innerText});const header={querySelectorAll:()=>[cell('ID do anúncio'),cell('Preço de venda'),cell('Estoque disponível')]};
+ let id='MLB123456';const row={getAttribute:(k:string)=>k==='aria-rowindex'?'2':k==='data-item-id'?id:null,querySelectorAll:()=>[cell('MLB123456'),cell('R$ 1.234,50'),cell('7')]};
+ const table={querySelector:()=>header,querySelectorAll:()=>[row]};Object.assign(ctx,{root:{querySelectorAll:()=>[table]}});
+ expect(vm.runInContext('semanticListingRows(root,"mercado_livre","SEMANTIC_GRID")',ctx)).toEqual({listings:[{listingId:'MLB123456',price:1234.5,stockAvailable:7}],indexes:[{index:2,id:'MLB123456'}],profile:'SEMANTIC_GRID'});
+ id='MLB999999';expect(vm.runInContext('semanticListingRows(root,"mercado_livre","SEMANTIC_GRID")',ctx)).toBeNull();
+ expect(vm.runInContext('semanticListingRows(root,"mercado_livre","arbitrary css")',ctx)).toBeNull();
+});
+it('prévia de varredura usa a mesma recuperação semântica e recusa perfil ambíguo',async()=>{
+ const worker=readFileSync(join(ext,'service-worker.js'),'utf8');const source=worker.slice(worker.indexOf('async function readCaptureWithVision('),worker.indexOf('async function captureTabCore('));
+ const info={accountId:'a',url:'https://vendedores.mercadolivre.com.br/anuncios',filterSignature:'',spaPagination:{page:1}},ctx={...info,layoutHash:'h',pageKind:'seller_listings'};let ambiguous=false;
+ const ordinary={ok:true,snapshot:{pageKind:'seller_listings',listings:[]}};
+ const vmctx=vm.createContext({info,prepareVisualFallback:async()=>ctx,visualContext:async()=>ctx,automaticVisualDiagnosis:async()=>({diagnosis:'TABLE_LAYOUT_CHANGED'}),chrome:{tabs:{sendMessage:async(_id:number,args:{visionProfile?:string})=>args.visionProfile&&(args.visionProfile==='SEMANTIC_GRID'||ambiguous)?{ok:true,snapshot:{pageKind:'seller_listings',listings:[{listingId:'MLB123456'}],visionProfile:args.visionProfile}}:ordinary}}});
+ vm.runInContext(source,vmctx);expect(await vm.runInContext('readCaptureWithVision(1,info,true)',vmctx)).toMatchObject({visionRecovery:{rule:'SEMANTIC_GRID'}});
+ ambiguous=true;expect(await vm.runInContext('readCaptureWithVision(1,info,true)',vmctx)).toEqual(ordinary);
+});
