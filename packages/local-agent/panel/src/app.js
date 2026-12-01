@@ -1212,7 +1212,7 @@ async function viewUsers() {
 
 // ------------------------------------------------------------------ ADMINISTRAÇÃO
 async function viewAdmin() {
-  const [audit, backups, settings, upgrades, analysisSchedules, reportSchedules, budget, changes, limitsResult, limitHistory] = await Promise.all([
+  const [audit, backups, settings, upgrades, analysisSchedules, reportSchedules, budget, changes, limitsResult, limitHistory, providers] = await Promise.all([
     api('audit.list', {}).catch(() => []),
     api('backup.list', {}).catch(() => []),
     api('settings.get', {}).catch(() => ({})),
@@ -1223,6 +1223,7 @@ async function viewAdmin() {
     state.accountId?api('audit.changes',{accountId:state.accountId}).catch(e=>({error:e.message})):Promise.resolve([]),
     state.accountId?api('operation.limits.get',{accountId:state.accountId}).catch(()=>({limits:null})):Promise.resolve({limits:null}),
     state.accountId?api('operation.limits.history',{accountId:state.accountId}).catch(e=>({error:e.message})):Promise.resolve([]),
+    api('ai.providers.list',{}).catch(e=>({error:e.message})),
   ]);
   return card('Chave da API Gemini', `
     <div class="form-row">
@@ -1231,6 +1232,22 @@ async function viewAdmin() {
       <button class="btn" data-act="gemini-test">Testar</button><button class="btn danger" data-act="gemini-clear">Remover chave</button>
     </div>
     <p class="muted small">A chave fica cifrada no serviço local e nunca é enviada ao frontend.</p>`)
+  + card('Central de APIs de IA',`<p>Cadastre novas credenciais pelo botão +. A chave Gemini principal é prioritária; as demais seguem a prioridade numérica. Cotas compartilhadas devem ter o mesmo grupo; somente separe projetos/contas realmente independentes. A troca respeita o orçamento global e não repete chamadas de resultado incerto.</p>
+    <p class="muted small">Gratuidade depende do plano/modelo. Preços são estimativas em USD por milhão de tokens; configure limites no próprio provedor. GitHub Models foi descontinuado. Para Cloudflare informe o ID da conta e aceite a licença do modelo no provedor quando exigido.</p>
+    <details id="ai-provider-form"><summary class="btn">+ Adicionar API</summary><div class="form-grid">
+    <label>Provedor<select id="ai-provider"><option value="gemini">Google AI Studio / Gemini</option><option value="openrouter">OpenRouter</option><option value="mistral">Mistral AI</option><option value="huggingface">Hugging Face</option><option value="cloudflare">Cloudflare Workers AI</option><option disabled>GitHub Models (descontinuado)</option></select></label>
+    <label>Nome<input id="ai-label" placeholder="Gemini projeto 2"></label>
+    <label>Chave API<input id="ai-key" type="password" autocomplete="new-password"></label>
+    <label>Modelo<input id="ai-model" placeholder="ID do modelo; Gemini pode ficar vazio"></label>
+    <label>Grupo de cota<input id="ai-group" value="default"></label>
+    <label>Prioridade<input id="ai-priority" type="number" min="1" value="100"></label>
+    <label>Cloudflare Account ID (somente Cloudflare)<input id="ai-cloud"></label>
+    <label>USD / 1M entrada<input id="ai-input-price" type="number" min="0" step="0.0001" placeholder="0 se gratuito"></label>
+    <label>USD / 1M saída<input id="ai-output-price" type="number" min="0" step="0.0001" placeholder="0 se gratuito"></label>
+    <label><input id="ai-vision" type="checkbox" checked> Permitir visão estrutural</label>
+    <label><input id="ai-text" type="checkbox"> Permitir texto comercial (envio externo)</label>
+    </div><button class="btn primary" data-act="ai-provider-add">+ Salvar API cifrada</button></details>
+    ${Array.isArray(providers)?table(['Provedor','Credencial','Modelo','Prioridade','Estado','Ações'],providers.map(x=>`<tr><td>${esc(x.provider)}</td><td>${esc(x.label)}<div class="muted small">${esc(x.hint)} · ${esc(x.quotaGroup)}</div></td><td>${esc(x.model||'Automático')}<div class="muted small">${x.vision?'Visão ':''}${x.text?'Texto':''}</div></td><td>${num(x.priority)}</td><td>${!x.enabled?'Desativada':x.pausedUntil>Date.now()?'Em pausa até '+dt(new Date(x.pausedUntil).toISOString()):'Habilitada'}</td><td><div class="actions">${x.text?'<button class="btn tiny" data-act="ai-provider-test" data-vision="0" data-id="'+esc(x.id)+'">Testar texto</button>':''}${x.vision?'<button class="btn tiny" data-act="ai-provider-test" data-vision="1" data-id="'+esc(x.id)+'">Testar visão</button>':''}<button class="btn tiny" data-act="ai-provider-toggle" data-id="${esc(x.id)}" data-enabled="${x.enabled?'0':'1'}">${x.enabled?'Desativar':'Ativar'}</button><button class="btn tiny danger" data-act="ai-provider-remove" data-id="${esc(x.id)}">Remover</button></div></td></tr>`),'Nenhuma API adicional cadastrada.'):esc(providers?.error||'Sem acesso')}`)
   + card('Consumo da IA — últimas 24 horas',`<p>${budget.error?esc(budget.error):'Chamadas: '+num(budget.callsToday)+' · Tokens de entrada: '+num(budget.tokensIn)+' · Tokens de saída: '+num(budget.tokensOut)+' · Custo estimado local (USD): '+num(budget.costUsd,4)+' · Limite diário (USD): '+num(budget.dailyCostLimitUsd,2)}</p><p class="muted small">Estimativas registradas localmente; confira a cobrança no provedor.</p>`)
   + (state.accountId?card('Limites financeiros e histórico por loja',`<p class="muted small">Centavos (100 = R$ 1). Limites por campanha e variação, não um teto global verificado.</p><div class="form-grid">${[['maxCampaignDailyBudgetCents','Teto diário por campanha (centavos)'],['minVariationPriceCents','Preço mínimo (centavos)'],['maxVariationPriceCents','Preço máximo (centavos)'],['maxVariationStock','Estoque máximo'],['maxVariationPriceChangePct','Variação máxima de preço (%)']].map(([key,label])=>`<label>${esc(label)}<input id="assisted-${key}" type="number" min="0" step="${key.endsWith('Pct')?'0.1':'1'}" value="${esc(limitsResult.limits?.[key]??'')}"></label>`).join('')}</div><button class="btn" data-act="assisted-limits-save">Confirmar limites</button>`+(Array.isArray(limitHistory)?table(['Quando','Limites anteriores','Novos limites','Ação'],limitHistory.map((row,i)=>`<tr><td>${dt(row.created_at)}</td><td>${esc(row.before_json??'Sem configuração')}</td><td>${esc(row.after_json)}</td><td>${i===0?`<button class="btn tiny" data-act="limits-restore" data-id="${esc(row.id)}">Restaurar anterior</button>`:'—'}</td></tr>`),'Nenhuma revisão.'):esc(limitHistory.error))):'')
   + card('Configurações', `<pre class="json">${esc(JSON.stringify(settings, null, 2))}</pre>`)
@@ -4146,6 +4163,18 @@ const ACTIONS = {
     activeImportJobId = '';
   },
 
+  'ai-provider-add':async()=>{
+    const key=$('#ai-key').value.trim(),input=$('#ai-input-price').value,output=$('#ai-output-price').value;
+    if(!key||input===''||output===''){toast('Informe a chave e as estimativas de preço.', 'bad');return;}
+    const provider=$('#ai-provider').value,text=$('#ai-text').checked,vision=$('#ai-vision').checked;
+    if(!confirm('Autorizar envio aos serviços selecionados dentro dos limites configurados? A gratuidade não é garantida.'))return;
+    if(text&&!confirm('Autorizar envio de texto comercial ao provedor externo?'))return;
+    await api('ai.providers.add',{provider,label:$('#ai-label').value,apiKey:key,model:$('#ai-model').value,quotaGroup:$('#ai-group').value,priority:Number($('#ai-priority').value),inputPrice:Number(input),outputPrice:Number(output),text,vision,...(provider==='cloudflare'?{cloudAccount:$('#ai-cloud').value.trim()}:{})});
+    $('#ai-key').value='';toast('API cadastrada e cifrada.');await renderView();
+  },
+  'ai-provider-remove':async({id})=>{if(!confirm('Remover esta credencial?'))return;await api('ai.providers.remove',{id,confirmed:true});await renderView();},
+  'ai-provider-toggle':async({id,enabled})=>{await api('ai.providers.toggle',{id,enabled:enabled==='1',confirmed:true});await renderView();},
+  'ai-provider-test':async({id,vision})=>{if(!confirm('Enviar consulta de teste ao provedor? Pode consumir cota.'))return;const r=await api('ai.providers.test',{id,vision:vision==='1'});toast(r.ok?'Resposta recebida: '+r.model:r.error||'Falha no teste',r.ok?'ok':'bad');await renderView();},
   'gemini-key': async () => {
     const key = $('#gk').value.trim();
     if (!key) { toast('Informe a chave.', 'bad'); return; }
@@ -4340,7 +4369,7 @@ document.addEventListener('click', async (e) => {
   if (!el) return;
   const fn = ACTIONS[el.dataset.act];
   if (!fn || el.dataset.busy === 'true') return;
-  const protectedAction = ['alert-ack','forecast-run','kpi-drilldown','browser-sync-request', 'browser-sync-advanced', 'browser-sync-schedule', 'browser-sync-retry','finance-realized-save','compare-detail','content-save','connector-configure','connector-test','connector-sync','connector-next','connector-toggle','connector-disconnect','trends-import','external-import','import','import-commit','report','limits-restore','audit-rollback','gemini-clear','assisted-limits-save','schedule-run-download'].includes(el.dataset.act);
+  const protectedAction = ['alert-ack','forecast-run','kpi-drilldown','browser-sync-request', 'browser-sync-advanced', 'browser-sync-schedule', 'browser-sync-retry','finance-realized-save','compare-detail','content-save','connector-configure','connector-test','connector-sync','connector-next','connector-toggle','connector-disconnect','trends-import','external-import','import','import-commit','report','limits-restore','audit-rollback','gemini-clear','ai-provider-add','ai-provider-remove','ai-provider-toggle','ai-provider-test','assisted-limits-save','schedule-run-download'].includes(el.dataset.act);
   if (protectedAction) { el.dataset.busy = 'true'; el.disabled = true; }
   try {
     await fn(el.dataset);
