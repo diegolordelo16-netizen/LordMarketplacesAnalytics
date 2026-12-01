@@ -87,6 +87,8 @@
   "capture.vision.get": {"accountId":"active verified account","origin":"authorized origin"},
   "capture.vision.set": {"accountId":"active verified account","origin":"authorized origin","expectedRevision":"uuid|null","enabled":"boolean","automatic":"optional boolean","confirmed":true},
   "capture.vision.lookup": {"accountId":"active verified account","origin":"authorized origin","layoutHash":"sha256","pageKind":"commercial page kind"},
+  "capture.vision.api": {"accountId":"verified account","origin":"seller origin","layoutHash":"sha256","pageKind":"seller read area","layout":"bounded geometry only"},
+  "capture.vision.learn": {"accountId":"verified account","origin":"seller origin","layoutHash":"sha256","pageKind":"seller read area","rule":"allowlisted strategy","captureId":"persisted capture receipt"},
   "capture.vision.remember": {"accountId":"active verified account","origin":"authorized origin","layoutHash":"sha256","pageKind":"commercial page kind","diagnosis":"allowlisted reason","confirmed":"boolean","source":"OPERATOR_CONFIRMED or GEMINI_WEB"},
   "growth.orderImport.preview": {"accountId":"active account","module":"repeatPurchase|cohorts","expectedRevision":"uuid","from":"UTC date inclusive","to":"UTC date exclusive","file":"CSV text or XLSX base64, max 2 MB"},
   "growth.regional.get": {"accountId":"active account"},
