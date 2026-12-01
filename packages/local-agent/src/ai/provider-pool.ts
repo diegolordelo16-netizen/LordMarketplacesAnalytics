@@ -31,6 +31,8 @@ export type CredentialInput=z.infer<typeof credentialInputSchema>;
 export type Credential=CredentialInput&{id:string};
 export const routingPolicySchema=z.object({adaptive:z.boolean(),minimumSamples:z.number().int().min(3).max(100).default(5)}).strict();
 const ROUTING='lord_control:ai_routing_policy';
+const MONITOR='lord_control:ai_monitor_policy';
+export const monitorPolicySchema=z.object({enabled:z.boolean(),intervalMinutes:z.number().int().min(5).max(1440),ownerId:z.string().min(1).max(256)}).strict();
 const PREFIX='ai.provider.';
 const QUOTA='lord_control:ai_quota:';
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
@@ -61,6 +63,18 @@ export class ProviderPool{
  revision(x:Credential){return this.secrets.signAuditCheckpoint(JSON.stringify([x.provider,x.apiKey,x.model,x.text,x.vision]));}
  policy(){const row=this.db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?',ROUTING);return row?routingPolicySchema.parse(JSON.parse(row.value_json)):{adaptive:false,minimumSamples:5};}
  setPolicy(input:unknown){const p=routingPolicySchema.parse(input);this.db.db.prepare('INSERT INTO settings(key,value_json,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at').run(ROUTING,JSON.stringify(p),new Date().toISOString());return p;}
+ monitorPolicy(){
+  const r=this.db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?',MONITOR);
+  const p=monitorPolicySchema.safeParse(r?JSON.parse(r.value_json):null);
+  return p.success?p.data:{enabled:false,intervalMinutes:60,ownerId:''};
+ }
+ setMonitorPolicy(input:unknown){const p=monitorPolicySchema.parse(input);this.db.db.prepare('INSERT INTO settings(key,value_json,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at').run(MONITOR,JSON.stringify(p),new Date().toISOString());return p;}
+ dueCatalog(intervalMinutes:number){
+  const now=Date.now();
+  return this.all().filter(x=>x.enabled&&this.pausedUntil(x)<=now).map(x=>({x,c:this.catalog(x)})).filter(({c})=>!c.checkedAt||now-Date.parse(c.checkedAt)>=intervalMinutes*60000).sort((a,b)=>(a.c.checkedAt??'').localeCompare(b.c.checkedAt??'')||a.x.id.localeCompare(b.x.id))[0]?.x;
+ }
+ catalogHistory(limit:number){return this.db.rows('SELECT credential_id,provider,model,checked_at,status,latency_ms,model_count,free_count FROM ai_catalog_history ORDER BY id DESC LIMIT ?',limit);}
+ monitorSummary(){return this.db.rows("SELECT credential_id,provider,model,COUNT(*) checks,SUM(status='OK') successes,AVG(latency_ms) latencyMs,MAX(checked_at) lastAt FROM ai_catalog_history WHERE checked_at>=? GROUP BY credential_id,provider,model ORDER BY checks DESC LIMIT 200",new Date(Date.now()-30*86400000).toISOString());}
  async refreshCatalog(id:string,fetcher:typeof fetch=fetch){
   const entry=this.all().find(x=>x.id===id&&x.enabled);if(!entry)throw Error('credencial ativa necessária');
   const revision=this.revision(entry),now=new Date().toISOString();
@@ -70,7 +84,12 @@ export class ProviderPool{
   const result=await discoverModels(entry,fetcher);
   const current=this.all().find(x=>x.id===id&&x.enabled);
   if(!current||this.revision(current)!==revision)throw Error('credencial alterada durante consulta');
-  this.db.db.prepare('UPDATE ai_model_catalogs SET status=?,models_json=?,latency_ms=? WHERE credential_id=? AND credential_revision=? AND checked_at=?').run(result.status,JSON.stringify(result.models),result.latencyMs,id,revision,now);
+  this.db.transaction(()=>{
+   this.db.db.prepare('UPDATE ai_model_catalogs SET status=?,models_json=?,latency_ms=? WHERE credential_id=? AND credential_revision=? AND checked_at=?').run(result.status,JSON.stringify(result.models),result.latencyMs,id,revision,now);
+   this.db.db.prepare('INSERT INTO ai_catalog_history(credential_id,credential_revision,provider,model,checked_at,status,latency_ms,model_count,free_count) VALUES(?,?,?,?,?,?,?,?,?)').run(id,revision,entry.provider,entry.model||'AUTO',now,result.status,result.latencyMs,result.models.length,result.models.filter(m=>m.priceClass==='FREE_MODEL').length);
+   this.db.db.prepare('DELETE FROM ai_catalog_history WHERE checked_at<?').run(new Date(Date.now()-90*86400000).toISOString());
+   this.db.db.exec('DELETE FROM ai_catalog_history WHERE id IN (SELECT id FROM ai_catalog_history ORDER BY id DESC LIMIT -1 OFFSET 20000)');
+  });
   return this.catalog(current);
  }
  catalog(x:Credential){
