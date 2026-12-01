@@ -123,9 +123,14 @@ describe('tela de pré-start', () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'mi-pre-ping-'));
     const started = await start({ dataDir, migrationsDir: MIGRATIONS, port: 0 });
     try {
+      const denied = await fetch(`${started.url}api/prestart/ping`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ version: '3.1.0', marketplace: 'mercado_livre' }),
+      });
+      expect(denied.status).toBe(401);
       const ping = await fetch(`${started.url}api/prestart/ping`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${started.token}` },
         body: JSON.stringify({ version: '3.1.0', marketplace: 'mercado_livre', tabTitle: 'Vendas' }),
       });
       expect(ping.status).toBe(200);
