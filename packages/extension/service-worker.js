@@ -66,6 +66,7 @@ function observeLayout(ctx){
  });
  layoutWork=work.catch(()=>{});return layoutWork;
 }
+function canContinueAfterCapture(result){return !result?.ok&&!result?.queued&&result?.error==='nenhum dado visível para capturar nesta página';}
 function captureDiagnostic(result){
  if(result?.ok)return 'CAPTURE_OK';
  if(result?.queued)return 'CAPTURE_QUEUED';
@@ -1130,6 +1131,10 @@ async function captureAuthorizedAreas(sourceTabId, requestedMaxPages = 8, option
       seen.add(keyOf(currentUrl));
       const duplicate = queue.findIndex((item) => item.key === keyOf(currentUrl));
       if (duplicate >= 0) queue.splice(duplicate, 1);
+    } else if(canContinueAfterCapture(firstCapture)){
+      unsupportedLinks=true;seen.add(keyOf(currentUrl));
+      const duplicate=queue.findIndex(item=>item.key===keyOf(currentUrl));if(duplicate>=0)queue.splice(duplicate,1);
+      stoppedReason='página inicial sem dados reconhecidos; continuando nas áreas autorizadas';
     } else {
       if (!queue.some((item) => item.key === keyOf(currentUrl))) {
         if (queue.length >= 500) queue.pop();
@@ -1138,7 +1143,7 @@ async function captureAuthorizedAreas(sourceTabId, requestedMaxPages = 8, option
       stoppedReason = 'captura da página inicial falhou; retome antes de navegar para outras áreas';
     }
     enqueuePageLinks(initialInfo, currentUrl);
-    if (!(await persistProgress()) || (!firstCapture.ok && (!firstCapture.queued || options.logicalBatchId))) {
+    if (!(await persistProgress()) || (!firstCapture.ok && !canContinueAfterCapture(firstCapture) && (!firstCapture.queued || options.logicalBatchId))) {
       return { ok: pages.some((page) => page.ok), marketplace, pagesScanned: pages.length, pagesSucceeded: pages.filter((page) => page.ok).length, pagesQueued: pages.filter((page) => page.queued).length, pendingPages: queue.length, areas: [...new Set(pages.map((page) => page.pageKind))], stoppedReason, progressError, pages };
     }
   } else {
@@ -1262,11 +1267,14 @@ async function captureAuthorizedAreas(sourceTabId, requestedMaxPages = 8, option
         queue.shift();
         enqueuePageLinks(info, currentTarget);
         stoppedReason = queue.length ? 'há mais áreas autorizadas visíveis ou o limite de páginas foi atingido' : 'todas as áreas autorizadas visíveis foram percorridas';
+      } else if(canContinueAfterCapture(captured)){
+        unsupportedLinks=true;seen.add(item.key);queue.shift();enqueuePageLinks(info,currentTarget);
+        stoppedReason='área sem dados reconhecidos; continuando nas demais áreas autorizadas';
       } else {
         stoppedReason = 'captura da página falhou; a URL permaneceu na fila para nova tentativa';
       }
       if (!(await persistProgress())) break;
-      if (!captured.ok && (!captured.queued || options.logicalBatchId)) break;
+      if (!captured.ok && !canContinueAfterCapture(captured) && (!captured.queued || options.logicalBatchId)) break;
       if (queue.length && canCapture(new URL(queue[0].url))) await new Promise((resolve) => setTimeout(resolve, 900));
     }
     if (queue.length && !canCapture(new URL(queue[0].url))) stoppedReason = `limite de segurança de ${maxPages} páginas atingido`;
@@ -1488,7 +1496,7 @@ async function discoverAndScanSellerTabs(input={}){
     if(!batch?.ok||!batch.result?.batchId)throw Error(batch?.error?.message||'lote recusado');
     const result=await syncAllOpenSellerTabs(batch.result.batchId,50);
     const outcome=result.outcomes?.find(o=>o.accountId===accountId);
-    outcomes.push({...identity,status:outcome?.status??'PARTIAL',batchId:batch.result.batchId});
+    outcomes.push({...identity,status:outcome?.status??'PARTIAL',batchId:batch.result.batchId,message:outcome?.message??outcome?.scan?.error??outcome?.scan?.stoppedReason,pagesScanned:outcome?.scan?.pagesScanned??0,pagesSucceeded:outcome?.scan?.pagesSucceeded??0});
    }catch(e){outcomes.push({...identity,status:'FAILED',message:String(e?.message||e).slice(0,200)});}
   }
   return {outcomes,detected:identities.size,neverSwitchesAccounts:true};
@@ -1566,7 +1574,7 @@ async function syncAllOpenSellerTabs(batchId, requestedMaxPages = 6) {
     const status = !scan.ok ? (succeeded>0?'PARTIAL':'FAILED') : succeeded === pages && Number(scan.pendingPages ?? 0) === 0 && !scan.unsupportedLinks ? 'COMPLETED' : succeeded > 0 ? 'PARTIAL' : 'FAILED';
     const result = await callService('sync.completeAccount', { batchId, accountId: account.account_id, leaseToken, status, pagesScanned: pages, pagesSucceeded: succeeded, ...(status === 'COMPLETED' ? {} : { error: scan.error ?? scan.stoppedReason }) });
     if (!captureAccepted(result)) throw new Error(result?.error?.message ?? 'resultado da coleta não confirmado');
-    outcomes.push({ accountId: account.account_id, marketplace: account.marketplace, status, scan, result });
+    outcomes.push({ accountId: account.account_id, marketplace: account.marketplace, status, scan, result, message:scan.error??scan.stoppedReason });
     notifyProgress({ current: outcomes.length, total: accounts.length, accountId: account.account_id, marketplace: account.marketplace, status, pagesScanned: pages, pagesSucceeded: succeeded, message: `Conta processada: ${status}.` });
   }
   const result = { ok: outcomes.some((outcome) => outcome.status === 'COMPLETED' || outcome.status === 'PARTIAL'), batchId, outcomes, accountSwitching: false, note: 'nenhuma sessão foi trocada; contas sem aba correspondente foram puladas' };
