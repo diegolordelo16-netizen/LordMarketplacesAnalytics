@@ -5,6 +5,8 @@
   "control.user.set": {"userId":"non-admin user","expectedRevision":"uuid|null","denied":"subset of role permissions","confirmed":true},
   "control.policy.history": {"accountId":"active account","limit":"1..100"},
   "control.policy.restore": {"accountId":"active account","expectedRevision":"uuid","historyId":"positive audit id","confirmed":true},
+  "control.health.get": {"integrity":"optional boolean"},
+  "control.health.set": {"expectedRevision":"uuid|null","thresholds":"staleMinutes, failureWindowHours, failureLimit, rssLimitMb","confirmed":true},
   "control.scope.list": {"accountId":"optional active account"},
   "control.scope.set": {"scope":"kind, ref, accountId|null","rule":"denied and nullable rolling caps","expectedRevision":"uuid|null","confirmed":true},
   "control.scope.effective": {"accountId":"active account","listingId":"optional","campaignRef":"optional","agentKey":"optional"},
