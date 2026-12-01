@@ -70,7 +70,7 @@ export function contentIntelligence(db:LocalDatabase,accountId:string,p:ContentP
   }));
  }
  if(p.features.includes('intent')){
-  const terms=db.rows<{term:string;samples:number}>('SELECT term,COUNT(DISTINCT captured_at) samples FROM search_snapshots WHERE account_id=? AND captured_at>=? AND captured_at<? GROUP BY term ORDER BY samples DESC,term LIMIT 501',accountId,start,end);
+  const terms=db.rows<{term:string;marketplace:string;samples:number}>('SELECT term,marketplace,COUNT(DISTINCT captured_at) samples FROM search_snapshots WHERE account_id=? AND captured_at>=? AND captured_at<? GROUP BY marketplace,term ORDER BY samples DESC,marketplace,term LIMIT 501',accountId,start,end);
   out.intents=cap(terms.map(row=>({...row,...classifyIntent(row.term,p)})));
  }
  if(p.features.includes('attributeSales')){
@@ -95,7 +95,7 @@ export function attributeAssociations(catalog:Array<{listing_id:string;category:
   const attrs=new Map<string,string|null>();
   for(const [raw,value] of Object.entries(parse(row.attributes_json)).slice(0,50)){if(typeof value!=='string'||!value.trim())continue;const key=normalize(raw),v=value.trim().slice(0,200);if(!key||(allowed.size&&!allowed.has(key)))continue;attrs.set(key,attrs.has(key)?null:v);}
   for(const [attribute,value] of attrs){if(value===null)continue;const key=JSON.stringify([row.marketplace,row.category,o.signature,attribute]),g=groups.get(key)??{category:row.category,marketplace:row.marketplace,attribute,values:new Map<string,Aggregate>(),total:{listings:0,visits:0,orders:0}};
-   const v=g.values.get(value)??{listings:0,visits:0,orders:0};v.listings++;v.visits+=visits;v.orders+=orders;g.values.set(value,v);g.total.listings++;g.total.visits+=visits;g.total.orders+=orders;groups.set(key,g);
+   const v=g.values.get(value)??{listings:0,visits:0,orders:0};v.listings++;v.visits+=visits;v.orders+=orders;g.values.set(value,v);if(groups.size>50000)throw Error('atributos acima do limite; configure chaves específicas');g.total.listings++;g.total.visits+=visits;g.total.orders+=orders;groups.set(key,g);
   }
  }
  const result:Data[]=[];
