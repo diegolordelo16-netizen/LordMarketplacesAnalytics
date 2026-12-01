@@ -12,7 +12,7 @@ export function reliability(s:Sample,minimum:number,p:Scoring){
  const availability=s.successes/s.samples;
  const speed=1/(1+Math.max(0,s.latency)/2000);
  const cost=1/(1+Math.max(0,s.cost)/0.001);
- return Math.round(100*availability*(quality*p.quality+cost*p.cost+speed*p.speed)/10000*10000)/100;
+ return Math.round(100*availability*(quality*p.quality+cost*p.cost+speed*p.speed))/100;
 }
 export const syntheticCases={
  arithmetic:{prompt:'Calcule 17 + 25. Responda apenas com o número inteiro.',expected:'42'},
