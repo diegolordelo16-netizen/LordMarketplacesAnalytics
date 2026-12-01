@@ -4065,3 +4065,22 @@ describe('Growth E/F — auditoria transversal de políticas IPC',()=>{
   expect(db.row("SELECT actor_user_id FROM audit_log WHERE action='GROWTH_INITIATIVE_STATUS' AND entity_id=?",id)).toMatchObject({actor_user_id:expect.any(String)});
  });
 });
+
+describe('Growth — importação de pedidos',()=>{
+ it('valida revisão, conta, opt-in, prévia e auditoria sem tokens',async()=>{
+ const accountId='order-import-a',other='order-import-b';seedImportAccount(accountId);seedImportAccount(other);
+ const a='a'.repeat(64),b='b'.repeat(64),csv='orderToken;buyerToken;orderedOn\\n'+a+';'+b+';2025-01-02';
+ const input={accountId,module:'repeatPurchase',expectedRevision:'00000000-0000-4000-8000-000000000001',from:'2025-01-01',to:'2025-02-01',file:{type:'csv',text:csv.replace('\\n','\n')}};
+ expect((await call('growth.orderImport.preview',input)).ok).toBe(false);
+ const cfg=(await call('growth.repeatPurchase.get',{accountId})).result as {policy:Record<string,unknown>};
+ const saved=await call('growth.repeatPurchase.set',{accountId,expectedRevision:null,policy:{...cfg.policy,enabled:true},confirmed:true});expect(saved.ok).toBe(true);
+ const args={...input,expectedRevision:(saved.result as {revision:string}).revision};
+ expect((await call('growth.orderImport.preview',args)).result).toMatchObject({status:'READY',rowCount:1,orders:[{orderToken:a,buyerToken:b,orderedOn:'2025-01-02'}]});
+ expect((await call('growth.orderImport.preview',{...args,accountId:other})).ok).toBe(false);
+ expect((await call('growth.orderImport.preview',{...args,module:'cohorts'})).ok).toBe(false);
+ expect((await call('growth.orderImport.preview',args,false)).ok).toBe(false);
+ const logs=db.rows("SELECT * FROM audit_log WHERE action='GROWTH_ORDER_IMPORT_PREVIEW'");
+ expect(logs).toHaveLength(1);expect(logs[0]).toMatchObject({account_id:accountId,actor_user_id:expect.any(String)});
+ expect(JSON.stringify(logs)).not.toContain(a);expect(JSON.stringify(logs)).not.toContain(b);
+ });
+});

@@ -51,6 +51,7 @@ import { financialOpportunity } from './growth/financial-opportunity';
 import { adsPolicySchema,adsPolicyKey,readAdsPolicy,hourlyBucketsSchema,hourlyStudy,adsIntelligence } from './growth/ads-intelligence';
 import { contentPolicySchema,contentPolicyKey,readContentPolicy,contentIntelligence } from './growth/content-intelligence';
 import { portfolioPolicySchema,portfolioKey,readPortfolio,portfolioMatrix } from './growth/portfolio-matrix';
+import { orderImportInputSchema, previewOrderImport } from './growth/order-import';
 import { regionalPolicySchema,regionalInputSchema,regionalKey,readRegional,regionalReport } from './growth/regional-intelligence';
 import { expansionPolicySchema,expansionInputSchema,expansionKey,readExpansion,expansionReport } from './growth/expansion-intelligence';
 import { supplierPolicySchema,supplierInputSchema,supplierKey,readSupplier,supplierReport } from './growth/supplier-intelligence';
@@ -257,6 +258,7 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'competitor.monitoring.history': 'view_reports',
   'competitor.stats': 'view_reports',
   'market.categorySnapshot': 'manage_market_intelligence',
+  'growth.orderImport.preview': 'view_reports',
   'growth.regional.get': 'view_reports',
   'growth.regional.set': 'manage_financial_limits',
   'growth.regional.run': 'view_reports',
@@ -3011,6 +3013,15 @@ export class LocalService {
     // ------------------------------------------------------------ mercado, VOC, growth
     const researchAccount=(accountId:string)=>{if(!db.row('SELECT id FROM accounts WHERE id=? AND is_active=1',accountId))throw Error('conta ativa necessária');};
     const researchAccountInput=z.object({accountId:z.string().min(1).max(200)});
+    this.register('growth.orderImport.preview',(payload,auth)=>db.transaction(()=>{
+      if(!auth)throw Error('usuário autenticado necessário');
+      const i=orderImportInputSchema.parse(payload);researchAccount(i.accountId);
+      const cfg=i.module==='repeatPurchase'?readRepeatPurchase(db,i.accountId):readCohort(db,i.accountId);
+      if(!cfg.policy.enabled||cfg.revision!==i.expectedRevision)throw Error('política alterada ou desativada');
+      const result=previewOrderImport(i,cfg.policy.maxOrders,cfg.policy.maxHistoryDays);
+      controlRevision(auth,'GROWTH_ORDER_IMPORT_PREVIEW','account',i.accountId,null,{module:i.module,revision:cfg.revision,from:i.from,to:i.to,fileType:i.file.type,status:result.status,rowCount:result.rowCount,errorCount:result.errorCount},i.accountId);
+      return result;
+    }));
     this.register('growth.regional.get',payload=>{
       const i=researchAccountInput.strict().parse(payload);researchAccount(i.accountId);return readRegional(db,i.accountId);
     });
