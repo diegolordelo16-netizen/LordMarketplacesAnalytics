@@ -2732,6 +2732,34 @@ describe('analytics, keyword intelligence and bundle simulation', () => {
 
 
 describe('feedback de agentes com evidência de resultado', () => {
+  it('classifica observações por loja e fonte, usa somente último feedback e respeita opt-in',async()=>{
+    const accountId='learning-a',other='learning-b',now=new Date().toISOString();
+    seedImportAccount(accountId);seedImportAccount(other);
+    const policy={enabled:true,days:90,minObservations:3,minSampleSize:10,warnBelowPct:40,positiveAtPct:75,sources:['A_PRIMARY_UI','B_PLATFORM_EXPORT']};
+    expect((await call('control.learning.report',{accountId})).result).toMatchObject({status:'DISABLED',groups:[]});
+    const set=await call('control.learning.set',{accountId,expectedRevision:null,policy,confirmed:true});
+    expect(set.ok).toBe(true);
+    expect((await call('control.learning.set',{accountId,expectedRevision:null,policy,confirmed:true})).ok).toBe(false);
+    async function record(id:string,account:string,success:boolean,source:string,sampleSize=100){
+      const runId='learn-run-'+id,recId='learn-rec-'+id;
+      db.db.prepare('INSERT INTO agent_runs (id,agent_key,account_id,started_at,finished_at,status,trigger) VALUES (?,?,?,?,?,?,?)').run(runId,'seo_demand',account,now,now,'OK','TEST');
+      db.db.prepare(`INSERT INTO agent_recommendations (id,agent_run_id,account_id,diagnosis,evidence_json,window,facts_json,hypotheses_json,confidence,missing_data_json,risk,guardrail_metric,action_proposed,alternative,requires_approval,required_permission,verification_criteria,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(recId,runId,account,'Diagnóstico','[]','30d','[]','[]',0.7,'[]','risco','margem','Ajustar título','Alternativa',1,'edit_listing','comparar pedidos','PROPOSTA',now);
+      expect((await call('agent.feedback',{recommendationId:recId,decision:success?'IMPLEMENTADO':'FALHOU',outcome:{success,measuredAt:now,baseline:{orders:10},after:{orders:success?12:8},sampleSize,source}})).ok).toBe(true);
+    }
+    await record('one',accountId,true,'A_PRIMARY_UI');
+    await record('two',accountId,false,'B_PLATFORM_EXPORT');
+    await record('three',accountId,false,'A_PRIMARY_UI');
+    await record('manual',accountId,true,'F_USER_INPUT');
+    await record('small',accountId,true,'A_PRIMARY_UI',2);
+    await record('other',other,true,'A_PRIMARY_UI');
+    expect((await call('control.learning.report',{accountId})).result).toMatchObject({status:'AVAILABLE',causalProof:false,excluded:2,totalGroups:1,groups:[{observations:3,successes:1,failures:2,status:'CAUTION'}]});
+    expect((await call('control.learning.report',{accountId:other})).result).toMatchObject({status:'DISABLED',groups:[]});
+    expect((await call('agent.feedback',{recommendationId:'learn-rec-two',decision:'IMPLEMENTADO',outcome:{success:true,measuredAt:now,baseline:{orders:10},after:{orders:12},sampleSize:100,source:'B_PLATFORM_EXPORT'}})).ok).toBe(true);
+    expect((await call('control.learning.report',{accountId})).result).toMatchObject({groups:[{observations:3,successes:2,failures:1,status:'MIXED'}]});
+    expect((await call('control.learning.set',{accountId,expectedRevision:(set.result as {revision:string}).revision,policy:{...policy,enabled:false},confirmed:true})).ok).toBe(true);
+    expect((await call('control.learning.report',{accountId})).result).toMatchObject({status:'DISABLED',groups:[]});
+  });
+
   it('exige métricas observadas ao marcar uma recomendação como implementada', async () => {
     const now=new Date().toISOString();
     seedImportAccount('acct-feedback');

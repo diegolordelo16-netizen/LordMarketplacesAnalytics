@@ -1,6 +1,6 @@
-# Marketplace Intelligence & Autonomous Operations — 3.20.3 candidata
+# Marketplace Intelligence & Autonomous Operations — 3.20.4 candidata
 
-Plataforma Local First para inteligência e operação de marketplaces. A candidata 3.20.3 amplia a segurança do executor do navegador e o monitoramento local sobre a 3.20.2. Atualize a extensão junto com o serviço: a publicação assistida exige o novo protocolo de revalidação. Consulte [Growth](docs/LORD-GROWTH-ROADMAP.md) e [Control Center](docs/LORD-GROWTH-CONTROL-CENTER.md). A entrega A/B continua incremental.
+Plataforma Local First para inteligência e operação de marketplaces. A candidata 3.20.4 acrescenta aprendizado observacional configurável à segurança e ao monitoramento da 3.20.3. Atualize a extensão junto com o serviço: a publicação assistida exige o novo protocolo de revalidação. Consulte [Growth](docs/LORD-GROWTH-ROADMAP.md) e [Control Center](docs/LORD-GROWTH-CONTROL-CENTER.md). A entrega A/B continua incremental.
 
 ## Instalação e operação
 
