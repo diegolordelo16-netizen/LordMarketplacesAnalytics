@@ -45,6 +45,10 @@ import { IMPLEMENTED_ADAPTERS, PLANNED_ADAPTERS } from './adapters';
 import { evaluateGuard, type GuardContext } from './guard/automation-guard';
 import { AGENT_KEYS, runAgents, synthesize, type AgentContext, type AgentKey } from './ai/agents';
 import { listingSeoEvidence } from './ai/agent-evidence';
+import { revenueDrivers } from './growth/revenue-drivers';
+import { growthOpportunity } from './growth/growth-opportunity';
+import { financialOpportunity } from './growth/financial-opportunity';
+import { defaultGrowthPolicy, growthPolicySchema, growthPreset, moduleAllowed, GROWTH_MODULES, type GrowthPolicy } from './growth/control-policy';
 
 const nowIso = () => new Date().toISOString();
 function canonicalJson(value: unknown): string {
@@ -74,6 +78,7 @@ export interface ServiceDeps {
 export interface AuthContext {
   userId: string;
   role: AccessRole;
+  correlationId?: string;
 }
 
 type Handler = (payload: unknown, auth: AuthContext | null) => unknown | Promise<unknown>;
@@ -83,6 +88,10 @@ type Handler = (payload: unknown, auth: AuthContext | null) => unknown | Promise
  * significa acesso livre: o dispatcher nega por padrão.
  */
 const METHOD_PERMISSION: Record<string, Permission> = {
+  'control.policy.get': 'view_reports',
+  'control.policy.set': 'manage_financial_limits',
+  'control.audit.list': 'manage_backups',
+  'control.simulate': 'view_reports',
   'settings.get': 'view_reports',
   'settings.set': 'manage_financial_limits',
   'gemini.setKey': 'manage_gemini_key',
@@ -332,7 +341,7 @@ export class LocalService {
   private audit(auth: AuthContext | null, action: string, entity: string, entityId: string | null, result: string, reason?: string, after?: unknown): void {
     this.deps.db.db
       .prepare(
-        'INSERT INTO audit_log (at, actor_user_id, actor_role, action, entity, entity_id, result, reason, after_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO audit_log (at, actor_user_id, actor_role, action, entity, entity_id, result, reason, after_json, correlation_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       )
       .run(
         new Date().toISOString(),
@@ -344,6 +353,7 @@ export class LocalService {
         result,
         reason ?? null,
         after ? JSON.stringify(after) : null,
+        auth?.correlationId??null,
       );
   }
 
@@ -358,17 +368,33 @@ export class LocalService {
       let reports = 0;
       let syncs = 0;
       const now = nowIso();
+      const scheduleEvent=(kind:string,schedule:{id:string;account_id:string|null;created_by:string|null},runId:string,result:string)=>{
+        db.db.prepare('INSERT INTO audit_log(at,actor_user_id,actor_role,action,entity,entity_id,account_id,result,correlation_id,after_json) VALUES(?,?,?,?,?,?,?,?,?,?)').run(nowIso(),null,null,'SCHEDULE_COMMAND',kind,schedule.id,schedule.account_id,result,runId,JSON.stringify({executor:'local_scheduler',initiatorUserId:schedule.created_by}));
+      };
+      const scheduleOwnerAllowed=(userId:string|null,permission:Permission)=>{
+        if(!userId)return false;
+        const owner=db.row<{role:AccessRole}>('SELECT role FROM users WHERE id=? AND is_active=1',userId);
+        return !!owner&&roleHasPermission(owner.role,permission);
+      };
       const dueAnalyses = db.rows<{
-        id: string; account_id: string | null; mode: string; days: number;
+        id: string; account_id: string | null; mode: string; days: number; created_by:string|null;
         cadence: ScheduleCadence; next_run_at: string; interval_minutes: number | null; consecutive_failures: number;
       }>(
-        `SELECT id,account_id,mode,days,cadence,next_run_at,interval_minutes,consecutive_failures
+        `SELECT id,account_id,mode,days,cadence,next_run_at,interval_minutes,consecutive_failures,created_by
            FROM analysis_schedules WHERE enabled=1 AND next_run_at<=? ORDER BY next_run_at LIMIT 5`, now,
       );
       for (const schedule of dueAnalyses) {
         const started = Date.now();
         const runId = randomUUID();
         try {
+          scheduleEvent('analysis_schedule',schedule,runId,'STARTED');
+          if(!scheduleOwnerAllowed(schedule.created_by,'use_gemini_workspace')){
+            db.transaction(()=>{
+              db.db.prepare("UPDATE analysis_schedules SET enabled=0,last_status='FAILED',last_error='permissão do responsável revogada ou ausente',updated_at=? WHERE id=?").run(nowIso(),schedule.id);
+              scheduleEvent('analysis_schedule',schedule,runId,'DENIED');
+            });
+            continue;
+          }
           const handler = this.handlers.get('analysis.run');
           if (!handler) throw new Error('handler analysis.run indisponível');
           const completed=db.transaction(()=>{
@@ -397,9 +423,10 @@ export class LocalService {
             const nextAt=nextOccurrence(schedule.next_run_at,schedule.cadence,schedule.interval_minutes,new Date());
             db.db.prepare("INSERT INTO analysis_schedule_runs (id,schedule_id,started_at,finished_at,status,result_json,duration_ms) VALUES (?,?,?,?,'COMPLETED',?,?)").run(runId,schedule.id,new Date(started).toISOString(),nowIso(),resultJson,Date.now()-started);
             db.db.prepare('UPDATE analysis_schedules SET last_run_at=?,last_status=?,last_error=NULL,next_run_at=?,consecutive_failures=0,updated_at=? WHERE id=?').run(nowIso(),'COMPLETED',nextAt,nowIso(),schedule.id);
+            scheduleEvent('analysis_schedule',schedule,runId,'COMPLETED');
             return true;
           });
-          if(!completed)continue;
+          if(!completed){scheduleEvent('analysis_schedule',schedule,runId,'SKIPPED');continue;}
           analyses += 1;
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
@@ -413,6 +440,7 @@ export class LocalService {
             .run(runId, schedule.id, new Date(started).toISOString(), nowIso(), status, message.slice(0, 1000), Date.now() - started);
           db.db.prepare('UPDATE analysis_schedules SET last_run_at=?,last_status=?,last_error=?,next_run_at=?,consecutive_failures=?,updated_at=? WHERE id=?')
             .run(nowIso(), status, message.slice(0, 1000), nextAt, failures, nowIso(), schedule.id);
+          scheduleEvent('analysis_schedule',schedule,runId,status);
           errors.push(`analysis ${schedule.id} (${status}): ${message}`);
         }
       }
@@ -428,13 +456,14 @@ export class LocalService {
         const runId = randomUUID();
         const started = Date.now();
         try {
+          scheduleEvent('report_schedule',schedule,runId,'STARTED');
           const handler = this.handlers.get('report.export');
           if (!handler) throw new Error('handler report.export indisponível');
           const owner=db.row<{role:AccessRole}>('SELECT role FROM users WHERE id=? AND is_active=1',schedule.created_by??'');
-          if(!owner||!roleHasPermission(owner.role,'view_reports')||(schedule.report_type==='AUDITORIA'&&owner.role!=='super_admin')){db.db.prepare("UPDATE report_schedules SET enabled=0,last_status='FAILED',last_error='permissão do responsável revogada',updated_at=? WHERE id=?").run(nowIso(),schedule.id);continue;}
+          if(!owner||!roleHasPermission(owner.role,'view_reports')||(schedule.report_type==='AUDITORIA'&&owner.role!=='super_admin')){db.transaction(()=>{db.db.prepare("UPDATE report_schedules SET enabled=0,last_status='FAILED',last_error='permissão do responsável revogada',updated_at=? WHERE id=?").run(nowIso(),schedule.id);scheduleEvent('report_schedule',schedule,runId,'DENIED');});continue;}
           db.transaction(()=>{
             const pages:string[]=[];let rowCount=0,offset=0,totalBytes=0,partial=false,auditThroughId:number|undefined;
-            const auth={userId:schedule.created_by!,role:owner.role};
+            const auth={userId:schedule.created_by!,role:owner.role,correlationId:runId};
             // Synchronous local query and one transaction keep all pages on a consistent DB snapshot.
             for(let index=0;index<100;index++){
               const result=handler({type:schedule.report_type,format:'json',accountId:schedule.account_id??undefined,offset,limit:500,auditThroughId},auth);
@@ -455,6 +484,7 @@ export class LocalService {
             pages.forEach((page,index)=>insert.run(runId,index,page));
             const nextAt=nextOccurrence(schedule.next_run_at,schedule.cadence,schedule.interval_minutes,new Date());
             db.db.prepare('UPDATE report_schedules SET last_run_at=?,last_status=?,last_error=NULL,next_run_at=?,consecutive_failures=0,updated_at=? WHERE id=?').run(generatedAt,'COMPLETED',nextAt,generatedAt,schedule.id);
+            scheduleEvent('report_schedule',schedule,runId,'COMPLETED');
           });
           reports += 1;
         } catch (error) {
@@ -468,14 +498,15 @@ export class LocalService {
             .run(runId, schedule.id, nowIso(), 'FAILED', message.slice(0, 1000));
           db.db.prepare('UPDATE report_schedules SET last_run_at=?,last_status=?,last_error=?,next_run_at=?,consecutive_failures=?,updated_at=? WHERE id=?')
             .run(nowIso(), status, message.slice(0, 1000), nextAt, failures, nowIso(), schedule.id);
+          scheduleEvent('report_schedule',schedule,runId,status);
           errors.push(`report ${schedule.id} (${status}): ${message}`);
         }
       }
       const dueSyncSchedules = db.rows<{
         id: string; scope: 'ALL_ACTIVE_ACCOUNTS' | 'ALL_ENABLED_MARKETPLACES' | 'ACCOUNT';
-        account_id: string | null; cadence: ScheduleCadence; interval_minutes: number | null; next_run_at: string;
+        account_id: string | null; cadence: ScheduleCadence; interval_minutes: number | null; next_run_at: string; created_by:string|null;
       }>(
-        `SELECT s.id,s.scope,s.account_id,s.cadence,s.interval_minutes,s.next_run_at
+        `SELECT s.id,s.scope,s.account_id,s.cadence,s.interval_minutes,s.next_run_at,s.created_by
            FROM sync_schedules s WHERE s.enabled=1 AND s.next_run_at<=?
              AND NOT EXISTS (SELECT 1 FROM sync_schedule_runs r WHERE r.schedule_id=s.id AND r.status IN ('QUEUED','RUNNING'))
            ORDER BY s.next_run_at LIMIT ?`, now, Math.max(0, 5 - dueAnalyses.length - dueReports.length),
@@ -483,6 +514,14 @@ export class LocalService {
       for (const schedule of dueSyncSchedules) {
         const runId = randomUUID();
         const batchId = randomUUID();
+        scheduleEvent('sync_schedule',schedule,runId,'STARTED');
+        if(!scheduleOwnerAllowed(schedule.created_by,'execute_task')){
+          db.transaction(()=>{
+            db.db.prepare("UPDATE sync_schedules SET enabled=0,last_status='FAILED',last_error='permissão do responsável revogada ou ausente',updated_at=? WHERE id=?").run(nowIso(),schedule.id);
+            scheduleEvent('sync_schedule',schedule,runId,'DENIED');
+          });
+          continue;
+        }
         const accounts = db.rows<{ id: string; marketplace: string }>(
           `SELECT a.id,a.marketplace FROM accounts a
             WHERE a.is_active=1 AND (? IS NULL OR a.id=?)
@@ -499,6 +538,7 @@ export class LocalService {
               .run(runId, schedule.id, schedule.next_run_at, nowIso(), error);
             db.db.prepare('UPDATE sync_schedules SET next_run_at=?,last_run_at=?,last_status=?,last_error=?,updated_at=? WHERE id=?')
               .run(nextAt, nowIso(), 'FAILED', error, nowIso(), schedule.id);
+            scheduleEvent('sync_schedule',schedule,runId,'FAILED');
           });
           errors.push(`sync schedule ${schedule.id}: ${error}`);
           syncs += 1;
@@ -506,7 +546,7 @@ export class LocalService {
         }
         db.transaction(() => {
           db.db.prepare('INSERT INTO sync_batches (id,requested_by,scope,status,requested_at,summary_json) VALUES (?,?,?,?,?,?)')
-            .run(batchId, null, schedule.scope, 'QUEUED', nowIso(), JSON.stringify({ accountCount: accounts.length, scheduled: true, scheduleId: schedule.id }));
+            .run(batchId, schedule.created_by, schedule.scope, 'QUEUED', nowIso(), JSON.stringify({ accountCount: accounts.length, scheduled: true, scheduleId: schedule.id }));
           const insert = db.db.prepare('INSERT INTO sync_batch_accounts (id,batch_id,account_id,marketplace,status) VALUES (?,?,?,?,?)');
           for (const account of accounts) insert.run(randomUUID(), batchId, account.id, account.marketplace, 'WAITING_BROWSER');
           db.db.prepare(`INSERT INTO sync_schedule_runs (id,schedule_id,batch_id,scheduled_at,status,summary_json)
@@ -514,6 +554,7 @@ export class LocalService {
             .run(runId, schedule.id, batchId, schedule.next_run_at, JSON.stringify({ accountCount: accounts.length }));
           db.db.prepare('UPDATE sync_schedules SET next_run_at=?,last_run_at=?,last_status=?,last_error=NULL,updated_at=? WHERE id=?')
             .run(nextAt, nowIso(), 'QUEUED', nowIso(), schedule.id);
+          scheduleEvent('sync_schedule',schedule,runId,'QUEUED');
         });
         syncs += 1;
       }
@@ -594,7 +635,7 @@ export class LocalService {
         is_active: number;
       }>('SELECT id, role, password_hash, password_salt, is_active FROM users WHERE email = ?', input.email.toLowerCase());
       if (!user || !verifyPassword(input.password, user.password_hash, user.password_salt)) {
-        this.audit(null, 'LOGIN_FAILED', 'user', null, 'DENIED', input.email);
+        this.audit(null, 'LOGIN_FAILED', 'user', null, 'DENIED', 'credenciais inválidas');
         return { ok: false, error: 'credenciais inválidas' };
       }
       if (!user.is_active) return { ok: false, error: 'usuário inativo' };
@@ -630,6 +671,45 @@ export class LocalService {
       return { ok: true };
     });
 
+    const policyKey=(accountId:string)=>'growth_control:'+accountId;
+    const activeControlAccount=(accountId:string)=>{
+      if(!db.row('SELECT id FROM accounts WHERE id=? AND is_active=1',accountId))throw Error('conta ativa necessária');
+    };
+    const readGrowthPolicy=(accountId:string):{policy:GrowthPolicy;revision:string|null;updatedBy:string|null}=>{
+      activeControlAccount(accountId);
+      const row=db.row<{value_json:string;updated_by:string|null}>('SELECT value_json,updated_by FROM settings WHERE key=?',policyKey(accountId));
+      if(!row)return {policy:defaultGrowthPolicy(),revision:null,updatedBy:null};
+      const stored=z.object({revision:z.string().uuid(),policy:growthPolicySchema}).parse(JSON.parse(row.value_json));
+      return {...stored,updatedBy:row.updated_by};
+    };
+    this.register('control.policy.get',payload=>{
+      const i=z.object({accountId:z.string().min(1).max(200)}).strict().parse(payload);
+      return {...readGrowthPolicy(i.accountId),presets:{conservative:growthPreset('conservative'),balanced:growthPreset('balanced'),expansion:growthPreset('expansion')},supportedLevelMax:3,remoteWritesEnabled:false};
+    });
+    this.register('control.policy.set',(payload,auth)=>db.transaction(()=>{
+      const i=z.object({accountId:z.string().min(1).max(200),expectedRevision:z.string().uuid().nullable(),policy:growthPolicySchema,confirmed:z.literal(true)}).strict().parse(payload);
+      if(auth?.role!=='super_admin')throw Error('super_admin necessário');
+      const before=readGrowthPolicy(i.accountId);
+      if(before.revision!==i.expectedRevision)throw Error('configuração alterada; recarregue antes de salvar');
+      const revision=randomUUID();
+      db.db.prepare('INSERT INTO settings(key,value_json,updated_at,updated_by) VALUES(?,?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at,updated_by=excluded.updated_by').run(policyKey(i.accountId),JSON.stringify({revision,policy:i.policy}),nowIso(),auth.userId);
+      db.db.prepare("INSERT INTO audit_log(at,actor_user_id,actor_role,action,entity,entity_id,account_id,result,before_json,after_json,correlation_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)").run(nowIso(),auth.userId,auth.role,'GROWTH_POLICY_SET','account',i.accountId,i.accountId,'OK',JSON.stringify(before),JSON.stringify({revision,policy:i.policy}),auth.correlationId??revision);
+      return {ok:true,revision,policy:i.policy,updatedBy:auth.userId};
+    }));
+    this.register('control.simulate',(payload,auth)=>{
+      const i=z.object({accountId:z.string().min(1).max(200),expectedRevision:z.string().uuid(),incrementalGmvCents:z.number().int().positive().max(1000000000),marginPct:z.number().finite().min(-100).max(100),extraCostCents:z.number().int().min(0).max(1000000000)}).strict().parse(payload);
+      const {policy,revision}=readGrowthPolicy(i.accountId);
+      if(revision!==i.expectedRevision||!moduleAllowed(policy,'simulator',3))throw Error('política alterada ou simulador desativado');
+      if(i.incrementalGmvCents>policy.maxProjectedGmvCents)throw Error('GMV simulado acima do teto da política');
+      const projectedProfitCents=Math.round(i.incrementalGmvCents*i.marginPct/100)-i.extraCostCents;
+      db.db.prepare("INSERT INTO audit_log(at,actor_user_id,actor_role,action,entity,entity_id,account_id,result,after_json,correlation_id) VALUES(?,?,?,?,?,?,?,?,?,?)").run(nowIso(),auth?.userId??null,auth?.role??null,'GROWTH_SIMULATE','account',i.accountId,i.accountId,'OK',JSON.stringify({revision,incrementalGmvCents:i.incrementalGmvCents,marginPct:i.marginPct,extraCostCents:i.extraCostCents,projectedProfitCents}),auth?.correlationId??randomUUID());
+      return {projectedProfitCents,classification:'MANUAL_ASSUMPTIONS',remoteWritesEnabled:false};
+    });
+    this.register('control.audit.list',payload=>{
+      const i=z.object({accountId:z.string().min(1).max(200).optional(),userId:z.string().min(1).max(200).optional(),method:z.string().min(1).max(100).optional(),correlationId:z.string().uuid().optional(),limit:z.number().int().min(1).max(200).default(100),beforeId:z.number().int().positive().optional()}).strict().parse(payload??{});
+      return db.rows("SELECT a.id,a.at,a.actor_user_id,a.actor_role,u.display_name actor_name,a.action,a.entity,a.entity_id,a.account_id,a.result,a.reason,a.correlation_id,CASE WHEN a.action='GROWTH_POLICY_SET' THEN a.before_json END before_json,CASE WHEN a.action IN ('GROWTH_POLICY_SET','SCHEDULE_COMMAND','GROWTH_SIMULATE') THEN a.after_json END after_json FROM audit_log a LEFT JOIN users u ON u.id=a.actor_user_id WHERE a.action IN ('IPC_COMMAND','GROWTH_POLICY_SET','SCHEDULE_COMMAND','GROWTH_SIMULATE') AND (? IS NULL OR a.account_id=?) AND (? IS NULL OR a.actor_user_id=?) AND (? IS NULL OR a.entity_id=?) AND (? IS NULL OR a.correlation_id=?) AND (? IS NULL OR a.id<?) ORDER BY a.id DESC LIMIT ?",i.accountId??null,i.accountId??null,i.userId??null,i.userId??null,i.method??null,i.method??null,i.correlationId??null,i.correlationId??null,i.beforeId??null,i.beforeId??null,i.limit);
+    });
+
     // ------------------------------------------------------------ settings & gemini
     this.register('settings.get', () => {
       const rows = db.rows<{ key: string; value_json: string }>('SELECT key, value_json FROM settings');
@@ -639,6 +719,7 @@ export class LocalService {
     this.register('settings.set', (payload, auth) => {
       const schema = z.object({ key: z.string().min(1).max(120), value: z.unknown() });
       const input = schema.parse(payload);
+      if(input.key.startsWith('growth_control:'))throw Error('use control.policy.set para alterar políticas Growth');
       if(input.key.startsWith('assisted_limits:'))throw Error('use operation.limits.set para confirmar limites de operação');
       if (/key|secret|token|password/i.test(input.key)) {
         throw new Error('segredos não podem ser gravados em settings; use o cofre cifrado');
@@ -1205,6 +1286,7 @@ export class LocalService {
         comparisonFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
         comparisonTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
         groupBy: z.enum(['account','product','listing','marketplace']).default('listing'),
+        sourceWindows: z.boolean().default(false),
         accountId: z.string().optional(),
         marketplace: z.enum(['mercado_livre','shopee','amazon']).optional(),
         listingId:z.string().min(1).max(200).optional(),
@@ -1224,6 +1306,24 @@ export class LocalService {
       const comparison = dateRange(i.comparisonFrom,i.comparisonTo);
       if (primary.start <= comparison.end && comparison.start <= primary.end) throw new Error('os dois períodos de comparação não podem se sobrepor');
       if (i.accountId && !db.row('SELECT id FROM accounts WHERE id=? AND is_active=1', i.accountId)) throw new Error('conta ativa não encontrada');
+      if(i.sourceWindows&&(!i.accountId||i.groupBy!=='listing'))throw new Error('comparação por janela comercial exige uma loja e agrupamento por anúncio');
+      const control=i.accountId&&i.groupBy==='listing'?readGrowthPolicy(i.accountId):null;
+      const policy=control?.policy;
+      const allowed=(module:typeof GROWTH_MODULES[number],min=2)=>!!policy&&primary.days===policy.days&&comparison.days===policy.days&&moduleAllowed(policy,module,min);
+      if(i.sourceWindows&&policy&&(primary.days!==policy.days||comparison.days!==policy.days))throw Error('período diverge da política Growth da loja');
+      if(i.sourceWindows&&policy&&!GROWTH_MODULES.some(key=>allowed(key,key==='simulator'||key==='financial'?3:key==='funnel'?1:2)))throw Error('Growth pausado ou sem módulos autorizados: configure a loja no Control Center');
+      const queryNow=nowIso();
+      if(i.sourceWindows&&(primary.end>=queryNow||comparison.end>=queryNow))throw new Error('janelas comerciais precisam estar encerradas');
+      const sourceWindowMatches=(row:{source_class:string;evidence_json:string;captured_at:string},from:string,to:string)=>{
+        if(row.source_class!=='A_PRIMARY_UI'||row.captured_at<=to+'T23:59:59.999Z'||row.captured_at>queryNow)return false;
+        const evidence=parseJsonObject(row.evidence_json);
+        if(typeof evidence.filtersAndPeriod!=='string'||evidence.coverageWarnings)return false;
+        const entries=evidence.filtersAndPeriod.split('|').map(entry=>entry.split('='));
+        if(entries.some(entry=>entry.length!==2)||new Set(entries.map(entry=>entry[0])).size!==entries.length)return false;
+        const starts=entries.filter(([k])=>/^(start_date|date_from|data inicial|start date)$/.test(k??''));
+        const ends=entries.filter(([k])=>/^(end_date|date_to|data final|end date)$/.test(k??''));
+        return starts.length===1&&ends.length===1&&starts[0]?.[1]===from&&ends[0]?.[1]===to;
+      };
       const records = db.rows<{
         listing_id:string; account_id:string; captured_at:string; metrics_json:string; external_id:string; title:string|null;
         marketplace:string; product_id:string|null; product_name:string|null; account_name:string; evidence_json:string; source_class:string;
@@ -1234,23 +1334,24 @@ export class LocalService {
            JOIN accounts a ON a.id=s.account_id
            LEFT JOIN skus sku ON sku.id=l.sku_id AND sku.account_id=l.account_id
            LEFT JOIN catalog_products cp ON cp.id=sku.catalog_product_id AND cp.account_id=l.account_id
-          WHERE ((s.captured_at>=? AND s.captured_at<=?) OR (s.captured_at>=? AND s.captured_at<=?))
+          WHERE ((?=0 AND ((s.captured_at>=? AND s.captured_at<=?) OR (s.captured_at>=? AND s.captured_at<=?))) OR (?=1 AND s.captured_at>? AND s.captured_at<=? AND s.source_class='A_PRIMARY_UI'))
             AND (? IS NULL OR s.account_id=?) AND (? IS NULL OR l.marketplace=?)
             AND (? IS NULL OR l.id=?) AND (? IS NULL OR l.sku_id=?)
-          ORDER BY s.captured_at DESC`,
-        primary.start,primary.end,comparison.start,comparison.end,i.accountId ?? null,i.accountId ?? null,i.marketplace ?? null,i.marketplace ?? null,i.listingId??null,i.listingId??null,i.skuId??null,i.skuId??null,
+          ORDER BY s.captured_at DESC,s.id DESC LIMIT ?`,
+        i.sourceWindows?1:0,primary.start,primary.end,comparison.start,comparison.end,i.sourceWindows?1:0,primary.end<comparison.end?primary.end:comparison.end,queryNow,i.accountId ?? null,i.accountId ?? null,i.marketplace ?? null,i.marketplace ?? null,i.listingId??null,i.listingId??null,i.skuId??null,i.skuId??null,i.sourceWindows?50001:-1,
       );
+      if(i.sourceWindows&&records.length>50000)throw new Error('limite de 50 mil capturas: restrinja o anúncio/SKU ou período');
       type RecordItem = typeof records[number] & { metrics: Record<string,unknown> };
       const latest = new Map<string,RecordItem>();
       for (const row of records) {
         let metrics: Record<string,unknown>;
         try { metrics = JSON.parse(row.metrics_json) as Record<string,unknown>; } catch { continue; }
         const item = { ...row, metrics };
-        if (row.captured_at >= primary.start && row.captured_at <= primary.end) {
+        if (i.sourceWindows?sourceWindowMatches(row,i.primaryFrom,i.primaryTo):(row.captured_at >= primary.start && row.captured_at <= primary.end)) {
           const key = `primary|${row.listing_id}`;
           if (!latest.has(key)) latest.set(key,item);
         }
-        if (row.captured_at >= comparison.start && row.captured_at <= comparison.end) {
+        if (i.sourceWindows?sourceWindowMatches(row,i.comparisonFrom,i.comparisonTo):(row.captured_at >= comparison.start && row.captured_at <= comparison.end)) {
           const key = `comparison|${row.listing_id}`;
           if (!latest.has(key)) latest.set(key,item);
         }
@@ -1263,6 +1364,11 @@ export class LocalService {
         let group = groups.get(groupKey);
         if (!group) { group={label,accountId:i.groupBy==='marketplace'?'':item.account_id,marketplace:item.marketplace,periods:{primary:[],comparison:[]}}; groups.set(groupKey,group); }
         if (!group.periods[period].some((entry) => entry.listing_id===item.listing_id)) group.periods[period].push(item);
+      }
+      const financeByListing = new Map<string,Record<string,unknown>[]>();
+      if(i.groupBy==='listing'&&i.accountId&&allowed('financial',3)){
+        const financeRows=db.rows<Record<string,unknown>>(`SELECT * FROM realized_profit_snapshots WHERE account_id=? AND listing_id IS NOT NULL AND period_start<=? AND period_end>=?`,i.accountId,primary.end,primary.start);
+        for(const row of financeRows){const key=String(row.listing_id);const list=financeByListing.get(key)??[];list.push(row);financeByListing.set(key,list);}
       }
       const metricKeys = ['gmv','netRevenue','orders','units','visits','adSpend','adAttributedRevenue','commission','fixedFee','shippingFee','tax','marketplaceFee','returnsCount','stockAvailable'] as const;
       const sumKnown = (items:RecordItem[], key:string):number|null => {
@@ -1327,9 +1433,23 @@ export class LocalService {
         for(const metric of ['adSpend','commission','fixedFee','shippingFee','tax','marketplaceFee'])signal('COST_INCREASE',metric,'Custo observado aumentou pelo menos 10%; não somar taxas que podem se sobrepor.',(a,b)=>b>0&&a>=b*1.1);
         signal('CVR_DECLINE','cvr','Conversão caiu pelo menos 1 ponto percentual; volumes de visitas precisam ser suficientes.',(a,b)=>b-a>=1&&(current.metrics.visits??0)>=100&&(previous.metrics.visits??0)>=100);
         if(i.groupBy==='product'||i.groupBy==='listing')signal('GROWTH_REVIEW','orders','Sinal de crescimento observado: pedidos subiram pelo menos 10%, com conversão não inferior e estoque observado positivo. Avaliar margem e demanda antes de agir.',(a,b)=>b>=10&&a>=b*1.1&&typeof current.metrics.cvr==='number'&&typeof previous.metrics.cvr==='number'&&current.metrics.cvr>=previous.metrics.cvr&&(current.metrics.stockAvailable??0)>0);
-        return { id,label:group.label,accountId:group.accountId,marketplace:group.marketplace,current,previous,deltaPct,verifiedDeltaPct,diagnostics,comparisonQuality:{equalDuration,sameListings,sameFilters,sourceWindowsVerified,comparable,coverageVerified:false} };
+        const computed=i.groupBy==='listing'&&(allowed('simulator',3)||allowed('underused')||allowed('financial',3)||allowed('funnel',1))?growthOpportunity(current.metrics,previous.metrics,comparable,policy):null;
+        const growth=computed?{...computed,funnel:allowed('funnel',1)?computed.funnel:null,scenarios:allowed('simulator',3)?computed.scenarios:[],underused:allowed('underused')&&computed.underused,best:allowed('simulator',3)||allowed('financial',3)?computed.best:null}:null;
+        const rawFinancial=allowed('financial',3)&&computed&&comparable&&i.accountId===group.accountId?financialOpportunity(financeByListing.get(id)??[],{accountId:group.accountId,listingId:id,start:primary.start,end:primary.end},current.metrics,computed.best?.incrementalGmvCents??null):null;
+        const financialGrowth=rawFinancial&&policy&&rawFinancial.historicalProfitOverGmvPct!==null&&rawFinancial.historicalProfitOverGmvPct<policy.minHistoricalMarginPct?{...rawFinancial,status:'BELOW_MIN_MARGIN',projectedProfitBeforeExtraActionCostCents:null}:rawFinancial;
+        const primaryItem=group.periods.primary[0];
+        const funnelEvidence=primaryItem&&i.groupBy==='listing'&&comparable?parseJsonObject(primaryItem.evidence_json):{};
+        const funnelMetric=(key:string)=>{
+          const rowEvidence=funnelEvidence.listingFunnelEvidence;
+          const explicit=rowEvidence&&typeof rowEvidence==='object'&&!Array.isArray(rowEvidence)?(rowEvidence as Record<string,unknown>)[key]:undefined;
+          const evidence=explicit??(['totalImpressions','checkoutStarts'].includes(key)?null:funnelEvidence[key]),value=primaryItem?.metrics[key];
+          return typeof evidence==='string'&&evidence.trim()!==''&&typeof value==='number'&&Number.isSafeInteger(value)&&value>=0?value:null;
+        };
+        const funnelDetails=growth&&allowed('funnel',1)?{organicImpressions:funnelMetric('organicImpressions'),paidImpressions:funnelMetric('paidImpressions'),addToCart:funnelMetric('addToCart'),totalImpressions:funnelMetric('totalImpressions'),checkout:funnelMetric('checkoutStarts')}:null;
+        const drivers=allowed('radar')||allowed('drivers')?revenueDrivers(current.metrics,previous.metrics,comparable):null;
+        return { id,label:group.label,accountId:group.accountId,marketplace:group.marketplace,current,previous,deltaPct,verifiedDeltaPct,diagnostics,revenueDrivers:drivers&&!allowed('drivers')?{...drivers,drivers:null,status:drivers.status==='DECOMPOSED'?'TOTAL_ONLY':drivers.status}:drivers,growthOpportunity:growth,financialGrowth,funnelDetails,comparisonQuality:{equalDuration,sameListings,sameFilters,sourceWindowsVerified,comparable,coverageVerified:false} };
       }).sort((a,b)=>(b.current.metrics.gmv??-1)-(a.current.metrics.gmv??-1));
-      const campaignRows=i.listingId||i.skuId?[]:db.rows<{account_id:string;marketplace:string;external_id:string;parent_external_id:string;label:string|null;metrics_json:string;context_json:string;evidence_json:string;captured_at:string;source_class:string}>(`SELECT account_id,marketplace,external_id,parent_external_id,label,metrics_json,context_json,evidence_json,captured_at,source_class FROM capture_detail_snapshots WHERE kind='AD_CAMPAIGN' AND captured_at>=? AND captured_at<=? AND (? IS NULL OR account_id=?) AND (? IS NULL OR marketplace=?) ORDER BY captured_at DESC,id DESC`,primary.start,primary.end,i.accountId??null,i.accountId??null,i.marketplace??null,i.marketplace??null);
+      const campaignRows=i.sourceWindows||i.listingId||i.skuId?[]:db.rows<{account_id:string;marketplace:string;external_id:string;parent_external_id:string;label:string|null;metrics_json:string;context_json:string;evidence_json:string;captured_at:string;source_class:string}>(`SELECT account_id,marketplace,external_id,parent_external_id,label,metrics_json,context_json,evidence_json,captured_at,source_class FROM capture_detail_snapshots WHERE kind='AD_CAMPAIGN' AND captured_at>=? AND captured_at<=? AND (? IS NULL OR account_id=?) AND (? IS NULL OR marketplace=?) ORDER BY captured_at DESC,id DESC`,primary.start,primary.end,i.accountId??null,i.accountId??null,i.marketplace??null,i.marketplace??null);
       const campaigns=[] as Array<{accountId:string;marketplace:string;campaignId:string;label:string|null;spend:number;attributedRevenue:number;capturedAt:string;note:string}>;
       const seenCampaigns=new Set<string>();
       for(const row of campaignRows){
@@ -1348,7 +1468,7 @@ export class LocalService {
         if(starts.length!==1||ends.length!==1||starts[0]?.[1]!==i.primaryFrom||ends[0]?.[1]!==i.primaryTo||primary.end>=nowIso())continue;
         campaigns.push({accountId:row.account_id,marketplace:row.marketplace,campaignId:row.external_id,label:row.label,spend,attributedRevenue:revenue,capturedAt:row.captured_at,note:'Investimento maior que receita atribuída observada; não comprova prejuízo contábil nem efeito incremental.'});
       }
-      return { generatedAt:nowIso(),groupBy:i.groupBy,primary,comparison,rows,campaigns,diagnosticPolicy:'Somente sinais observados com filtros compatíveis; cobertura integral não comprovada; sem inferência causal.',method:'último snapshot por anúncio em cada janela de captura; variação observada não equivale a vendas realizadas no período. Variação verificada exige janelas iguais, anúncios idênticos, períodos encerrados e datas explícitas da origem.' };
+      return { generatedAt:nowIso(),groupBy:i.groupBy,sourceWindows:i.sourceWindows,policy:control,primary,comparison,rows:i.sourceWindows&&policy?rows.slice(0,policy.maxListings):rows,campaigns,diagnosticPolicy:'Somente sinais observados com filtros compatíveis; cobertura integral não comprovada; sem inferência causal.',method:i.sourceWindows?'última captura posterior ao encerramento de cada janela comercial explícita por anúncio; cobertura integral não comprovada.':'último snapshot por anúncio em cada janela de captura; variação observada não equivale a vendas realizadas no período. Variação verificada exige janelas iguais, anúncios idênticos, períodos encerrados e datas explícitas da origem.' };
     });
 
     this.register('missions.today', (payload) => {
@@ -4835,30 +4955,52 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
       return { id: req.id, ok: false, protocolVersion: 1, error: { code: 'NOT_FOUND', message: `método ${req.method} inexistente` } };
     }
 
-    const auth = req.token ? this.resolveSession(req.token) : null;
+    let resolved:AuthContext|null;
+    try{resolved=req.token?this.resolveSession(req.token):null;}catch{return {id:req.id,ok:false,protocolVersion:1,error:{code:'AUTH_UNAVAILABLE',message:'autenticação indisponível; comando não executado'}};}
+    const correlation=randomUUID();
+    const auth=resolved?{...resolved,correlationId:correlation}:null;
+    // Scope is only a requested account, verified to exist; actor comes solely from the authenticated session.
+    const rawScope=req.payload&&typeof req.payload==='object'?(req.payload as Record<string,unknown>).accountId:null;
+    let accountId:string|null=null;
+    try{if(typeof rawScope==='string'&&rawScope.length<=200&&this.deps.db.row('SELECT id FROM accounts WHERE id=?',rawScope))accountId=rawScope;}catch{return {id:req.id,ok:false,protocolVersion:1,error:{code:'AUDIT_UNAVAILABLE',message:'escopo de auditoria indisponível; comando não executado'}};}
+    const tracked=!PUBLIC_METHODS.has(req.method);
+    const commandEvent=(result:string,reason?:string)=>{
+      if(!tracked)return;
+      this.deps.db.db.prepare('INSERT INTO audit_log(at,actor_user_id,actor_role,action,entity,entity_id,account_id,result,reason,correlation_id) VALUES(?,?,?,?,?,?,?,?,?,?)').run(nowIso(),auth?.userId??null,auth?.role??null,'IPC_COMMAND','ipc',req.method,accountId,result,reason??null,correlation);
+    };
+    try{commandEvent('REQUESTED');}catch{return {id:req.id,ok:false,protocolVersion:1,error:{code:'AUDIT_UNAVAILABLE',message:'auditoria indisponível; comando não executado'}};}
+    try {
     if (!PUBLIC_METHODS.has(req.method)) {
       if (!auth) {
+        commandEvent('DENIED','SESSION_REQUIRED');
         return { id: req.id, ok: false, protocolVersion: 1, error: { code: 'UNAUTHORIZED', message: 'sessão necessária' } };
       }
       if (!SESSION_ONLY_METHODS.has(req.method)) {
         const perm = METHOD_PERMISSION[req.method];
         if (!perm) {
+          commandEvent('DENIED','NO_PERMISSION_POLICY');
           this.audit(auth, 'PERMISSION_DENIED', 'ipc', req.method, 'DENIED', 'método sem política de autorização');
           return { id: req.id, ok: false, protocolVersion: 1, error: { code: 'FORBIDDEN', message: `método ${req.method} sem política de autorização` } };
         }
         if (!roleHasPermission(auth.role, perm)) {
+          commandEvent('DENIED','ROLE_PERMISSION');
           this.audit(auth, 'PERMISSION_DENIED', 'ipc', req.method, 'DENIED', `perfil ${auth.role} sem ${perm}`);
           return { id: req.id, ok: false, protocolVersion: 1, error: { code: 'FORBIDDEN', message: `perfil ${auth.role} não possui ${perm}` } };
         }
       }
     }
 
+    } catch {return {id:req.id,ok:false,protocolVersion:1,error:{code:'AUDIT_UNAVAILABLE',message:'auditoria de autorização indisponível; comando não executado'}};}
     try {
+      commandEvent('STARTED');
       const result = await handler(req.payload, auth);
+      const failed=result&&typeof result==='object'&&'ok' in result&&result.ok===false;
+      try{commandEvent(failed?'FAILED':'COMPLETED');}catch{return {id:req.id,ok:false,protocolVersion:1,error:{code:'AUDIT_RESULT_UNKNOWN',message:'resultado sem confirmação de auditoria; reconcilie antes de repetir'}};}
       return { id: req.id, ok: true, protocolVersion: 1, result };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       const isValidation = err instanceof z.ZodError;
+      try{commandEvent('FAILED',isValidation?'VALIDATION_ERROR':'HANDLER_ERROR');}catch{/* solicitação já registrada; não expor payload */}
       return {
         id: req.id,
         ok: false,

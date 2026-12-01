@@ -1,4 +1,8 @@
 {
+  "control.policy.get": {"accountId":"active account"},
+  "control.policy.set": {"accountId":"active account","expectedRevision":"uuid|null","policy":"validated Growth policy","confirmed":true},
+  "control.simulate": {"accountId":"active account","expectedRevision":"uuid","incrementalGmvCents":"positive integer","marginPct":"-100..100","extraCostCents":"nonnegative integer"},
+  "control.audit.list": {"accountId":"optional","userId":"optional","method":"optional","correlationId":"optional UUID","beforeId":"optional cursor","limit":"1..200"},
   "keyword.upsert": "term | marketplace | intent | language",
   "seo.external.research": {
     "accountId": "active account",
@@ -143,7 +147,8 @@
     "marketplace": "mercado_livre|shopee|amazon?",
     "method": "observed deltas; compatible source windows and filters required for diagnostics; no proof of full coverage",
     "listingId": "string?",
-    "skuId": "string?"
+    "skuId": "string?",
+    "sourceWindows": "boolean?; true exige loja e anúncio, captura posterior à janela"
   },
   "task.approvePublish": "taskId | confirmation=PUBLICAR <item count> | reason",
   "task.claimNextPublish": "marketplace | accountId | externalListingId (manage_accounts; uso exclusivo da extensão na aba ativa)",

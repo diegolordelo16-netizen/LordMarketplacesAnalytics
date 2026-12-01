@@ -65,6 +65,10 @@ export const IPC_METHODS = [
   'auth.logout',
   'auth.session',
   'auth.bootstrap',
+  'control.policy.get',
+  'control.policy.set',
+  'control.audit.list',
+  'control.simulate',
   'settings.get',
   'settings.set',
   'gemini.setKey',
@@ -308,6 +312,9 @@ export type IpcErrorCode =
   | 'PAYLOAD_TOO_LARGE'
   | 'PROTOCOL_MISMATCH'
   | 'DEPENDENCY_UNAVAILABLE'
+  | 'AUTH_UNAVAILABLE'
+  | 'AUDIT_UNAVAILABLE'
+  | 'AUDIT_RESULT_UNKNOWN'
   | 'INTERNAL';
 
 export interface IpcResponse<T = unknown> {
