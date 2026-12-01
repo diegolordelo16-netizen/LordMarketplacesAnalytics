@@ -433,6 +433,46 @@
       }catch{finish(false);}
     });
   }
+  // Learn only from a fixed catalogue of semantic selectors, never executable AI output.
+  function semanticListingRows(root,marketplace,profile){
+    if(!['SEMANTIC_TABLE','SEMANTIC_GRID'].includes(profile))return null;
+    const idPatterns={mercado_livre:/^(id do anúncio|id da publicação|listing id|código do anúncio)$/i,shopee:/^(id do produto|product id|item id|código do produto)$/i,amazon:/^(sku|seller sku)$/i};
+    const idPattern=idPatterns[marketplace];if(!idPattern)return null;
+    const idFrom=raw=>marketplace==='mercado_livre'?(/^MLB-?\d{5,14}$/i.test(raw)?raw.toUpperCase().replace('-',''):null):marketplace==='shopee'?(/^\d{5,20}$/.test(raw)?raw:null):(/^[A-Za-z0-9_.-]{1,100}$/.test(raw)?'SKU:'+raw:null);
+    const text=el=>String(el.innerText??el.textContent??'').replace(/\s+/g,' ').trim();
+    const tables=Array.from(root.querySelectorAll(profile==='SEMANTIC_TABLE'?'table':'[role="grid"],[role="table"]')).filter(isVisible);
+    if(tables.length>20)return null;
+    const candidates=[];
+    for(const table of tables){
+      const header=table.querySelector('thead tr,[role="row"]:has([role="columnheader"])');
+      if(!header||!isVisible(header))continue;
+      const headers=Array.from(header.querySelectorAll('th,[role="columnheader"]'));
+      if(headers.length<2||headers.length>40||headers.some(el=>!isVisible(el)||(el.colSpan??1)!==1||(el.rowSpan??1)!==1))continue;
+      const columns=pattern=>headers.map((el,i)=>pattern.test(text(el))?i:-1).filter(i=>i>=0);
+      const ids=columns(idPattern),prices=columns(/^(preço|price|preço de venda)$/i),stocks=columns(/^(estoque disponível|available stock|available quantity)$/i);
+      if(ids.length!==1||prices.length!==1||stocks.length>1)continue;
+      const rows=Array.from(table.querySelectorAll('tbody tr,[role="row"]')).filter(el=>el!==header&&isVisible(el));
+      if(!rows.length||rows.length>100)continue;
+      const listings=[],indexes=[],seen=new Set(),seenIndexes=new Set();let valid=true;
+      for(const row of rows){
+        const cells=Array.from(row.querySelectorAll(':scope > td,:scope > [role="cell"],:scope > [role="gridcell"]'));
+        if(cells.length!==headers.length||cells.some(el=>!isVisible(el)||(el.colSpan??1)!==1||(el.rowSpan??1)!==1)){valid=false;break;}
+        const raw=text(cells[ids[0]]),id=idFrom(raw),money=text(cells[prices[0]]);
+        const attributes=marketplace==='mercado_livre'?['data-item-id']:marketplace==='shopee'?['data-product-id','data-item-id']:['data-sku'];
+        const observed=attributes.map(key=>row.getAttribute(key)).filter(Boolean);
+        if(!id||seen.has(id)||observed.some(value=>idFrom(value)!==id)||!/^R\$\s*(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2}$/.test(money)){valid=false;break;}
+        const price=Number(money.replace(/^R\$\s*/,'').replace(/\./g,'').replace(',','.'));
+        if(!Number.isFinite(price)||price<0||price>100000000){valid=false;break;}
+        const item={listingId:id,price,...(marketplace==='amazon'?{sku:raw}:{})};
+        if(stocks.length){const value=text(cells[stocks[0]]);if(!/^\d{1,9}$/.test(value)){valid=false;break;}item.stockAvailable=Number(value);}
+        const indexRaw=row.getAttribute('aria-rowindex');
+        if(indexRaw!==null){const index=Number(indexRaw);if(!Number.isInteger(index)||index<1||index>500||seenIndexes.has(index)){valid=false;break;}seenIndexes.add(index);indexes.push({index,id});}
+        seen.add(id);listings.push(item);
+      }
+      if(valid&&listings.length)candidates.push({listings,indexes,profile});
+    }
+    return candidates.length===1?candidates[0]:null;
+  }
   // Scroll only a recognized grid; verify every declared row index and stable listing ID.
   async function collectVirtualizedListings(root,initial,readSnapshot,wait=ms=>new Promise(resolve=>setTimeout(resolve,ms))){
     if(initial.pageKind!=='seller_listings'||!initial.coverageWarnings?.includes('TABELA_VIRTUALIZADA'))return initial;
@@ -456,7 +496,7 @@
       for(let step=0;step<40;step++){
         if(hasChallenge(root)||root.querySelector('input[type="password"], form[action*="login"], form[action*="signin"]'))throw Error('login/CAPTCHA durante a rolagem');
         const snap=readSnapshot();
-        if(snap.accountId!==initial.accountId||snap.url!==initial.url||snap.filterSignature!==initial.filterSignature||snap.pageKind!==initial.pageKind||snap.spaPage!==initial.spaPage||snap.coverageWarnings?.includes('FILTRO_NAO_RECONHECIDO'))throw Error('conta, página ou filtros mudaram durante a rolagem');
+        if(snap.accountId!==initial.accountId||snap.marketplace!==initial.marketplace||snap.visionProfile!==initial.visionProfile||snap.url!==initial.url||snap.filterSignature!==initial.filterSignature||snap.pageKind!==initial.pageKind||snap.spaPage!==initial.spaPage||snap.coverageWarnings?.includes('FILTRO_NAO_RECONHECIDO'))throw Error('conta, página ou filtros mudaram durante a rolagem');
         if(Number(grid.getAttribute('aria-rowcount'))!==total){valid=false;break;}
         const local=new Map((snap.listings??[]).map(row=>[String(row.listingId),row]));
         for(const row of grid.querySelectorAll('[aria-rowindex]')){
@@ -464,8 +504,11 @@
           const idx=Number(row.getAttribute('aria-rowindex'));
           if(!Number.isInteger(idx)||idx<1||idx>total){valid=false;continue;}
           if(row.querySelector?.('[role="columnheader"],th')&&!row.querySelector?.('[role="gridcell"],td')){headerIndexes.add(idx);continue;}
-          const id=identity(row),data=local.get(id);
+          const attrId=identity(row),semanticId=snap.visionProfile?snap.visionRows?.find(item=>item.index===idx)?.id:null;
+          if(semanticId&&attrId&&attrId.replace(/^MLB-/,'MLB')!==semanticId){valid=false;continue;}
+          const id=semanticId||attrId,data=local.get(id);
           if(!id||!data||(byIndex.has(idx)&&byIndex.get(idx)!==id)||(byId.has(id)&&byId.get(id).index!==idx)){valid=false;continue;}
+          if(byId.has(id)&&JSON.stringify(byId.get(id).data)!==JSON.stringify(data)){valid=false;continue;}
           byIndex.set(idx,id);byId.set(id,{index:idx,data});
         }
         for(const detail of snap.details??[]){
@@ -473,7 +516,7 @@
           if(!details.has(key)&&details.size>=100){valid=false;continue;}
           details.set(key,detail);
         }
-        if(snap.accountMetrics||snap.customerVoice?.length)valid=false;
+        if(Object.keys(snap.accountMetrics??{}).length||snap.customerVoice?.length)valid=false;
         const bottom=grid.scrollHeight-grid.clientHeight;
         if(grid.scrollTop>=bottom-1){finished=true;break;}
         const before=grid.scrollTop;
@@ -702,5 +745,5 @@
     }
     return found.size===1?[...found][0]:null;
   }
-  window.MI_DOM = { visibleOfficialSellerId, visibleChartPoints, restoreVisibleFilters, observedReputation, collectVirtualizedListings, collectVirtualizedFeedback, spaPaginationState, advanceSpaPage, advanceSpaPageReactive, visibleMoneyParts, collectionFilterState, collectionCoverage, visibleDetailRows, paginationUnsupported, observedExtraMetrics, explicitPercent, visibleCustomerVoice, parseNumberPtBr, findValueByLabel, extractExternalId, isVisible, normalizeLabel, safeNextPageUrl, paginationInfo, hasChallenge };
+  window.MI_DOM = { semanticListingRows, visibleOfficialSellerId, visibleChartPoints, restoreVisibleFilters, observedReputation, collectVirtualizedListings, collectVirtualizedFeedback, spaPaginationState, advanceSpaPage, advanceSpaPageReactive, visibleMoneyParts, collectionFilterState, collectionCoverage, visibleDetailRows, paginationUnsupported, observedExtraMetrics, explicitPercent, visibleCustomerVoice, parseNumberPtBr, findValueByLabel, extractExternalId, isVisible, normalizeLabel, safeNextPageUrl, paginationInfo, hasChallenge };
 })();
