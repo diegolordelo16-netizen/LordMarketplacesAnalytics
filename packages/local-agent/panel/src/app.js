@@ -1514,6 +1514,19 @@ let adsAccount='',adsEnd='',adsOffset=0;
 const CONTENT_FEATURES=[['reverseEngineering','Referências de anúncios'],['coverAudit','Auditoria de capa'],['intent','Intenção de busca'],['attributeSales','Atributos e conversão']];
 const CONTENT_LIMITS=[['days','Dias por janela'],['maxItems','Máximo de itens'],['minReferenceSamples','Amostra mínima da referência'],['maxObservedOrder','Posição máxima observada'],['minImageWidth','Largura mínima (px)'],['minImageHeight','Altura mínima (px)'],['minAspect','Proporção mínima'],['maxAspect','Proporção máxima'],['minLuma','Luminosidade mínima'],['maxLuma','Luminosidade máxima'],['minContrast','Contraste mínimo'],['minListingsPerAttribute','Anúncios mínimos por grupo'],['minVisits','Visitas mínimas']];
 let contentAccount='',contentEnd='';
+const HEALTH_LIMITS=[['backtestWeeks','Semanas de teste'],['minEvaluated','Amostra mínima'],['minAlerts','Alertas mínimos'],['minEvents','Eventos mínimos'],['minOrders','Pedidos mínimos'],['minVisits','Visitas mínimas'],['minCoverageBps','Cobertura mínima (p.b.)'],['riskThresholdPct','Limiar de risco (%)'],['minPrecisionPct','Precisão mínima (%)'],['minLiftPp','Ganho mínimo sobre taxa-base (p.p.)'],['outcomeDropPct','Queda alvo de pedidos (%)'],['ordersDropPct','Queda de pedidos (%)'],['conversionDropPp','Queda de conversão (p.p.)'],['returnRisePp','Aumento devoluções/pedidos (p.p.)']];
+const HEALTH_METRICS={orders:'Pedidos',conversion:'Conversão',returns:'Devoluções / pedidos'};
+let healthRiskAccount='',healthRiskOffset=0;
+async function viewPredictiveHealth(){
+ const accountId=state.accountId;if(!accountId)return card('Saúde comercial','<p>Selecione uma loja.</p>');
+ if(healthRiskAccount!==accountId){healthRiskAccount=accountId;healthRiskOffset=0;}
+ const cfg=await api('growth.predictiveHealth.get',{accountId}),p=cfg.policy;
+ const config=card('Saúde comercial — política','<div id="hr-config" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision||'')+'"><label><input id="hr-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar</label><div class="form-grid">'+HEALTH_LIMITS.map(([k,t])=>'<label>'+esc(t)+'<input id="hr-'+k+'" type="number" step="any" min="0" value="'+esc(p[k])+'"></label>').join('')+'</div><p>Pesos em pontos-base (soma 10000; zero desativa o sinal).</p>'+Object.entries(HEALTH_METRICS).map(([k,t])=>'<label>'+esc(t)+'<input id="hr-weight-'+k+'" type="number" step="1" min="0" value="'+esc(p.weights[k])+'"></label>').join('')+'<button class="btn" data-act="hr-save">Salvar política</button></div>');
+ const h=await api('growth.predictiveHealth.history',{accountId,offset:healthRiskOffset,limit:20});
+ const history=card('Histórico de estudos','<button class="btn" data-act="hr-prev" '+(healthRiskOffset===0?'disabled':'')+'>Anterior</button> <button class="btn" data-act="hr-next" '+(!h.hasMore?'disabled':'')+'>Próximo</button>'+table(['Data','Usuário','Operação','Registro'],h.rows.map(x=>'<tr><td>'+esc(x.at)+'</td><td>'+esc(x.actor_user_id)+'</td><td>'+esc(x.action)+'</td><td><details><summary>Ver registro</summary><pre>'+esc(JSON.stringify(x.after,null,2))+'</pre></details></td></tr>'),'Sem histórico.'));
+ if(!p.enabled)return config+history;
+ return config+card('Avaliar risco por anúncio','<div id="hr-input" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision)+'"><p>Semanas UTC completas, duas semanas de sinais e uma de intervalo para a captura antes da semana alvo. Avaliação retrospectiva com regra fixa; precisão histórica não é probabilidade futura. Devoluções/pedidos é razão de eventos, não coorte. Sem dados suficientes ou sem superar a taxa-base, o risco não é validado. Não realiza ações remotas.</p><label>ID interno do anúncio<input id="hr-listing"></label><label>Início UTC da semana alvo<input id="hr-end" type="date" value="'+esc(new Date().toISOString().slice(0,10))+'"></label><button class="btn" data-act="hr-run">Avaliar e registrar</button></div>')+'<div id="hr-result"></div>'+history;
+}
 const IMM_LIMITS=[['minAgeDays','Idade mínima (dias)'],['maxAgeHours','Idade máxima da posição (horas)'],['reviewThresholdCents','Capital para revisão (centavos)'],['maxSkus','Máximo de SKUs'],['maxHorizonDays','Horizonte máximo (dias)'],['minMarginPct','Margem mínima (%)']];
 let immAccount='',immOffset=0;
 async function viewImmobilized(){
@@ -1922,6 +1935,7 @@ const VIEWS = {
   adsIntelligence:{label:'Inteligência Ads',icon:'↗',render:viewAdsIntelligence},
   contentIntelligence:{label:'Inteligência de conteúdo',icon:'◎',render:viewContentIntelligence},
   portfolioMatrix:{label:'Matriz de portfólio',icon:'▦',render:viewPortfolioMatrix},
+  predictiveHealth:{label:'Saúde comercial preditiva',icon:'↗',render:viewPredictiveHealth},
   immobilizedCapital:{label:'Capital imobilizado',icon:'↗',render:viewImmobilized},
   reputationIntelligence:{label:'Inteligência de reputação',icon:'↗',render:viewReputation},
   freightIntelligence:{label:'Inteligência de frete',icon:'↗',render:viewFreight},
@@ -2105,6 +2119,25 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'hr-save':async()=>{
+    const e=$('#hr-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');const policy={enabled:$('#hr-enabled').checked,weights:{}};
+    const read=id=>{const v=$(id).value.trim();if(!v)throw Error('Preencha os limites');return Number(v);};
+    for(const [k] of HEALTH_LIMITS)policy[k]=read('#hr-'+k);
+    for(const k of Object.keys(HEALTH_METRICS))policy.weights[k]=read('#hr-weight-'+k);
+    if(!confirm('Salvar política?'))return;await api('growth.predictiveHealth.set',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,policy,confirmed:true});await renderView();
+  },
+  'hr-prev':async()=>{healthRiskOffset=Math.max(0,healthRiskOffset-20);await renderView();},
+  'hr-next':async()=>{healthRiskOffset+=20;await renderView();},
+  'hr-run':async()=>{
+    const e=$('#hr-input'),root=$('#hr-result');if(!e||!root||e.dataset.account!==state.accountId)throw Error('Loja mudou');
+    const input={listingId:$('#hr-listing').value.trim(),end:$('#hr-end').value};
+    if(!confirm('Registrar estudo e autoria?'))return;
+    const r=await api('growth.predictiveHealth.run',{accountId:e.dataset.account,expectedRevision:e.dataset.revision,input,confirmed:true});
+    if(!root.isConnected||e.dataset.account!==state.accountId)return;
+    const f=v=>v===null||v===undefined?'—':num(v,2),d=r.diagnostics;
+    const labels={INSUFFICIENT_CURRENT_EVIDENCE:'Evidência atual insuficiente',BACKTEST_NOT_VALIDATED:'Regra não validada retrospectivamente',RISK_SIGNAL:'Sinal de risco com validação retrospectiva',NO_RISK_SIGNAL:'Sem sinal pela regra validada retrospectivamente'};
+    root.innerHTML=card('Resultado — '+esc(labels[r.status]||r.status),'<p>Escore de sinais: '+f(r.current.scorePct)+' / 100 (não probabilidade) | cobertura: '+f(r.current.coverageBps/100)+'% | precisão histórica: '+f(d.precisionPct)+'% | taxa-base: '+f(d.baseRatePct)+'% | recall: '+f(d.recallPct)+'% | semanas elegíveis: '+num(d.evaluated)+'</p>'+table(['Sinal','Variação','Limiar','Peso %','Alerta'],r.current.signals.map(x=>'<tr><td>'+esc(HEALTH_METRICS[x.metric])+'</td><td>'+f(x.value)+'</td><td>'+f(x.threshold)+'</td><td>'+f(x.weight/100)+'</td><td>'+esc(x.flag===null?'—':x.flag?'Sim':'Não')+'</td></tr>'),'Sem dados.')+'<details><summary>Backtest, matriz de confusão e evidências</summary><pre>'+esc(JSON.stringify(r,null,2))+'</pre></details>');
+  },
   'imm-save':async()=>{
     const e=$('#imm-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');const policy={enabled:$('#imm-enabled').checked};
     for(const [k] of IMM_LIMITS){const v=$('#imm-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}
