@@ -1381,6 +1381,16 @@ async function viewPrestart() {
   } catch (err) {
     return `<div class="note bad">Não foi possível verificar o ambiente: ${esc(err.message)}</div>`;
   }
+  const connection=await prestartRoute('/api/prestart/extension').catch(()=>null);
+  const diag=connection?.diagnosis,stability=diag?.stability;
+  const diagnosticCard=card('Central de diagnóstico da extensão',
+    '<p>Heartbeat autenticado: '+esc(connection?.connected?'conectado':'sem sinal recente')+'</p>'+
+    '<p>Serviço: '+esc(connection?.serviceVersion||'—')+' · Extensão: '+esc(connection?.version||'—')+' · Porta: '+esc(connection?.port||'—')+'</p>'+
+    '<p>Último sinal: '+esc(connection?.lastSeenAt?dt(connection.lastSeenAt):'—')+' · Host nativo: '+esc(diag?.nativeHost?.ok?'respondeu':'não confirmado')+'</p>'+
+    (connection?.version&&connection?.serviceVersion!==connection.version?'<div class="note warn">Versões diferentes. Atualize aplicativo e extensão juntos.</div>':'')+
+    '<p>Fila pendente: '+esc(stability?.queueDepth??'—')+'</p>'+
+    table(['Evento','Ocorrências (até 300 eventos, 7 dias)'],Object.entries(stability?.counts||{}).map(([k,v])=>'<tr><td>'+esc(k)+'</td><td>'+num(v)+'</td></tr>'),'Sem telemetria recente.')+
+    '<p class="muted">Abra o painel do vendedor, não a área pública de compras. Capturas com identidade ausente ou desafio de segurança não são retomadas automaticamente.</p>');
   const dot = { OK: 'ok', ATENCAO: 'warn', PENDENTE: 'warn', OPCIONAL: 'muted' };
   const rows = report.checks
     .map(
@@ -1391,7 +1401,7 @@ async function viewPrestart() {
       </tr>`,
     )
     .join('');
-  return card('Ambiente', `
+  return diagnosticCard + card('Ambiente', `
       <table class="tbl">
         <thead><tr><th>Item</th><th>Situação</th><th>O que fazer</th></tr></thead>
         <tbody>${rows}</tbody>

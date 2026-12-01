@@ -67,47 +67,31 @@ let lastDiagnosis = null;
  * mesmo com token errado, então não serve para provar a conexão — e era por
  * isso que o cartão dizia «serviço local indisponível» com o serviço no ar.
  */
-async function ping() {
-  mark('worker', 'ok', 'ativo');
-  // O token que a extensão tem, para mandar no payload: `auth.session` valida
-  // payload.token, e sem ele o serviço devolve 400 (era esta a falha real).
-  const current = await call('manual.get');
-  const token = current?.result?.token ?? '';
-  mark('token', token ? 'ok' : 'bad', token ? 'guardado' : 'sem token');
-
-  const res = await call('auth.session', { token });
-  if (res?.ok === true) {
-    currentRole = res.result?.role ?? null;
-    const admin = $('user-admin');
-    if (admin) {
-      admin.hidden = currentRole !== 'super_admin';
-      if (currentRole === 'super_admin') void loadUsers();
-    }
-    mark('http', 'ok', 'autenticado');
-    mark('native', 'ok', 'respondendo');
-    setStatus(true, 'ok', 'conectado ao serviço local');
-    return true;
-  }
-  currentRole = null;
-  if ($('user-admin')) $('user-admin').hidden = true;
-
-  // Diagnóstico: separa «fora do ar» de «respondeu mas recusou».
-  const diag = (await call('mi.diagnose'))?.result ?? null;
-  lastDiagnosis = diag;
-  if (diag) {
-    mark('http', diag.http?.ok ? 'ok' : 'bad', diag.http?.ok ? `porta ${diag.http.port}` : diag.http?.error || 'sem resposta');
-    mark(
-      'native',
-      diag.nativeHost?.ok ? 'ok' : 'warn',
-      diag.nativeHost?.ok ? 'registrado' : diag.nativeHost?.error || 'sem resposta',
-    );
-    if (!diag.token) mark('token', 'bad', 'sem token');
-  }
-  const recusado = Boolean(diag?.http?.ok); // serviço no ar, credencial não passou
-  setStatus(false, recusado ? 'warn' : 'bad', res?.error?.message ?? 'serviço local indisponível');
-  const detail = $('service-detail');
-  if (detail) detail.textContent = res?.error?.message ?? '';
-  return false;
+let pingWork=null;
+async function ping(){
+ if(pingWork)return pingWork;
+ pingWork=pingOnce().finally(()=>{pingWork=null;});
+ return pingWork;
+}
+async function pingOnce(){
+ mark('worker','ok','ativo');
+ const diag=(await call('mi.diagnose'))?.result??null;
+ lastDiagnosis=diag;
+ const current=await call('manual.get');
+ const token=current?.result?.token??'';
+ const res=token?await call('auth.session',{token}):null;
+ const authenticated=res?.ok===true&&res.result?.ok===true;
+ currentRole=authenticated?res.result?.role??null:null;
+ const admin=$('user-admin');
+ if(admin){admin.hidden=currentRole!=='super_admin';if(currentRole==='super_admin')void loadUsers();}
+ mark('http',diag?.http?.authenticated?'ok':diag?.http?.ok?'warn':'bad',diag?.http?.authenticated?'autenticado':diag?.http?.ok?'sessão recusada':'sem resposta');
+ mark('native',diag?.nativeHost?.ok?'ok':'warn',diag?.nativeHost?.ok?'respondendo':'indisponível');
+ mark('token',authenticated?'ok':token?'warn':'bad',authenticated?'validado':token?'não validado':'sem token');
+ setStatus(authenticated,authenticated?'ok':diag?.http?.ok?'warn':'bad',authenticated?'conectado ao serviço local':res?.error?.message??'sessão local indisponível');
+ const detail=$('service-detail');if(detail)detail.textContent=authenticated?'':res?.error?.message??'';
+ const out=$('stability-out');
+ if(out){const s=diag?.stability;out.textContent=s?'Fila: '+s.queueDepth+' · Eventos recentes: '+Object.entries(s.counts).map(([k,v])=>k+': '+v).join(' | '):'Sem diagnóstico disponível.';}
+ return authenticated;
 }
 
 let visionContextCurrent=null,visionOriginal=null;
@@ -266,13 +250,20 @@ async function flush() {
 }
 
 
+document.addEventListener('click',async e=>{
+ const button=e.target.closest?.('[data-open-seller]');
+ if(!button)return;
+ button.disabled=true;
+ try{const r=await call('seller.openPortal',{marketplace:button.dataset.openSeller});$('discover-out').textContent=r?.ok?'Painel de vendedor aberto. Confirme o login e clique em Detectar lojas.':r?.error?.message??'Não foi possível abrir o painel.';}
+ finally{button.disabled=false;}
+});
 async function discoverAccounts(scan){
  const buttons=[$('discover-accounts'),$('discover-scan')],out=$('discover-out');
  buttons.forEach(b=>b.disabled=true);out.textContent='Conferindo lojas autenticadas…';
  try{
   const r=await call('capture.discoverSellerTabs',{marketplace:$('discover-market').value,scan});
   if(!r?.ok){out.textContent=r?.error?.message||'Falha na descoberta.';return;}
-  out.textContent=(r.result.outcomes??[]).map(o=>(MP_LABEL[o.marketplace]||o.marketplace)+' · '+(o.accountHandle?o.accountHandle+' · ':'')+o.status+(o.officialSellerId?' · ID vendedor '+o.officialSellerId:'')+(o.message?' — '+o.message:'')).join(' | ')||'Nenhuma loja detectada.';
+  out.textContent=(r.result.outcomes??[]).map(o=>(MP_LABEL[o.marketplace]||o.marketplace)+' · '+(o.accountHandle?o.accountHandle+' · ':'')+o.status+(o.officialSellerId?' · ID vendedor '+o.officialSellerId:'')+(o.pagesScanned!==undefined?' · '+o.pagesSucceeded+'/'+o.pagesScanned+' páginas':'')+(o.message?' — '+o.message:'')).join(' | ')||'Nenhuma loja detectada.';
   await loadSyncAccounts();await loadRecentSyncBatches();
  }finally{buttons.forEach(b=>b.disabled=false);}
 }
@@ -305,7 +296,7 @@ async function syncAllAccounts() {
     const partial = outcomes.filter((item) => item.status === 'PARTIAL').length;
     const skipped = outcomes.filter((item) => item.status === 'SKIPPED').length;
     const failed = outcomes.filter((item) => item.status === 'FAILED').length;
-    out.textContent = `Lote ${batchId} · ${accounts?.length ?? outcomes.length} conta(s): ${completed} completa(s), ${partial} parcial(is), ${skipped} ignorada(s), ${failed} falha(s). Nenhuma sessão foi alternada.`;
+    out.textContent = `Lote ${batchId} · ${accounts?.length ?? outcomes.length} conta(s): ${completed} completa(s), ${partial} parcial(is), ${skipped} ignorada(s), ${failed} falha(s). Nenhuma sessão foi alternada.`+outcomes.map(o=>' | '+(MP_LABEL[o.marketplace]||o.marketplace)+': '+(o.message||o.scan?.error||o.scan?.stoppedReason||o.status)).join('');
     await loadRecentSyncBatches();
   } finally {
     button.disabled = false;
@@ -404,6 +395,17 @@ async function loadRecentSyncBatches() {
     const detail = document.createElement('span');
     detail.textContent = `${new Date(batch.requested_at).toLocaleString('pt-BR')} · ${batch.scope} · ${batch.status} · ${batch.id.slice(0, 8)}`;
     line.append(detail);
+    const inspect=document.createElement('button');inspect.type='button';inspect.className='tiny';inspect.textContent='Diagnóstico';line.append(inspect);
+    const explanation=document.createElement('p');explanation.className='hint';explanation.hidden=true;line.append(explanation);
+    inspect.addEventListener('click',async()=>{
+      explanation.hidden=false;explanation.textContent='Consultando páginas e falhas…';inspect.disabled=true;
+      try{
+        const r=await call('sync.list',{batchId:batch.id,compact:true,includePageRuns:false});
+        explanation.textContent=r?.ok?(r.result.accounts??[]).map(a=>a.marketplace+' · '+a.status+' · '+(a.pages_succeeded??0)+'/'+(a.pages_scanned??0)+' páginas · '+(a.error||a.stoppedReason||'sem erro informado')).join(' | ')||'Sem contas.':r?.error?.message||'Diagnóstico indisponível.';
+        const pages=await call('sync.list',{batchId:batch.id,pageLimit:30});
+        if(pages?.ok){const errors=(pages.result.pageRuns??[]).filter(p=>!p.ok||p.error).map(p=>p.page_kind+' '+(p.page_no??'')+': '+(p.error??'não confirmada'));if(errors.length)explanation.textContent+=' | '+errors.join(' | ');}
+      }finally{inspect.disabled=false;}
+    });
     if (['PARTIAL','FAILED'].includes(batch.status)) {
       const retry = document.createElement('button'); retry.type = 'button'; retry.className = 'tiny';
       retry.textContent = 'Repetir falhas'; retry.dataset.syncRetryBatch = batch.id;
@@ -478,6 +480,19 @@ async function toggleUserActive(row, button) {
   await loadUsers();
 }
 
+async function confirmSelectedSeller(){
+ const accountId=$('sync-account').value,out=$('discover-out');
+ if(!accountId){out.textContent='Selecione a loja detectada.';return;}
+ const r=await call('account.list',{});
+ const a=r?.result?.find?.(a=>a.id===accountId&&a.is_active);
+ if(!a){out.textContent='Conta indisponível.';return;}
+ if(a.verified_by_user){out.textContent='Loja já confirmada. Configure o Gemini na seção de diagnóstico visual.';return;}
+ if(!confirm('Confirma que a loja '+a.display_name+' pertence à sua operação?'))return;
+ const saved=await call('account.confirmDetected',{accountId,confirmed:true});
+ out.textContent=saved?.ok?'Loja confirmada. Ative o diagnóstico visual e o fallback API Gemini se desejar.':saved?.error?.message||'Confirmação não concluída.';
+ await loadSyncAccounts();
+}
+document.addEventListener('click',e=>{if(e.target.closest?.('#confirm-detected-seller'))void confirmSelectedSeller();});
 async function loadSyncAccounts() {
   const select = $('sync-account'); if (!select) return;
   const response = await call('account.list', {});
@@ -487,7 +502,7 @@ async function loadSyncAccounts() {
   if (!active.length) { const option = document.createElement('option'); option.value = ''; option.textContent = 'Nenhuma conta ativa cadastrada'; select.append(option); return; }
   for (const account of active) {
     const option = document.createElement('option'); option.value = account.id;
-    option.textContent = `${MP_LABEL[account.marketplace] || account.marketplace} · ${account.display_name}`; select.append(option);
+    option.textContent = `${MP_LABEL[account.marketplace] || account.marketplace} · ${account.display_name}${account.verified_by_user?'':' · confirmar'}`; select.append(option);
   }
 }
 

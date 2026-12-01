@@ -100,3 +100,11 @@ Administração > Saúde de conexão e descoberta automática de modelos. O oper
 - Otimização opcional reordena somente credenciais de mesma prioridade qualificadas pela taxa observada de respostas válidas e sucesso; não altera preços, limites ou modelos. Recuperação adaptativa amplia cooldown após falhas transitórias, não reenvia requisição de custo incerto.
 - Consenso numérico usa evidência local, não maioria. Feedback comercial por usuário/loja, último resultado por recomendação, recência, amostras mínimas e fontes da política de aprendizado. Agregados históricos não causais podem contextualizar prompts se a política estiver habilitada. Não retreina modelos nem prova aumento de vendas.
 - Testes com credenciais e ambiente do usuário continuam necessários.
+
+### 4.0.7 — Diagnóstico e autorrecuperação da extensão
+
+- Descoberta distingue página pública/de compras, ausência de painel de vendedor, login, desafio, content script indisponível e identidade não reconhecida. Botões abrem explicitamente os portais dos três marketplaces sem trocar sessões. Mercado Livre Negócios não é portal de vendedor.
+- Descoberta de porta e heartbeat compartilhados por ciclo, recuperação de sessão recusada, teste HTTP autenticado separado de disponibilidade do host nativo. Heartbeat autenticado com telemetria limitada a códigos e contagens. Painel Pré-Start & Diagnóstico exibe versão, última atividade, fila e eventos.
+- Outbox de captura persistido antes de enviar, removido após confirmação, com chave de recibo estável por captura/conta/método; reenvio pela fila existente e retomada de lotes pela reserva/progresso existentes. Não autoriza novas ações comerciais ou repetição automática de publicação de resultado incerto.
+- Eventos locais limitados a 300 registros recentes em até 7 dias, sem payload, token, URLs ou texto da página. Memória de até 100 impressões estruturais por conta/origem/tipo de página, janela de 30 dias, somente após captura e com aprendizado visual habilitado. Mudança de hash é sinal de revisão, não prova de quebra do extrator. Reutilização de regras validadas segue política anterior.
+- Atualize aplicativo e extensão juntos. Testes reais no Chrome/Edge e nas contas de vendedores continuam necessários.

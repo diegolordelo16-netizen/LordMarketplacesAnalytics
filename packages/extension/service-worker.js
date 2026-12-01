@@ -30,7 +30,69 @@ const LOCAL_PORT = PORT_RANGE.start;
 const PROTOCOL_VERSION = 1;
 const QUEUE_KEY = 'mi.queue';
 const SESSION_KEY = 'mi.session';
+const LAYOUT_OBS_KEY='mi.layoutObservations.v1';
+let layoutWork=Promise.resolve();
 const MAX_QUEUE = 500;
+const DIAG_KEY='mi.diagnostics.v1';
+const DIAG_CODES=new Set(['CONNECTED','DISCONNECTED','SESSION_REFRESHED','NATIVE_UNAVAILABLE','HTTP_UNAVAILABLE','CAPTURE_OK','CAPTURE_QUEUED','CONTENT_UNAVAILABLE','EMPTY_CAPTURE','IDENTITY_MISSING','CONTEXT_CHANGED','CAPTURE_FAILED','LAYOUT_OBSERVED','LAYOUT_CHANGED','SYNC_INTERRUPTED','QUEUE_RECOVERED','SELLER_PORTAL_REQUIRED']);
+let diagWork=Promise.resolve();
+function recordDiagnostic(code,meta={}){
+ if(!DIAG_CODES.has(code))return Promise.resolve();
+ const work=diagWork.then(async()=>{
+  const raw=(await chrome.storage.local.get(DIAG_KEY))[DIAG_KEY];
+  const history=Array.isArray(raw?.history)?raw.history.filter(e=>Date.now()-Date.parse(e.at)<7*86400000):[];
+  const event={at:new Date().toISOString(),code,...(['mercado_livre','shopee','amazon'].includes(meta.marketplace)?{marketplace:meta.marketplace}:{}),...(Number.isSafeInteger(meta.count)&&meta.count>=0?{count:Math.min(meta.count,100000)}:{})};
+  history.push(event);
+  await chrome.storage.local.set({[DIAG_KEY]:{history:history.slice(-300)}});
+ });
+ diagWork=work.catch(()=>{});return diagWork;
+}
+async function diagnosticSummary(){
+ const stored=await chrome.storage.local.get([DIAG_KEY,QUEUE_KEY]);
+ const history=Array.isArray(stored[DIAG_KEY]?.history)?stored[DIAG_KEY].history.filter(e=>DIAG_CODES.has(e.code)&&Date.now()-Date.parse(e.at)<7*86400000).slice(-300):[];
+ const counts={};for(const e of history)counts[e.code]=(counts[e.code]??0)+1;
+ return {counts,queueDepth:Array.isArray(stored[QUEUE_KEY])?stored[QUEUE_KEY].length:0,history:history.slice(-30).reverse(),windowDays:7};
+}
+function observeLayout(ctx){
+ const work=layoutWork.then(async()=>{
+  const old=(await chrome.storage.local.get(LAYOUT_OBS_KEY))[LAYOUT_OBS_KEY];
+  const rows=Array.isArray(old)?old.filter(x=>Date.now()-Date.parse(x.lastAt)<30*86400000):[];
+  const key=[ctx.accountId,ctx.origin,ctx.pageKind].join('|');
+  const previous=rows.find(x=>x.key===key);
+  const changed=!!previous&&previous.hash!==ctx.layoutHash;
+  const next={key,hash:ctx.layoutHash,count:changed?1:Math.min(1000000,(previous?.count??0)+1),lastAt:new Date().toISOString(),changes:Math.min(1000000,(previous?.changes??0)+Number(changed))};
+  await chrome.storage.local.set({[LAYOUT_OBS_KEY]:[...rows.filter(x=>x.key!==key),next].slice(-100)});
+  await recordDiagnostic(changed?'LAYOUT_CHANGED':'LAYOUT_OBSERVED',{marketplace:marketplaceOf(ctx.origin)});
+ });
+ layoutWork=work.catch(()=>{});return layoutWork;
+}
+function canContinueAfterCapture(result){return !result?.ok&&!result?.queued&&result?.error==='nenhum dado visível para capturar nesta página';}
+function captureDiagnostic(result){
+ if(result?.ok)return 'CAPTURE_OK';
+ if(result?.queued)return 'CAPTURE_QUEUED';
+ const e=String(result?.error??'').toLowerCase();
+ if(e.includes('identidade')||e.includes('conta não identificada'))return 'IDENTITY_MISSING';
+ if(e.includes('mudou')||e.includes('alterad'))return 'CONTEXT_CHANGED';
+ if(e.includes('nenhum dado visível'))return 'EMPTY_CAPTURE';
+ if(e.includes('sem captura disponível'))return 'CONTENT_UNAVAILABLE';
+ return 'CAPTURE_FAILED';
+}
+function sellerPageType(raw,marketplace){
+ try{
+  const u=new URL(raw),portal=new URL(SELLER_PORTALS[marketplace]);
+  if(u.protocol!=='https:'||u.username||u.password||u.port)return 'OTHER';
+  if(u.origin===portal.origin)return 'SELLER_PORTAL';
+  if(marketplaceOf(u.href)===marketplace)return 'BUYER_OR_PUBLIC';
+ }catch{}
+ return 'OTHER';
+}
+function discoveryFailure(marketplace,candidates,publicTabs,flags){
+ if(!candidates.length)return publicTabs?{status:'SELLER_PORTAL_REQUIRED',message:'Página de compras/pública aberta. Abra o painel de vendedor para identificar a loja.'}:{status:'NO_SELLER_TAB',message:'Nenhuma aba do painel de vendedor aberta.'};
+ if(flags.challenge)return {status:'CHALLENGE',message:'Conclua a verificação de segurança manualmente no painel de vendedor.'};
+ if(flags.login)return {status:'LOGIN_REQUIRED',message:'Entre na conta de vendedor no navegador.'};
+ if(flags.noContent===candidates.length)return {status:'CONTENT_UNAVAILABLE',message:'A extensão não recebeu resposta da página. Atualize a aba do vendedor após instalar a extensão.'};
+ return {status:'NOT_IDENTIFIED',message:'Abra uma área de leitura do painel de vendedor que exiba a identidade da loja.'};
+}
 
 let seq = 0;
 const nextId = () => `e${Date.now().toString(36)}-${(seq += 1).toString(36)}`;
@@ -77,7 +139,7 @@ async function healthAt(port) {
     const res = await fetchWithTimeout(`http://127.0.0.1:${port}/api/health`, { method: 'GET' }, 1200);
     if (!res.ok) return false;
     const body = await res.json();
-    return Boolean(body && body.ok);
+    return Boolean(body?.ok===true&&body.protocolVersion===1&&typeof body.version==='string');
   } catch {
     return false;
   }
@@ -87,7 +149,12 @@ async function healthAt(port) {
  * Descobre a porta do serviço: a conhecida primeiro, depois a faixa local.
  * O serviço só escuta em 127.0.0.1, então a busca não sai da máquina.
  */
-async function discoverPort() {
+let portDiscovery=null;
+async function discoverPort(){
+ if(!portDiscovery)portDiscovery=discoverPortOnce().finally(()=>{portDiscovery=null;});
+ return portDiscovery;
+}
+async function discoverPortOnce() {
   const known = await resolvePort();
   if (await healthAt(known)) return known;
   for (let port = PORT_RANGE.start; port <= PORT_RANGE.end; port += 1) {
@@ -128,25 +195,32 @@ async function syncSession(port, force = false) {
     if (!res.ok) return;
     const body = await res.json();
     const token = body?.result?.token;
-    if (token) await chrome.storage.local.set({ [SESSION_KEY]: { token, at: Date.now() } });
+    if (typeof token==='string'&&token&&body.result.port===target) {await chrome.storage.local.set({ [SESSION_KEY]: { token, at: Date.now() } });if(force)await recordDiagnostic('SESSION_REFRESHED');}
   } catch {
     /* serviço ainda não subiu: tenta no próximo ping */
   }
 }
 
-async function pingPrestart(extra = {}) {
+let heartbeatWork=null;
+async function pingPrestart(extra={}){
+ if(heartbeatWork)return heartbeatWork;
+ heartbeatWork=pingPrestartOnce(extra).finally(()=>{heartbeatWork=null;});
+ return heartbeatWork;
+}
+async function pingPrestartOnce(extra = {}) {
   try {
     const port = await discoverPort();
-    if (!port) return;
+    if (!port) {await recordDiagnostic('DISCONNECTED');return false;}
     await syncSession(port);
     const diag = await diagnoseLight(port);
+    const stability=await diagnosticSummary();
     const send = async () => {
       const token = await sessionToken();
       if (!token) return null;
       return fetchWithTimeout(`http://127.0.0.1:${port}/api/prestart/ping`, {
         method: 'POST', cache: 'no-store',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
-        body: JSON.stringify({version:chrome.runtime.getManifest().version,marketplace:extra.marketplace??'',tabTitle:extra.tabTitle??'',diagnosis:diag}),
+        body: JSON.stringify({version:chrome.runtime.getManifest().version,marketplace:extra.marketplace??'',tabTitle:extra.tabTitle??'',diagnosis:{...diag,stability:{counts:stability.counts,queueDepth:stability.queueDepth}}}),
       });
     };
     let res = await send();
@@ -154,9 +228,10 @@ async function pingPrestart(extra = {}) {
       await syncSession(port, true);
       res = await send();
     }
-    if (res?.ok) await learnPort(port);
+    if (res?.ok) {await learnPort(port);await recordDiagnostic('CONNECTED');return true;}
+    await recordDiagnostic('DISCONNECTED');return false;
   } catch {
-    // No authenticated heartbeat; the panel will display disconnected when stale.
+    await recordDiagnostic('DISCONNECTED');return false;
   }
 }
 
@@ -178,7 +253,7 @@ chrome.runtime.onInstalled.addListener(() => {
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === 'mi.heartbeat') void pingPrestart();
+  if (alarm.name === 'mi.heartbeat') void pingPrestart().then(ok=>{if(ok)void flushQueue().catch(()=>{});});
   if (alarm.name === 'mi.tasks') { void processDraftTasks(); void processPublishTasks(); }
   if (alarm.name === 'mi.sync') { void processScheduledSyncs(); void runDueCompetitorSchedule().catch(()=>{}); }
 });
@@ -202,7 +277,7 @@ chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
   if (info.status !== 'complete' || !tab?.url) return;
   const marketplace = marketplaceOf(tab.url);
   if (marketplace) {
-    void pingPrestart({ marketplace, tabTitle: tab.title ?? '' });
+    void pingPrestart({ marketplace:sellerPageType(tab.url,marketplace)==='SELLER_PORTAL'?marketplace:'', tabTitle:'' });
     void processDraftTasks();
     void processPublishTasks();
     void processScheduledSyncs();
@@ -306,9 +381,7 @@ async function callHttp(method, payload, timeoutMs=8000) {
   let res = await send(token);
   if (res.status === 401) {
     // O serviço troca de token a cada início: pede um novo e repete uma vez.
-    const stored = await chrome.storage.local.get(SESSION_KEY);
-    if (stored[SESSION_KEY]?.token) await chrome.storage.local.remove(SESSION_KEY);
-    await syncSession(port);
+    await syncSession(port,true);
     const fresh = await sessionToken();
     if (fresh && fresh !== token) res = await send(fresh);
   }
@@ -318,8 +391,9 @@ async function callHttp(method, payload, timeoutMs=8000) {
 
 /** Chama o serviço local com fallback automático. */
 async function callService(method, payload) {
+  let result;
   try {
-    return await callNative(method, payload);
+    result=await callNative(method,payload);
   } catch (nativeError) {
     try {
       return await callHttp(method, payload);
@@ -327,6 +401,10 @@ async function callService(method, payload) {
       throw new Error(`serviço local indisponível (${nativeError.message} | ${httpError.message})`);
     }
   }
+  if(!PUBLIC_METHODS.has(method)&&result?.error?.code==='UNAUTHORIZED'){
+    const port=await discoverPort();if(port){await syncSession(port,true);return callHttp(method,payload);}
+  }
+  return result;
 }
 
 let queueWork = Promise.resolve();
@@ -339,11 +417,18 @@ function withQueue(operation) {
 function enqueue(items) {
   return withQueue(async () => {
     const { [QUEUE_KEY]: queue = [] } = await chrome.storage.local.get(QUEUE_KEY);
-    if (queue.length + items.length > MAX_QUEUE) throw new Error('fila local cheia; envie as capturas pendentes');
-    await chrome.storage.local.set({ [QUEUE_KEY]: [...queue, ...items] });
+    const unique=items.filter(item=>!item.payload?.captureKey||!queue.some(q=>q.method===item.method&&q.payload?.accountId===item.payload.accountId&&q.payload?.captureKey===item.payload.captureKey));
+    if (queue.length + unique.length > MAX_QUEUE) throw new Error('fila local cheia; envie as capturas pendentes');
+    await chrome.storage.local.set({ [QUEUE_KEY]: [...queue, ...unique] });
   });
 }
 
+function acknowledgeCapture(item){
+ return withQueue(async()=>{
+  const queue=(await chrome.storage.local.get(QUEUE_KEY))[QUEUE_KEY]??[];
+  await chrome.storage.local.set({[QUEUE_KEY]:queue.filter(q=>!(q.method===item.method&&q.payload?.accountId===item.payload.accountId&&q.payload?.captureKey===item.payload.captureKey))});
+ });
+}
 function captureAccepted(response) {
   return response?.ok === true && response.result?.ok !== false;
 }
@@ -371,6 +456,7 @@ function flushQueue() {
       await chrome.storage.local.set({ [QUEUE_KEY]: queue });
       sent += 1;
     }
+    if(sent)await recordDiagnostic('QUEUE_RECOVERED',{count:sent});
     return { sent, left: queue.length };
   });
 }
@@ -478,6 +564,8 @@ async function captureTabCore(tabId, expected = {}, recovery=null) {
     return { ok: false, error: 'a conta, página ou filtros mudaram antes da captura' };
   }
   const now = new Date().toISOString();
+  // Stable per-capture receipt, including retries of a persisted queue item.
+  const captureKey=expected.captureKey??Array.from(crypto.getRandomValues(new Uint8Array(32)),v=>v.toString(16).padStart(2,'0')).join('');
   const payload = {
     marketplace: snapshot.marketplace,
     accountId: snapshot.accountId ?? null,
@@ -487,7 +575,7 @@ async function captureTabCore(tabId, expected = {}, recovery=null) {
     referenceAt: now,
     collectedAt: now,
     method: recovery?['vision',recovery.rule,recovery.ctx.layoutHash].join(':'):'content_script_dom',
-    ...(expected.captureKey ? { captureKey: expected.captureKey } : {}),
+    captureKey,
     ...(expected.spaFingerprint?{capturePageIdentity:expected.spaFingerprint}:{}),
     ...(expected.bindPageIdentity?{capturePageIdentity:[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([snapshot.spaPage??null,(snapshot.listings??[]).map(row=>String(row.listingId)).sort()]))))].map(v=>v.toString(16).padStart(2,'0')).join('')}:{}),
     ...(typeof snapshot.filterSignature==='string'?{filterSignature:snapshot.filterSignature}:{}),
@@ -512,22 +600,24 @@ async function captureTabCore(tabId, expected = {}, recovery=null) {
   if (payload.listings.length || payload.accountMetrics || payload.details.length || payload.chartPoints.length) pending.push({ method: 'capture.ingest', payload, account, queuedAt: now });
   if (customerVoice.length) pending.push({
     method: 'voc.ingestBatch',
-    payload: { accountId: payload.accountId, sourceClass: 'A_PRIMARY_UI', items: customerVoice, ...(expected.captureKey ? { captureKey: expected.captureKey, sourceUrl: payload.url, filterSignature:payload.filterSignature, ...(expected.spaFingerprint?{capturePageIdentity:expected.spaFingerprint}:{}) } : {}) },
+    payload: { accountId: payload.accountId, sourceClass: 'A_PRIMARY_UI', items: customerVoice, captureKey, sourceUrl: payload.url, filterSignature:payload.filterSignature, ...(expected.spaFingerprint?{capturePageIdentity:expected.spaFingerprint}:{}) },
     account, queuedAt: now,
   });
+  // Persist before any IPC write: a terminated MV3 worker leaves a recoverable outbox.
+  try{await enqueue(pending);}catch(error){return {ok:false,error:error.message,snapshot};}
   try {
     await ensureAccount(payload.marketplace, payload.accountId, snapshot);
     let captureResult = null;
     if (payload.listings.length || payload.accountMetrics || payload.details.length || payload.chartPoints.length) {
       captureResult = await callService('capture.ingest', payload);
-      if (!captureAccepted(captureResult)) return { ok: false, error: captureResult.error?.message ?? captureResult.result?.errors?.[0] ?? 'falha no serviço', res: captureResult };
-      pending.shift();
+      if (!captureAccepted(captureResult)) return { ok: false, queued:true,error: captureResult.error?.message ?? captureResult.result?.errors?.[0] ?? 'falha no serviço', res: captureResult };
+      await acknowledgeCapture(pending.shift());
     }
     let voiceResult = null;
     if (customerVoice.length) {
-      voiceResult = await callService('voc.ingestBatch', { accountId: payload.accountId, sourceClass: 'A_PRIMARY_UI', items: customerVoice, ...(expected.captureKey ? { captureKey: expected.captureKey, sourceUrl: payload.url, filterSignature:payload.filterSignature, ...(expected.spaFingerprint?{capturePageIdentity:expected.spaFingerprint}:{}) } : {}) });
-      if (!captureAccepted(voiceResult)) return { ok: false, error: voiceResult.error?.message ?? 'falha ao registrar avaliações/reclamações', res: voiceResult };
-      pending.shift();
+      voiceResult = await callService('voc.ingestBatch', { accountId: payload.accountId, sourceClass: 'A_PRIMARY_UI', items: customerVoice, captureKey, sourceUrl: payload.url, filterSignature:payload.filterSignature, ...(expected.spaFingerprint?{capturePageIdentity:expected.spaFingerprint}:{}) });
+      if (!captureAccepted(voiceResult)) return { ok: false, queued:true,error: voiceResult.error?.message ?? 'falha ao registrar avaliações/reclamações', res: voiceResult };
+      await acknowledgeCapture(pending.shift());
     }
     if(recovery&&['SEMANTIC_TABLE','SEMANTIC_GRID'].includes(recovery.rule)&&captureResult?.result?.runId){
       const ctx=recovery.ctx;
@@ -535,14 +625,17 @@ async function captureTabCore(tabId, expected = {}, recovery=null) {
     }
     return { ok: true, res: captureResult, voice: voiceResult, snapshot };
   } catch (err) {
-    try { await enqueue(pending); }
-    catch (error) { return { ok: false, error: error.message, snapshot }; }
     return { ok: false, queued: true, error: err.message, snapshot };
   }
 }
 
 // Central wrapper: manual, scheduled, listing and multi-area scans share the same recovery.
 async function captureTab(tabId,expected={}){
+ let result;
+ try{result=await captureTabWithRecovery(tabId,expected);if(result?.ok&&result.snapshot?.accountId){const ctx=await visualContext(tabId,false).catch(()=>null);if(ctx&&ctx.accountId===result.snapshot.accountId&&ctx.url===result.snapshot.url&&ctx.filterSignature===result.snapshot.filterSignature&&ctx.pageKind===result.snapshot.pageKind){const policy=await callService('capture.vision.lookup',{accountId:ctx.accountId,origin:ctx.origin,pageKind:ctx.pageKind,layoutHash:ctx.layoutHash}).catch(()=>null);if(policy?.ok&&policy.result?.enabled)await observeLayout(ctx);}}return result;}
+ finally{await recordDiagnostic(captureDiagnostic(result),{marketplace:result?.snapshot?.marketplace});}
+}
+async function captureTabWithRecovery(tabId,expected={}){
  const captured=await captureTabCore(tabId,expected);
  if(captured.error==='nenhum dado visível para capturar nesta página'){
   try{
@@ -1038,6 +1131,10 @@ async function captureAuthorizedAreas(sourceTabId, requestedMaxPages = 8, option
       seen.add(keyOf(currentUrl));
       const duplicate = queue.findIndex((item) => item.key === keyOf(currentUrl));
       if (duplicate >= 0) queue.splice(duplicate, 1);
+    } else if(canContinueAfterCapture(firstCapture)){
+      unsupportedLinks=true;seen.add(keyOf(currentUrl));
+      const duplicate=queue.findIndex(item=>item.key===keyOf(currentUrl));if(duplicate>=0)queue.splice(duplicate,1);
+      stoppedReason='página inicial sem dados reconhecidos; continuando nas áreas autorizadas';
     } else {
       if (!queue.some((item) => item.key === keyOf(currentUrl))) {
         if (queue.length >= 500) queue.pop();
@@ -1046,7 +1143,7 @@ async function captureAuthorizedAreas(sourceTabId, requestedMaxPages = 8, option
       stoppedReason = 'captura da página inicial falhou; retome antes de navegar para outras áreas';
     }
     enqueuePageLinks(initialInfo, currentUrl);
-    if (!(await persistProgress()) || (!firstCapture.ok && (!firstCapture.queued || options.logicalBatchId))) {
+    if (!(await persistProgress()) || (!firstCapture.ok && !canContinueAfterCapture(firstCapture) && (!firstCapture.queued || options.logicalBatchId))) {
       return { ok: pages.some((page) => page.ok), marketplace, pagesScanned: pages.length, pagesSucceeded: pages.filter((page) => page.ok).length, pagesQueued: pages.filter((page) => page.queued).length, pendingPages: queue.length, areas: [...new Set(pages.map((page) => page.pageKind))], stoppedReason, progressError, pages };
     }
   } else {
@@ -1170,11 +1267,14 @@ async function captureAuthorizedAreas(sourceTabId, requestedMaxPages = 8, option
         queue.shift();
         enqueuePageLinks(info, currentTarget);
         stoppedReason = queue.length ? 'há mais áreas autorizadas visíveis ou o limite de páginas foi atingido' : 'todas as áreas autorizadas visíveis foram percorridas';
+      } else if(canContinueAfterCapture(captured)){
+        unsupportedLinks=true;seen.add(item.key);queue.shift();enqueuePageLinks(info,currentTarget);
+        stoppedReason='área sem dados reconhecidos; continuando nas demais áreas autorizadas';
       } else {
         stoppedReason = 'captura da página falhou; a URL permaneceu na fila para nova tentativa';
       }
       if (!(await persistProgress())) break;
-      if (!captured.ok && (!captured.queued || options.logicalBatchId)) break;
+      if (!captured.ok && !canContinueAfterCapture(captured) && (!captured.queued || options.logicalBatchId)) break;
       if (queue.length && canCapture(new URL(queue[0].url))) await new Promise((resolve) => setTimeout(resolve, 900));
     }
     if (queue.length && !canCapture(new URL(queue[0].url))) stoppedReason = `limite de segurança de ${maxPages} páginas atingido`;
@@ -1350,7 +1450,8 @@ async function discoverAndScanSellerTabs(input={}){
  try{
   const selected=selection==='ALL'?Object.keys(SELLER_PORTALS):[selection],outcomes=[],identities=new Map(),ambiguous=new Set(),tabs=await chrome.tabs.query({});
   for(const marketplace of selected){
-   const candidates=tabs.filter(tab=>{try{return tab.id&&new URL(tab.url).origin===new URL(SELLER_PORTALS[marketplace]).origin;}catch{return false;}}).slice(0,30);
+   const candidates=tabs.filter(tab=>tab.id&&sellerPageType(tab.url,marketplace)==='SELLER_PORTAL').slice(0,30);
+   const publicTabs=tabs.filter(tab=>sellerPageType(tab.url,marketplace)==='BUYER_OR_PUBLIC').length;
    // Only explicit single-marketplace requests may open a new portal.
    if(!candidates.length&&selection!=='ALL'){
     const tab=await chrome.tabs.create({url:SELLER_PORTALS[marketplace],active:true});
@@ -1359,9 +1460,12 @@ async function discoverAndScanSellerTabs(input={}){
      const current=await chrome.tabs.get(tab.id).catch(()=>null);if(current)candidates.push(current);
     }
    }
-   let recognized=0;
+   let recognized=0;const flags={challenge:false,login:false,noContent:0};
    for(const tab of candidates){
-    const first=detectedSellerIdentity(tab,await chrome.tabs.sendMessage(tab.id,{type:'MI_CAPTURE_PAGE_INFO'}).catch(()=>null),marketplace);
+    const info=await chrome.tabs.sendMessage(tab.id,{type:'MI_CAPTURE_PAGE_INFO'}).catch(()=>null);
+    if(!info)flags.noContent++;
+    flags.challenge ||= info?.challenge===true;flags.login ||= info?.loginRequired===true;
+    const first=detectedSellerIdentity(tab,info,marketplace);
     if(!first)continue;
     const current=await chrome.tabs.get(tab.id).catch(()=>null);
     const second=current&&detectedSellerIdentity(current,await chrome.tabs.sendMessage(tab.id,{type:'MI_CAPTURE_PAGE_INFO'}).catch(()=>null),marketplace);
@@ -1371,7 +1475,7 @@ async function discoverAndScanSellerTabs(input={}){
     if(prior&&(prior.accountHandle!==first.accountHandle||(prior.officialSellerId&&first.officialSellerId&&prior.officialSellerId!==first.officialSellerId))){ambiguous.add(first.accountId);continue;}
     identities.set(first.accountId,prior?.officialSellerId?prior:first);
    }
-   if(!recognized)outcomes.push({marketplace,status:'NOT_IDENTIFIED',message:'Nenhuma conta de vendedor identificada. Abra o painel autenticado e tente novamente.'});
+   if(!recognized){const failure=discoveryFailure(marketplace,candidates,publicTabs,flags);outcomes.push({marketplace,...failure});if(failure.status==='SELLER_PORTAL_REQUIRED')await recordDiagnostic('SELLER_PORTAL_REQUIRED',{marketplace});}
   }
   const known=await callService('account.list',{});
   if(!known?.ok||!Array.isArray(known.result))throw Error('cadastro local indisponível');
@@ -1392,7 +1496,7 @@ async function discoverAndScanSellerTabs(input={}){
     if(!batch?.ok||!batch.result?.batchId)throw Error(batch?.error?.message||'lote recusado');
     const result=await syncAllOpenSellerTabs(batch.result.batchId,50);
     const outcome=result.outcomes?.find(o=>o.accountId===accountId);
-    outcomes.push({...identity,status:outcome?.status??'PARTIAL',batchId:batch.result.batchId});
+    outcomes.push({...identity,status:outcome?.status??'PARTIAL',batchId:batch.result.batchId,message:outcome?.message??outcome?.scan?.error??outcome?.scan?.stoppedReason,pagesScanned:outcome?.scan?.pagesScanned??0,pagesSucceeded:outcome?.scan?.pagesSucceeded??0});
    }catch(e){outcomes.push({...identity,status:'FAILED',message:String(e?.message||e).slice(0,200)});}
   }
   return {outcomes,detected:identities.size,neverSwitchesAccounts:true};
@@ -1470,7 +1574,7 @@ async function syncAllOpenSellerTabs(batchId, requestedMaxPages = 6) {
     const status = !scan.ok ? (succeeded>0?'PARTIAL':'FAILED') : succeeded === pages && Number(scan.pendingPages ?? 0) === 0 && !scan.unsupportedLinks ? 'COMPLETED' : succeeded > 0 ? 'PARTIAL' : 'FAILED';
     const result = await callService('sync.completeAccount', { batchId, accountId: account.account_id, leaseToken, status, pagesScanned: pages, pagesSucceeded: succeeded, ...(status === 'COMPLETED' ? {} : { error: scan.error ?? scan.stoppedReason }) });
     if (!captureAccepted(result)) throw new Error(result?.error?.message ?? 'resultado da coleta não confirmado');
-    outcomes.push({ accountId: account.account_id, marketplace: account.marketplace, status, scan, result });
+    outcomes.push({ accountId: account.account_id, marketplace: account.marketplace, status, scan, result, message:scan.error??scan.stoppedReason });
     notifyProgress({ current: outcomes.length, total: accounts.length, accountId: account.account_id, marketplace: account.marketplace, status, pagesScanned: pages, pagesSucceeded: succeeded, message: `Conta processada: ${status}.` });
   }
   const result = { ok: outcomes.some((outcome) => outcome.status === 'COMPLETED' || outcome.status === 'PARTIAL'), batchId, outcomes, accountSwitching: false, note: 'nenhuma sessão foi trocada; contas sem aba correspondente foram puladas' };
@@ -1490,6 +1594,7 @@ async function processScheduledSyncs() {
     await syncAllOpenSellerTabs(batchId, 50);
   } catch {
     // A coleta pode ser retomada após expiração da reserva.
+    await recordDiagnostic('SYNC_INTERRUPTED');
   } finally {
     processingScheduledSyncs = false;
   }
@@ -1512,9 +1617,14 @@ async function diagnose() {
     report.http.error = `nenhuma porta respondeu entre ${PORT_RANGE.start} e ${PORT_RANGE.end}`;
   }
   report.token = Boolean(await sessionToken());
-  if (!report.token && report.http.ok) {
+  report.http.authenticated=false;
+  if(report.http.ok){
     await syncSession(port);
-    report.token = Boolean(await sessionToken());
+    const check=async()=>{const token=await sessionToken();if(!token)return null;return fetchWithTimeout(`http://127.0.0.1:${port}/api/prestart/extension`,{headers:{authorization:`Bearer ${token}`},cache:'no-store'},2000).catch(()=>null);};
+    let checked=await check();
+    if(checked?.status===401){await syncSession(port,true);checked=await check();}
+    report.http.authenticated=checked?.ok===true;
+    report.token=Boolean(await sessionToken());
   }
   return report;
 }
@@ -2032,10 +2142,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sendResponse({ ok: true, result: await captureListingPages(tab.id, message.payload?.maxPages ?? 5) });
         return;
       }
+      if(message.method==='seller.openPortal'){
+        const marketplace=message.payload?.marketplace;if(!Object.hasOwn(SELLER_PORTALS,marketplace))throw Error('marketplace inválido');
+        const existing=(await chrome.tabs.query({})).find(t=>t.id&&sellerPageType(t.url,marketplace)==='SELLER_PORTAL');
+        if(existing){await chrome.tabs.update(existing.id,{active:true});if(existing.windowId!==undefined)await chrome.windows.update(existing.windowId,{focused:true}).catch(()=>{});}else await chrome.tabs.create({url:SELLER_PORTALS[marketplace],active:true});
+        sendResponse({ok:true});return;
+      }
       if (message.method === 'mi.diagnose') {
-        const result=await diagnose();
         await pingPrestart();
-        sendResponse({ ok: true, result });
+        const result=await diagnose();
+        sendResponse({ ok: true, result:{...result,stability:await diagnosticSummary()} });
         return;
       }
       if (message.method === 'queue.flush') {
