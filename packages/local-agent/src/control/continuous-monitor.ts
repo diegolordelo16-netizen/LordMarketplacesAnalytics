@@ -22,7 +22,7 @@ export function monitorStatus(db:LocalDatabase){
  return {...config,last:last?{id:last.id,at:last.at,status:last.status,report:JSON.parse(last.report_json)}:null};
 }
 /** Caller verifies authorization of the schedule owner. No remote repair or write. */
-export function runMonitor(db:LocalDatabase,secrets:SecretStore,source:'MANUAL'|'SCHEDULED',actor:string,now=new Date()){
+export function runMonitor(db:LocalDatabase,secrets:SecretStore,source:'MANUAL'|'SCHEDULED',actor:string,now=new Date(),correlationId:string|null=null){
  return db.transaction(()=>{
   const config=readMonitor(db),at=now.toISOString();
   if(source==='SCHEDULED'){
@@ -38,6 +38,9 @@ export function runMonitor(db:LocalDatabase,secrets:SecretStore,source:'MANUAL'|
    const anchor=db.row<{value_json:string}>("SELECT value_json FROM settings WHERE key='lord_control:audit_monitor_anchor'");
    try{
     const old=anchor?auditCheckpointSchema.parse(JSON.parse(anchor.value_json)):null;
+    const previousSeal=db.row<{id:number}>("SELECT id FROM audit_log WHERE action='CONTROL_MONITOR_RUN' AND json_extract(after_json,'$.throughId') IS NOT NULL LIMIT 1");
+    if(!old&&previousSeal){audit={status:'CRITICAL',throughId:null,detail:'Selo anterior ausente; restaure a evidência externa antes de prosseguir.'};}
+    else {
     const checked=old?verifyAuditCheckpoint(db,secrets,old):null;
     if(checked&&!checked.valid){
      audit={status:'CRITICAL',throughId:old!.throughId,detail:checked.reason};
@@ -45,6 +48,7 @@ export function runMonitor(db:LocalDatabase,secrets:SecretStore,source:'MANUAL'|
      const next=createAuditCheckpoint(db,secrets,'local_monitor');
      db.db.prepare("INSERT INTO settings(key,value_json,updated_at,updated_by) VALUES('lord_control:audit_monitor_anchor',?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at,updated_by=excluded.updated_by").run(JSON.stringify(next),at,actor);
      audit={status:old?'OK':'BASELINE_CREATED',throughId:next.throughId,detail:old?'Prefixo anterior verificado; novo selo local criado.':'Primeiro selo local; não comprova integridade anterior.'};
+    }
     }
    }catch{
     audit={status:'WARNING',throughId:null,detail:'Não foi possível verificar ou ampliar o selo; preserve a evidência e confira o limite de eventos.'};
@@ -55,7 +59,7 @@ export function runMonitor(db:LocalDatabase,secrets:SecretStore,source:'MANUAL'|
   const row=db.db.prepare('INSERT INTO control_monitor_runs(at,source,initiator_user_id,policy_revision,status,report_json) VALUES(?,?,?,?,?,?)').run(at,source,actor,config.revision,status,JSON.stringify(report));
   const id=Number(row.lastInsertRowid);
   db.db.prepare('DELETE FROM control_monitor_runs WHERE id IN (SELECT id FROM control_monitor_runs ORDER BY id DESC LIMIT -1 OFFSET ?)').run(config.policy.retainRuns);
-  db.db.prepare('INSERT INTO audit_log(at,actor_user_id,actor_role,action,entity,entity_id,result,after_json) VALUES(?,?,?,?,?,?,?,?)').run(at,source==='MANUAL'?actor:null,source==='MANUAL'?'super_admin':null,'CONTROL_MONITOR_RUN','monitor',String(id),status,JSON.stringify({source,initiatorUserId:actor,technicalExecutor:report.technicalExecutor,auditStatus:audit.status,throughId:audit.throughId}));
+  db.db.prepare('INSERT INTO audit_log(at,actor_user_id,actor_role,action,entity,entity_id,result,after_json,correlation_id) VALUES(?,?,?,?,?,?,?,?,?)').run(at,source==='MANUAL'?actor:null,source==='MANUAL'?'super_admin':null,'CONTROL_MONITOR_RUN','monitor',String(id),status,JSON.stringify({source,initiatorUserId:actor,technicalExecutor:report.technicalExecutor,auditStatus:audit.status,throughId:audit.throughId}),correlationId);
   return {ran:true as const,id,at,status,report};
  });
 }
