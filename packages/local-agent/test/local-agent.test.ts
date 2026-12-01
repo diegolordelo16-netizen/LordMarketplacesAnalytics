@@ -155,6 +155,9 @@ describe('Growth E25 — matriz de portfólio',()=>{
     const report=await call('growth.portfolio.report',{accountId,end});
     expect(report.ok).toBe(true);
     expect(report.result).toMatchObject({status:'AVAILABLE',totalGroups:1,coverageVerified:false,rows:[{id:'product:'+product.id,classification:'GROWTH_AND_MARGIN',listingCount:2,observedListings:2,reconciledListings:2,previousOrders:20,currentOrders:30,growthPct:50,profitCents:60000}]});
+    const detail={accountId,end,groupId:'product:'+product.id,expectedRevision:(saved.result as {revision:string}).revision,offset:1,limit:1};
+    expect((await call('growth.portfolio.evidence',detail)).result).toMatchObject({total:2,offset:1,evidence:[{listingId:'portfolio-l2',financeSource:'F_USER_INPUT'}]});
+    expect((await call('growth.portfolio.evidence',{...detail,accountId:other})).ok).toBe(false);
     expect((await call('growth.portfolio.report',{accountId:other,end})).result).toMatchObject({status:'DISABLED',rows:[]});
     expect((await call('growth.portfolio.report',{accountId,end},false)).ok).toBe(false);
     expect(db.row("SELECT actor_user_id FROM audit_log WHERE account_id=? AND action='GROWTH_PORTFOLIO_POLICY'",accountId)).toMatchObject({actor_user_id:expect.any(String)});
