@@ -414,6 +414,7 @@ async function readCaptureWithVision(tabId,info,virtualized=false){
  const args={type:'MI_CAPTURE_REQUEST',accountId:info.accountId,url:info.url,filterSignature:info.filterSignature,spaPage:info.spaPagination?.page,...(virtualized?{virtualized:true}:{})};
  const ordinary=await chrome.tabs.sendMessage(tabId,args).catch(()=>null);
  if(!ordinary?.ok||ordinary.snapshot?.pageKind!=='seller_listings'||ordinary.snapshot.listings?.length)return ordinary;
+ if(info.loginRequired||info.challenge||info.coverageWarnings?.includes('FILTRO_NAO_RECONHECIDO'))return ordinary;
  try{
   const ctx=await prepareVisualFallback(tabId,false);
   if(!ctx||ctx.accountId!==info.accountId||ctx.url!==info.url||ctx.filterSignature!==info.filterSignature)return ordinary;
@@ -424,14 +425,16 @@ async function readCaptureWithVision(tabId,info,virtualized=false){
   const matches=[];
   for(const profile of preferred){
    const first=await chrome.tabs.sendMessage(tabId,{...args,virtualized:false,visionProfile:profile}).catch(()=>null);
-   if(first?.ok&&first.snapshot?.listings?.length&&first.snapshot.visionProfile===profile)matches.push(profile);
+   if(first?.ok&&first.snapshot?.listings?.length&&first.snapshot.visionProfile===profile)matches.push({profile,listings:first.snapshot.listings});
   }
   // A native table with role=grid can match both; refuse ambiguous selector profiles.
   if(matches.length!==1)return ordinary;
-  const profile=matches[0],after=await visualContext(tabId,false);
+  const {profile,listings:preview}=matches[0],after=await visualContext(tabId,false);
   if(after.accountId!==ctx.accountId||after.url!==ctx.url||after.filterSignature!==ctx.filterSignature||after.layoutHash!==ctx.layoutHash)return ordinary;
   const recovered=await chrome.tabs.sendMessage(tabId,{...args,visionProfile:profile}).catch(()=>null);
   if(!recovered?.ok||!recovered.snapshot?.listings?.length||recovered.snapshot.visionProfile!==profile)return ordinary;
+  const recoveredById=new Map(recovered.snapshot.listings.map(row=>[String(row.listingId),JSON.stringify(row)]));
+  if(recoveredById.size!==recovered.snapshot.listings.length||preview.some(row=>recoveredById.get(String(row.listingId))!==JSON.stringify(row))||(!virtualized&&preview.length!==recoveredById.size))return ordinary;
   return {...recovered,visionRecovery:{ctx,rule:profile}};
  }catch{return ordinary;}
 }
