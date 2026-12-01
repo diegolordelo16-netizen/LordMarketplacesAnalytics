@@ -2198,11 +2198,41 @@ function renderNav() {
       <span class="nav-icon" aria-hidden="true">${view.icon === '↗' ? '<span class="icon-trend">→</span>' : view.icon}</span><span>${esc(view.label)}</span>
     </button>`;
   };
-  nav.innerHTML = `<div class="nav-label">Painel</div>${PRIMARY_VIEWS.map(item).join('')}
+  nav.innerHTML = `<div id="nav-groups"><div class="nav-label">Painel</div>${PRIMARY_VIEWS.map(item).join('')}
     <div class="nav-label nav-label-modules">Módulos</div>
     ${groups.map(([label, keys]) => `<details class="nav-group" data-group="${esc(label)}" ${openGroups.has(label) || keys.includes(state.view) ? 'open' : ''}>
       <summary>${esc(label)}</summary><div>${keys.map(item).join('')}</div>
-    </details>`).join('')}`;
+    </details>`).join('')}</div>
+    <div id="nav-results" hidden>
+      <p id="nav-search-status" class="nav-search-status" role="status"></p>
+      <div id="nav-result-items"></div>
+    </div>`;
+  filterNav();
+}
+
+function filterNav() {
+  const normalize = value => value.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('pt-BR');
+  const query = normalize($('#nav-search').value).trim();
+  const groups = $('#nav-groups');
+  const results = $('#nav-results');
+  groups.hidden = Boolean(query);
+  results.hidden = !query;
+  if (!query) return;
+
+  const terms = query.split(/\s+/);
+  const nameMatches = [];
+  const groupMatches = [];
+  for (const button of groups.querySelectorAll('.nav-item')) {
+    const name = normalize(VIEWS[button.dataset.view].label);
+    const group = button.closest('[data-group]')?.dataset.group || '';
+    if (terms.every(term => name.includes(term))) nameMatches.push(button);
+    else if (terms.every(term => (name + ' ' + normalize(group)).includes(term))) groupMatches.push(button);
+  }
+  const matches = [...nameMatches, ...groupMatches];
+  $('#nav-search-status').textContent = matches.length
+    ? `${matches.length} ${matches.length === 1 ? 'funcionalidade encontrada' : 'funcionalidades encontradas'}`
+    : 'Nenhuma funcionalidade encontrada.';
+  $('#nav-result-items').replaceChildren(...matches.map(button => button.cloneNode(true)));
 }
 
 let viewRenderSequence = 0;
@@ -3155,6 +3185,7 @@ const ACTIONS = {
   nav: (d) => {
     if (!Object.hasOwn(VIEWS, d.view)) return;
     state.view = d.view;
+    $('#nav-search').value = '';
     $('.nav-toggle').setAttribute('aria-expanded', 'false');
     renderNav();
     renderView();
@@ -4311,6 +4342,21 @@ async function bootAccountSelector() {
 // ------------------------------------------------------------------ boot
 async function boot() {
   renderNav();
+  const search = $('#nav-search');
+  search.addEventListener('input', filterNav);
+  search.addEventListener('keydown', event => {
+    if (event.isComposing || !search.value.trim()) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      search.value = '';
+      filterNav();
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      $('#nav-result-items .nav-item')?.click();
+    }
+  });
   const menu = $('.nav-toggle');
   menu.addEventListener('click', () => menu.setAttribute('aria-expanded', menu.getAttribute('aria-expanded') === 'false' ? 'true' : 'false'));
   document.addEventListener('keydown', event => {
