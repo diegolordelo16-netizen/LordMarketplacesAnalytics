@@ -1824,13 +1824,20 @@ const ACTIONS = {
     if(!confirm('Salvar política de portfólio?'))return;
     await api('growth.portfolio.set',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,policy,confirmed:true});portfolioOffset=0;toast('Política registrada.');if(e.isConnected)await renderView();
   },
-  'portfolio-evidence':async(d,button)=>{
+  'portfolio-evidence':async d=>{
     if(d.account!==state.accountId)throw Error('Loja mudou');
-    const result=await api('growth.portfolio.evidence',{accountId:d.account,groupId:d.group,end:d.end,expectedRevision:d.revision,offset:Number(d.offset),limit:50});
-    const root=button.closest('[data-portfolio-evidence]');if(!root?.isConnected)return;
-    root.querySelector('pre').textContent=JSON.stringify(result.evidence,null,2);
-    button.dataset.offset=String(Number(d.offset)+result.evidence.length);
-    button.disabled=Number(button.dataset.offset)>=result.total;
+    const button=[...document.querySelectorAll('[data-act="portfolio-evidence"]')].find(el=>el.dataset===d);
+    if(!button||button.disabled)return;
+    const root=button.closest('[data-portfolio-evidence]');if(!root)return;
+    button.disabled=true;
+    try{
+      const offset=Number(d.offset);
+      const result=await api('growth.portfolio.evidence',{accountId:d.account,groupId:d.group,end:d.end,expectedRevision:d.revision,offset,limit:50});
+      if(!root.isConnected)return;
+      root.querySelector('pre').textContent=JSON.stringify(result.evidence,null,2);
+      d.offset=String(offset+result.evidence.length);
+      button.disabled=Number(d.offset)>=result.total||result.evidence.length===0;
+    }catch(error){button.disabled=false;throw error;}
   },
   'portfolio-filter':async()=>{portfolioEnd=$('#portfolio-end').value;portfolioOffset=0;await renderView();},
   'portfolio-prev':async()=>{portfolioOffset=Math.max(0,portfolioOffset-50);await renderView();},
