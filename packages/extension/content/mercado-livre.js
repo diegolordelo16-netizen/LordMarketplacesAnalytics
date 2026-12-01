@@ -489,6 +489,13 @@
    * nativa por anúncio. Sem formulário inequívoco ou mensagem positiva, não declara sucesso.
    */
   let budgetDocumentNonce=null;
+  async function requestFinalBrowserClick(kind,id){
+    if(typeof id!=='string'||!id||document.visibilityState!=='visible')throw Error('autorização ou aba inválida antes do clique');
+    const response=await chrome.runtime.sendMessage({type:'MI_FINAL_BROWSER_CLICK',kind,id});
+    const expiry=Date.parse(response?.result?.expiresAt);
+    if(!response?.ok||response.result?.allowed!==true||response.result.executionId!==id||!Number.isFinite(expiry)||expiry<=Date.now())throw Error('clique final bloqueado pelo serviço');
+  }
+
   const consumedBudgetGrants=new Set();
   function campaignBudgetContext(campaignRef){
     if(location.origin!=='https://vendedores.mercadolivre.com.br'||currentPageKind()!=='seller_ads'||window.MI_DOM.hasChallenge(document)||document.querySelector('input[type="password"],form[action*="login"],form[action*="signin"]'))throw Error('abra a publicidade autenticada sem desafio');
@@ -595,7 +602,10 @@
       await new Promise(resolve=>setTimeout(resolve,300));
       const ready=read();
       if(!same(ready)||ready.field!==again.field||ready.button!==again.button||ready.budgetCents!==grant.targetCents||ready.campaignStatus!==grant.targetStatus||ready.roasTargetHundredths!==grant.targetRoas||!ready.field.checkValidity()||ready.button.disabled||ready.button.getAttribute('aria-disabled')==='true')throw Error('valor ou controle não permaneceu verificável; revise manualmente');
-      ready.button.click();
+      await requestFinalBrowserClick('CAMPAIGN',grant.id);
+      const final=read();
+      if(!same(final)||final.field!==ready.field||final.button!==ready.button||final.budgetCents!==grant.targetCents||final.campaignStatus!==grant.targetStatus||final.roasTargetHundredths!==grant.targetRoas||!final.field.checkValidity()||final.button.disabled||final.button.getAttribute('aria-disabled')==='true')throw Error('contexto mudou após revalidação');
+      final.button.click();
       return {outcome:'NEEDS_VERIFICATION',clicked:true,message:'controle de salvar acionado. Confira a campanha antes de qualquer nova tentativa.'};
     }catch(error){return {outcome:touched?'NEEDS_VERIFICATION':'FAILED',message:String(error?.message||error).slice(0,1000)};}
   }
@@ -710,8 +720,11 @@
           ? {listingIds:before.listings.map(row=>row.listingId),filterSignature:filters.signature,
             spaPage:window.MI_DOM.spaPaginationState?.(document)?.page}
           : null;
+        await requestFinalBrowserClick('LISTING',grant.id);
+        const final=listingOperationContext(g.action,g.externalListingId,g.variationId);
+        if(!baselineMatches(final)||final.button!==again.button)throw Error('contexto mudou após revalidação');
         const existing=new Set(duplicateMessages());
-        touched=true;again.button.click();
+        touched=true;final.button.click();
         const receipt=await readDuplicateReceipt(g.externalListingId,existing);
         const duplicateReceipt=receipt&&visibleAccountIdentity().accountId===g.accountId?receipt:null;
         return {outcome:'NEEDS_VERIFICATION',clicked:true,baseline,...(duplicateReceipt?{duplicateReceipt}:{}),message:'controle de duplicação acionado; revise eventual diálogo. Não repetir automaticamente.'};
@@ -730,7 +743,10 @@
       await new Promise(resolve=>setTimeout(resolve,300));
       const ready=listingOperationContext(g.action,g.externalListingId,g.variationId,true);
       if(!contextMatches(ready)||ready.button!==again.button||Object.entries(wanted).some(([k,v])=>ready.fields[k]!==again.fields[k]||ready.values[k]!==v||!ready.fields[k].checkValidity())||ready.button.disabled||ready.button.getAttribute('aria-disabled')==='true')throw Error('dados finais ou controle de salvar divergiram; revise manualmente');
-      ready.button.click();
+      await requestFinalBrowserClick('LISTING',grant.id);
+      const final=listingOperationContext(g.action,g.externalListingId,g.variationId,true);
+      if(!contextMatches(final)||final.button!==ready.button||Object.entries(wanted).some(([k,v])=>final.fields[k]!==ready.fields[k]||final.values[k]!==v||!final.fields[k].checkValidity())||final.button.disabled||final.button.getAttribute('aria-disabled')==='true')throw Error('contexto mudou após revalidação');
+      final.button.click();
       return {outcome:'NEEDS_VERIFICATION',clicked:true,message:'controle de variação acionado. Confira o resultado antes de qualquer nova tentativa.'};
     }catch(error){return {outcome:touched?'NEEDS_VERIFICATION':'FAILED',message:String(error?.message||error).slice(0,1000)};}
   }
@@ -752,7 +768,10 @@
     const summary = task.kind === 'edit_title' ? `novo título: ${item.title}` : `acréscimo à descrição: ${item.description_additions}`;
     const prompt = `PUBLICAÇÃO AUTORIZADA\nAnúncio: ${externalListingId}\nMarketplace: mercado_livre\nAção: ${summary}\nBotão: ${control.label}\n\nConfirma que deseja clicar neste botão e salvar a alteração agora?`;
     if (typeof window.confirm !== 'function' || !window.confirm(prompt)) return { ok: false, cancelled: true, externalListingId, message: 'publicação cancelada pelo usuário', clicked: false };
-    if (currentExternalListingId() !== externalListingId) throw new Error('o anúncio mudou antes do clique final');
+    if (currentExternalListingId() !== externalListingId||visibleAccountIdentity().accountId!==item.account_id) throw new Error('a loja ou anúncio mudou antes do clique final');
+    await requestFinalBrowserClick('PUBLISH',message.approvalId);
+    const finalControl=findExplicitSaveControl();
+    if(!hasAuthenticatedSellerEditForm()||document.visibilityState!=='visible'||currentExternalListingId()!==externalListingId||visibleAccountIdentity().accountId!==item.account_id||finalControl?.element!==control.element||finalControl?.label!==control.label||readTaskField(titleSelectors)!==current.title||readTaskField(descriptionSelectors)!==current.description)throw Error('formulário mudou depois da revalidação');
     const existingMessages = new Set(Array.from(document.querySelectorAll('[role="alert"], [aria-live="polite"], [class*="snackbar"], [class*="toast"], [data-testid*="success"]'))
       .filter((element) => window.MI_DOM.isVisible(element))
       .map((element) => String(element.textContent || '').replace(/\s+/g, ' ').trim()).filter(Boolean));
