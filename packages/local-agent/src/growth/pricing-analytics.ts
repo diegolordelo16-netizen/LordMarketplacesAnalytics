@@ -30,14 +30,15 @@ export function reconciledPriceProfit(records:Metrics[],metrics:Metrics,scope:{a
  return Number.isSafeInteger(total)&&Number.isSafeInteger(net-total)?{profitCents:net-total,recordId:String(r.id),sourceClass:String(r.source_class)}:null;
 }
 export function observedPriceStudy(current:Metrics,previous:Metrics,comparable:boolean,p:PricingPolicy,currentProfit:ReturnType<typeof reconciledPriceProfit>,previousProfit:ReturnType<typeof reconciledPriceProfit>,discountEvidenceId:string|null){
- const base={classification:'INSUFFICIENT_EVIDENCE',currentUnitGmvCents:null as number|null,previousUnitGmvCents:null as number|null,unitGmvChangePct:null as number|null,unitsChangePct:null as number|null,arcElasticityProxy:null as number|null,discountStatus:'INSUFFICIENT_EVIDENCE',profitDeltaCents:null as number|null,discountEvidenceId,causalProof:false};
+ const base={classification:'INSUFFICIENT_EVIDENCE',currentUnitGmvCents:null as number|null,previousUnitGmvCents:null as number|null,unitGmvChangePct:null as number|null,unitsChangePct:null as number|null,arcElasticityProxy:null as number|null,discountStatus:p.features.includes('discountWaste')?'INSUFFICIENT_EVIDENCE':'DISABLED',profitDeltaCents:null as number|null,discountEvidenceId,causalProof:false};
  if(!p.enabled||!comparable)return base;
  const a=amount(current.gmv),b=amount(previous.gmv),u=units(current.units),v=units(previous.units),visA=units(current.visits),visB=units(previous.visits);
  if(a===null||b===null||a<=0||b<=0||u===null||v===null||u<p.minUnits||v<p.minUnits||visA===null||visB===null||visA<p.minVisits||visB<p.minVisits)return base;
  const ap=a/u,bp=b/v,priceChange=pct(ap,bp)!;
  const priceArc=(ap-bp)/((ap+bp)/2),unitsArc=(u-v)/((u+v)/2);
  const proxy=Math.abs(priceChange)>=p.minUnitPriceChangePct&&priceArc!==0?unitsArc/priceArc:null;
- const profitDelta=currentProfit&&previousProfit?currentProfit.profitCents-previousProfit.profitCents:null;
+ const rawDelta=currentProfit&&previousProfit?currentProfit.profitCents-previousProfit.profitCents:null;
+ const profitDelta=rawDelta!==null&&Number.isSafeInteger(rawDelta)?rawDelta:null;
  const discountStatus=!p.features.includes('discountWaste')?'DISABLED':!discountEvidenceId?'DISCOUNT_NOT_CONFIRMED':profitDelta===null?'PROFIT_NOT_RECONCILED':priceChange>-p.minUnitPriceChangePct?'NO_MATERIAL_UNIT_GMV_DROP':profitDelta<0?'LOWER_OBSERVED_PROFIT_DURING_DISCOUNT':'NO_LOWER_OBSERVED_PROFIT';
  return {...base,classification:proxy===null?'PRICE_CHANGE_BELOW_THRESHOLD':'OBSERVED_UNIT_GMV_ASSOCIATION',currentUnitGmvCents:Math.round(ap*100),previousUnitGmvCents:Math.round(bp*100),unitGmvChangePct:priceChange,unitsChangePct:pct(u,v),arcElasticityProxy:p.features.includes('elasticity')?proxy:null,discountStatus,profitDeltaCents:profitDelta};
 }
@@ -65,7 +66,7 @@ export function competitivePriceStudy(db:LocalDatabase,accountId:string,p:Pricin
   const ownValid=own!==null&&own>0&&r.ownUpdatedAt>=fresh&&r.ownUpdatedAt<=to;
   const ownTotal=ownValid&&os!==null?own+os:null,rivalTotal=currentValid&&rs!==null?rival!+rs:null;
   const gap=ownTotal!==null&&rivalTotal!==null?pct(ownTotal,rivalTotal):null;
-  if(p.features.includes('competitivePrice'))comparisons.push({...r,ownTotalCents:ownTotal,rivalTotalCents:rivalTotal,gapPct:gap,status:gap===null?'INSUFFICIENT_EVIDENCE':gap<=-p.minPriceGapPct?'LOWER_DECLARED_TOTAL':gap>=p.minPriceGapPct?'HIGHER_DECLARED_TOTAL':'SIMILAR_DECLARED_TOTAL',ownPriceSource:'LOCAL_PRODUCT_RECORD_NOT_PRICE_TIMESTAMP',causalProof:false});
+  if(p.features.includes('competitivePrice'))comparisons.push({...r,ownTotalCents:ownTotal,rivalTotalCents:rivalTotal,gapPct:gap,status:gap===null?'INSUFFICIENT_EVIDENCE':gap<0&&gap<=-p.minPriceGapPct?'LOWER_DECLARED_TOTAL':gap>0&&gap>=p.minPriceGapPct?'HIGHER_DECLARED_TOTAL':'SIMILAR_DECLARED_TOTAL',ownPriceSource:'LOCAL_PRODUCT_RECORD_NOT_PRICE_TIMESTAMP',causalProof:false});
   if(!p.features.includes('priceWar')||!currentValid||!r.priorId||!sources.includes(r.priorSource??'')||r.priorSource!==r.sourceClass||prior===null||prior<=0)continue;
   const key=r.ownProductId+'|'+r.marketplace,g=groups.get(key)??{ownProductId:r.ownProductId,ownTitle:r.ownTitle,marketplace:r.marketplace,eligible:0,declines:[],seen:new Set<string>()};
   if(g.seen.has(r.candidateId))continue;
