@@ -73,6 +73,7 @@ export const IPC_METHODS = [
   'control.policy.restore',
   'control.ai.get',
   'control.ai.set',
+  'control.browser.preflight',
   'control.monitor.get',
   'control.monitor.set',
   'control.monitor.run',
