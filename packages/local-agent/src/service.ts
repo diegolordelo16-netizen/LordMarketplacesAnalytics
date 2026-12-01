@@ -52,6 +52,7 @@ import { defaultGrowthPolicy, growthPolicySchema, growthPreset, moduleAllowed, G
 import { emergencySchema, restrictionRecordSchema, restrictionsSchema, RESTRICTABLE_PERMISSIONS, STOPPED_METHODS, effectivePermission } from './control/operation-policy';
 import { createAuditCheckpoint, verifyAuditCheckpoint } from './control/audit-checkpoint';
 import { scopeSchema, scopeRuleSchema, scopeRecordSchema, scopeKey, scopeRecords, effectiveScope, reserveScopedAction, type Scope, type OperationScope } from './control/scoped-limits';
+import { defaultHealthThresholds, healthThresholdSchema, systemHealth } from './control/system-health';
 
 const nowIso = () => new Date().toISOString();
 function canonicalJson(value: unknown): string {
@@ -82,6 +83,7 @@ export interface AuthContext {
   userId: string;
   role: AccessRole;
   correlationId?: string;
+  technicalExecutor?: 'local_scheduler';
 }
 
 type Handler = (payload: unknown, auth: AuthContext | null) => unknown | Promise<unknown>;
@@ -97,6 +99,8 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'control.user.set': 'manage_users',
   'control.policy.history': 'manage_financial_limits',
   'control.policy.restore': 'manage_financial_limits',
+  'control.health.get': 'manage_backups',
+  'control.health.set': 'manage_backups',
   'control.scope.list': 'manage_financial_limits',
   'control.scope.set': 'manage_financial_limits',
   'control.scope.effective': 'view_reports',
@@ -373,8 +377,8 @@ export class LocalService {
       )
       .run(
         new Date().toISOString(),
-        auth?.userId ?? null,
-        auth?.role ?? null,
+        auth?.technicalExecutor?null:auth?.userId ?? null,
+        auth?.technicalExecutor?null:auth?.role ?? null,
         action,
         entity,
         entityId,
@@ -431,7 +435,9 @@ export class LocalService {
             let offset=0,total=0,count=0,recommendations=0,pages=0;
             const samples:unknown[]=[];
             do{
-              const result=handler({mode:schedule.mode,accountId:schedule.account_id??undefined,days:schedule.days,offset},null);
+              const owner=db.row<{role:AccessRole}>('SELECT role FROM users WHERE id=? AND is_active=1',schedule.created_by);
+              if(!owner||!schedule.created_by)throw Error('responsável ausente');
+              const result=handler({mode:schedule.mode,accountId:schedule.account_id??undefined,days:schedule.days,offset},{userId:schedule.created_by,role:owner.role,correlationId:runId,technicalExecutor:'local_scheduler'});
               if(result instanceof Promise)throw Error('análise agendada deve usar handler local síncrono');
               const page=result as {ok?:boolean;listingCount?:number;totalMatched?:number;nextOffset?:number|null;analyses?:Array<{recommendationCount?:number}>};
               if(!page?.ok||!Number.isInteger(page.totalMatched)||!Number.isInteger(page.listingCount))throw Error('resultado de análise inválido');
@@ -736,6 +742,24 @@ export class LocalService {
       controlRevision(auth,'CONTROL_USER_SET','user',i.userId,before,after);
       return {ok:true,...after};
     }));
+    const readHealthThresholds=()=>{
+      const row=db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?','lord_control:health');
+      return row?z.object({revision:z.string().uuid(),thresholds:healthThresholdSchema}).strict().parse(JSON.parse(row.value_json)):{revision:null,thresholds:defaultHealthThresholds()};
+    };
+    this.register('control.health.get',payload=>{
+      const i=z.object({integrity:z.boolean().default(false)}).strict().parse(payload??{});
+      const config=readHealthThresholds();
+      return {...systemHealth(db,config.thresholds,i.integrity),revision:config.revision,emergency:this.readEmergency()};
+    });
+    this.register('control.health.set',(payload,auth)=>db.transaction(()=>{
+      if(auth?.role!=='super_admin')throw Error('super_admin necessário');
+      const i=z.object({expectedRevision:z.string().uuid().nullable(),thresholds:healthThresholdSchema,confirmed:z.literal(true)}).strict().parse(payload);
+      const before=readHealthThresholds();if(before.revision!==i.expectedRevision)throw Error('revisão alterada');
+      const after={revision:randomUUID(),thresholds:i.thresholds};
+      saveControlSetting('lord_control:health',after,auth.userId);
+      controlRevision(auth,'CONTROL_HEALTH_SET','installation',null,before,after);
+      return after;
+    }));
     const resolveOperationScope=(accountId:string,listingId?:string,campaignRef?:string,agentKey?:string):OperationScope=>{
       const account=db.row<{marketplace:string}>('SELECT marketplace FROM accounts WHERE id=? AND is_active=1',accountId);
       if(!account)throw Error('conta ativa necessária');
@@ -784,14 +808,14 @@ export class LocalService {
       const context=resolveOperationScope(i.accountId,i.listingId,i.campaignRef,i.agentKey);
       return {context,...effectiveScope(scopeRecords(db),context),reservationKind:'AD_DAILY_BUDGET_INCREASE_NOT_ACTUAL_SPEND'};
     });
-    const reserveOperation=(auth:AuthContext|null,context:OperationScope,action:Parameters<typeof reserveScopedAction>[3],increaseCents:number,id:string)=>{
+    const reserveOperation=(auth:AuthContext|null,context:OperationScope,action:Parameters<typeof reserveScopedAction>[3],increaseCents:number,id:string,records=scopeRecords(db))=>{
       if(this.readEmergency().paused)throw Error('parada de emergência ativa');
       if(auth){
         const user=db.row<{role:AccessRole}>('SELECT role FROM users WHERE id=? AND is_active=1',auth.userId);
         if(!user||user.role!==auth.role||!this.permitted(auth,action==='AGENT'?'use_gemini_workspace':'manage_accounts'))throw Error('autorização revogada antes da reserva');
       }
-      reserveScopedAction(db,scopeRecords(db),context,action,increaseCents,id,auth?.userId??null,auth?.correlationId??null,nowIso());
-      db.db.prepare('INSERT INTO audit_log(at,actor_user_id,actor_role,action,entity,entity_id,account_id,result,after_json,correlation_id) VALUES(?,?,?,?,?,?,?,?,?,?)').run(nowIso(),auth?.userId??null,auth?.role??null,'CONTROL_ACTION_RESERVED','reservation',id,context.accountId,'RESERVED',JSON.stringify({action,increaseCents,context}),auth?.correlationId??null);
+      reserveScopedAction(db,records,context,action,increaseCents,id,auth?.technicalExecutor?null:auth?.userId??null,auth?.correlationId??null,nowIso());
+      db.db.prepare('INSERT INTO audit_log(at,actor_user_id,actor_role,action,entity,entity_id,account_id,result,after_json,correlation_id) VALUES(?,?,?,?,?,?,?,?,?,?)').run(nowIso(),auth?.technicalExecutor?null:auth?.userId??null,auth?.technicalExecutor?null:auth?.role??null,'CONTROL_ACTION_RESERVED','reservation',id,context.accountId,'RESERVED',JSON.stringify({action,increaseCents,context,executor:auth?.technicalExecutor??'authenticated_ipc',initiatorUserId:auth?.userId??null}),auth?.correlationId??null);
     };
     const policyKey=(accountId:string)=>'growth_control:'+accountId;
     const activeControlAccount=(accountId:string)=>{
@@ -857,7 +881,7 @@ export class LocalService {
     this.register('control.audit.list',payload=>{
       const i=z.object({accountId:z.string().min(1).max(200).optional(),userId:z.string().min(1).max(200).optional(),method:z.string().min(1).max(100).optional(),result:z.string().min(1).max(80).optional(),from:z.string().datetime().optional(),to:z.string().datetime().optional(),correlationId:z.string().uuid().optional(),limit:z.number().int().min(1).max(200).default(100),beforeId:z.number().int().positive().optional()}).strict().parse(payload??{});
       if(i.from&&i.to&&i.from>i.to)throw Error('período inválido');
-      return db.rows("SELECT a.id,a.at,a.actor_user_id,a.actor_role,u.display_name actor_name,a.action,a.entity,a.entity_id,a.account_id,a.result,a.reason,a.correlation_id,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET') THEN a.before_json END before_json,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_ACTION_RESERVED','SCHEDULE_COMMAND','GROWTH_SIMULATE') THEN a.after_json END after_json FROM audit_log a LEFT JOIN users u ON u.id=a.actor_user_id WHERE a.action IN ('IPC_COMMAND','GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_ACTION_RESERVED','SCHEDULE_COMMAND','GROWTH_SIMULATE') AND (? IS NULL OR a.account_id=?) AND (? IS NULL OR a.actor_user_id=? OR (a.action='SCHEDULE_COMMAND' AND json_extract(a.after_json,'$.initiatorUserId')=?)) AND (? IS NULL OR a.entity_id=? OR a.action=?) AND (? IS NULL OR a.result=?) AND (? IS NULL OR a.at>=?) AND (? IS NULL OR a.at<=?) AND (? IS NULL OR a.correlation_id=?) AND (? IS NULL OR a.id<?) ORDER BY a.id DESC LIMIT ?",i.accountId??null,i.accountId??null,i.userId??null,i.userId??null,i.userId??null,i.method??null,i.method??null,i.method??null,i.result??null,i.result??null,i.from??null,i.from??null,i.to??null,i.to??null,i.correlationId??null,i.correlationId??null,i.beforeId??null,i.beforeId??null,i.limit);
+      return db.rows("SELECT a.id,a.at,a.actor_user_id,a.actor_role,u.display_name actor_name,a.action,a.entity,a.entity_id,a.account_id,a.result,a.reason,a.correlation_id,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET') THEN a.before_json END before_json,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_ACTION_RESERVED','SCHEDULE_COMMAND','GROWTH_SIMULATE') THEN a.after_json END after_json FROM audit_log a LEFT JOIN users u ON u.id=a.actor_user_id WHERE a.action IN ('IPC_COMMAND','GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_ACTION_RESERVED','SCHEDULE_COMMAND','GROWTH_SIMULATE') AND (? IS NULL OR a.account_id=?) AND (? IS NULL OR a.actor_user_id=? OR (a.action='SCHEDULE_COMMAND' AND json_extract(a.after_json,'$.initiatorUserId')=?)) AND (? IS NULL OR a.entity_id=? OR a.action=?) AND (? IS NULL OR a.result=?) AND (? IS NULL OR a.at>=?) AND (? IS NULL OR a.at<=?) AND (? IS NULL OR a.correlation_id=?) AND (? IS NULL OR a.id<?) ORDER BY a.id DESC LIMIT ?",i.accountId??null,i.accountId??null,i.userId??null,i.userId??null,i.userId??null,i.method??null,i.method??null,i.method??null,i.result??null,i.result??null,i.from??null,i.from??null,i.to??null,i.to??null,i.correlationId??null,i.correlationId??null,i.beforeId??null,i.beforeId??null,i.limit);
     });
 
     // ------------------------------------------------------------ settings & gemini
@@ -4458,6 +4482,7 @@ export class LocalService {
       const offset=i.listingId?0:i.offset;
       const targets = listingRows.slice(offset, offset+requestedLimit);
       const truncated = listingRows.length > offset+targets.length;
+      const operationalRules=scopeRecords(db);
       const analyses = targets.map((listing) => {
         const snapshot=db.row<{id:string;captured_at:string;source_class:string;evidence_json:string;metrics_json:string}>('SELECT id,captured_at,source_class,evidence_json,metrics_json FROM listing_snapshots WHERE listing_id=? AND account_id=? ORDER BY captured_at DESC,id DESC LIMIT 1',listing.id,listing.account_id);
         const window=snapshot&&snapshot.source_class==='A_PRIMARY_UI'?observedWindow(parseJsonObject(snapshot.evidence_json)):null;
@@ -4478,8 +4503,9 @@ export class LocalService {
           externalSeo,returnReasons:reasons.map(r=>r.reason),dataConfidence:k?Math.max(0.1,1-missing.length/24):0,missingData:missing,
         };
         const scope=resolveOperationScope(listing.account_id,listing.id);
-        const available=selected.filter(key=>!effectiveScope(scopeRecords(db),{...scope,agentKey:key}).rule.denied.includes('AGENT'));
-        for(const key of available)reserveOperation(auth,{...scope,agentKey:key},'AGENT',0,randomUUID());
+        const available=selected.filter(key=>!effectiveScope(operationalRules,{...scope,agentKey:key}).rule.denied.includes('AGENT'));
+        const runIds = new Map<AgentKey,string>();
+        for(const key of available){const runId=randomUUID();reserveOperation(auth,{...scope,agentKey:key},'AGENT',0,runId,operationalRules);runIds.set(key,runId);}
         const recs = runAgents(available, ctx);
         for(const rec of recs){
           const actionKey=createHash('sha256').update(rec.actionProposed).digest('hex');
@@ -4487,10 +4513,8 @@ export class LocalService {
           if(learned&&learned.uses>=3&&learned.success_rate!==null&&learned.success_rate>=0.75){rec.evidence.push({label:'Playbook observacional desta loja',value:JSON.stringify({id:learned.id,attempts:learned.uses,successRate:learned.success_rate}),sourceClass:'F_USER_INPUT'});rec.facts.push('Há resultados registrados para a mesma estratégia nesta loja; isso não demonstra causalidade nem autoriza execução automática.');}
 if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...e,sourceClass:String(profit!.source_class??'F_USER_INPUT')}));}rec.impactRange=null;}
         const summary = synthesize(recs, ctx);
-        const runIds = new Map<AgentKey, string>();
         for (const key of available) {
-          const runId = randomUUID();
-          runIds.set(key, runId);
+          const runId=runIds.get(key)!;
           db.db.prepare('INSERT INTO agent_runs (id,agent_key,account_id,started_at,finished_at,status,trigger) VALUES (?,?,?,?,?,?,?)')
             .run(runId, key, listing.account_id, start, nowIso(), 'CONCLUIDO', `analysis:${i.mode}`);
         }
