@@ -3937,3 +3937,23 @@ describe('Growth E44 — inteligência de recompra',()=>{
  expect((await call('growth.repeatPurchase.run',args)).ok).toBe(false);
  });
 });
+
+describe('Growth E45 — análise de coortes',()=>{
+ it('calcula retenção mensal, isola loja e não guarda tokens no histórico',async()=>{
+ const accountId='cohort-a',other='cohort-b';seedImportAccount(accountId);seedImportAccount(other);
+ const cfg=(await call('growth.cohorts.get',{accountId})).result as {policy:Record<string,unknown>};
+ const policy={...cfg.policy,enabled:true,minLookbackDays:10,minCohortCustomers:5,followupMonths:2};
+ const saved=await call('growth.cohorts.set',{accountId,expectedRevision:null,policy,confirmed:true});expect(saved.ok).toBe(true);
+ const token=(n:number)=>n.toString(16).padStart(64,'0');
+ const orders=Array.from({length:5},(_,j)=>({buyerToken:token(j+100),orderToken:token(j+1),orderedOn:'2025-01-10'}));orders.push({buyerToken:token(100),orderToken:token(99),orderedOn:'2025-02-15'});
+ const input={from:'2024-12-01',to:'2025-03-15',entryFrom:'2025-01-01',entryTo:'2025-02-01',reference:'relatório de pedidos',method:'pedidos efetivos',orders,completeConfirmed:true,stablePseudonymsConfirmed:true,effectiveOrdersConfirmed:true};
+ const args={accountId,expectedRevision:(saved.result as {revision:string}).revision,input,confirmed:true};
+ const study=await call('growth.cohorts.run',args);expect(study.result).toMatchObject({eligibleCohorts:1,rows:[{cohortSize:5,cells:[{retentionPct:100},{retentionPct:20},{retentionPct:null,status:'CENSORED'}]}]});
+ expect(JSON.stringify(study.result)).not.toContain(token(100));
+ expect((await call('growth.cohorts.run',{...args,accountId:other})).ok).toBe(false);
+ const h=await call('growth.cohorts.history',{accountId});expect(h.result).toMatchObject({rows:[{action:'GROWTH_COHORT_RUN',actor_user_id:expect.any(String)},{action:'GROWTH_COHORT_POLICY'}]});
+ expect(JSON.stringify(h.result)).not.toContain(token(100));
+ expect((await call('growth.cohorts.set',{accountId,expectedRevision:args.expectedRevision,policy:{...policy,enabled:false},confirmed:true})).ok).toBe(true);
+ expect((await call('growth.cohorts.run',args)).ok).toBe(false);
+ });
+});
