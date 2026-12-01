@@ -440,6 +440,12 @@ export async function start(options: BootstrapOptions = {}): Promise<StartedApp>
     });
   }, 60_000);
   scheduledWorkTimer.unref();
+  const monitorTimer=setInterval(()=>{
+    try{app.service.processMonitor();}catch{
+      createFileLogger(join(app.dataDir,'logs'),'service.log').error('falha no diagnóstico periódico local');
+    }
+  },60_000);
+  monitorTimer.unref();
   const originalClose = app.close;
   return {
     ...app,
@@ -447,6 +453,7 @@ export async function start(options: BootstrapOptions = {}): Promise<StartedApp>
     url: `http://127.0.0.1:${port}/`,
     close: async () => {
       clearInterval(scheduledWorkTimer);
+      clearInterval(monitorTimer);
       await panel.close();
       await originalClose();
     },
