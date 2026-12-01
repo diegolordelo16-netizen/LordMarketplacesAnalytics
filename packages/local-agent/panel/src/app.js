@@ -1511,6 +1511,25 @@ let pricingAccount='',pricingEnd='',pricingOffset=0;
 const ADS_FEATURES=[['budget','Orçamento'],['saturation','Saturação'],['hours','Horários rentáveis'],['dependency','Dependência de Ads'],['scale','Escala']];
 const ADS_LIMITS=[['days','Dias por janela'],['maxItems','Máximo de itens'],['minSpendCents','Investimento mínimo (centavos)'],['minClicks','Cliques mínimos'],['minImpressions','Impressões mínimas'],['targetRoas','ROAS alvo'],['ctrDeclinePct','Queda CTR (%)'],['cpcIncreasePct','Aumento CPC (%)'],['dependencyPct','Receita atribuída / GMV (%)'],['minCoverageDays','Cobertura mínima (dias)'],['maxStockAgeDays','Idade máxima do estoque (dias)'],['maxTestIncreasePct','Aumento de investimento teste (%)'],['maxTestDailyIncreaseCents','Aumento diário hipotético (centavos)'],['minHourlyOrders','Pedidos mínimos por hora']];
 let adsAccount='',adsEnd='',adsOffset=0;
+const CONTENT_FEATURES=[['reverseEngineering','Referências de anúncios'],['coverAudit','Auditoria de capa'],['intent','Intenção de busca'],['attributeSales','Atributos e conversão']];
+const CONTENT_LIMITS=[['days','Dias por janela'],['maxItems','Máximo de itens'],['minReferenceSamples','Amostra mínima da referência'],['maxObservedOrder','Posição máxima observada'],['minImageWidth','Largura mínima (px)'],['minImageHeight','Altura mínima (px)'],['minAspect','Proporção mínima'],['maxAspect','Proporção máxima'],['minLuma','Luminosidade mínima'],['maxLuma','Luminosidade máxima'],['minContrast','Contraste mínimo'],['minListingsPerAttribute','Anúncios mínimos por grupo'],['minVisits','Visitas mínimas']];
+let contentAccount='',contentEnd='';
+async function viewContentIntelligence(){
+ const accountId=state.accountId;
+ if(!accountId)return card('Inteligência de conteúdo','<p>Selecione uma loja.</p>');
+ if(contentAccount!==accountId){contentAccount=accountId;contentEnd='';}
+ const end=contentEnd||new Date().toISOString().slice(0,10),config=await api('growth.content.get',{accountId}),p=config.policy;
+ const r=await api('growth.content.report',{accountId,end});
+ const fmt=n=>typeof n==='number'&&Number.isFinite(n)?num(n,2):'—';
+ const settings=card('Inteligência de conteúdo — configuração','<div id="content-intelligence-config" data-account="'+esc(accountId)+'" data-revision="'+esc(config.revision||'')+'"><label><input id="content-intelligence-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar</label>'+CONTENT_FEATURES.map(([k,t])=>'<label><input type="checkbox" data-content-feature="'+k+'" '+(p.features.includes(k)?'checked':'')+'> '+esc(t)+'</label>').join('')+'<div class="form-grid">'+CONTENT_LIMITS.map(([k,t])=>'<label>'+esc(t)+'<input type="number" step="any" min="0" id="content-intelligence-'+k+'" value="'+esc(p[k])+'"></label>').join('')+'<label>Atributos analisados (um por linha; vazio = todos)<textarea id="content-attribute-keys">'+esc(p.attributeKeys.join('\n'))+'</textarea></label>'+['purchase','comparison','information'].map(k=>'<label>Palavras de '+esc(k)+' (uma por linha)<textarea id="content-intent-'+k+'">'+esc(p.intentWords[k].join('\n'))+'</textarea></label>').join('')+'</div><button class="btn" data-act="content-intelligence-save">Salvar configuração</button></div>');
+ if(!p.enabled)return settings+card('Módulo desativado','<p>Ative as funções desejadas.</p>');
+ const filter=card('Janela de evidências','<label>Fim exclusivo UTC<input id="content-intelligence-end" type="date" value="'+esc(end)+'"></label><button class="btn" data-act="content-intelligence-filter">Consultar</button><p>'+esc(r.windows.currentStart)+' até '+esc(r.windows.end)+(r.truncated?' · Limite de itens aplicado.':'')+'</p>');
+ const refs=p.features.includes('reverseEngineering')?card('Referências de anúncios observados','<p>Cartões aprovados em posições visíveis da amostra, não vencedores comprovados por vendas. Diferenças são hipóteses para revisão do próprio anúncio, não instruções de cópia.</p>'+table(['Produto','Referência','Coletas no topo','Melhor ordem observada','Diferenças'],r.references.map(x=>'<tr><td>'+esc(x.ownTitle)+'</td><td>'+esc(x.rivalTitle)+'</td><td>'+num(x.topSamples)+'</td><td>'+num(x.bestObservedOrder)+'</td><td><details><summary>Comparação e evidências</summary><pre>'+esc(JSON.stringify({catalog:x.catalog,description:x.description,promotions:x.promotions,evidenceIds:x.evidenceIds},null,2))+'</pre></details></td></tr>'),'Sem referências elegíveis.')):'';
+ const covers=p.features.includes('coverAudit')?card('Auditoria objetiva de capa','<p>Requer imagem principal identificada sem ambiguidade. CORS pode impedir métricas de pixels. Dimensões, proporção e contraste não comprovam qualidade comercial.</p>'+table(['Produto','Dimensões','Proporção','Luminosidade','Contraste','Alertas','Evidência'],r.covers.map(x=>'<tr><td>'+esc(x.title)+'</td><td>'+fmt(x.width)+' × '+fmt(x.height)+'</td><td>'+fmt(x.aspect)+'</td><td>'+fmt(x.meanLuma)+'</td><td>'+fmt(x.contrast)+'</td><td>'+esc(x.status)+' '+esc(x.issues.join(', '))+'</td><td>'+esc(x.evidenceId||'—')+'</td></tr>'),'Sem produtos cadastrados.')):'';
+ const intents=p.features.includes('intent')?card('Hipóteses de intenção de busca','<p>Regras lexicais configuráveis aplicadas aos termos SERP observados na loja, não comportamento comprovado de compradores.</p>'+table(['Termo','Amostras','Hipótese','Palavras reconhecidas'],r.intents.map(x=>'<tr><td>'+esc(x.term)+'</td><td>'+num(x.samples)+'</td><td>'+esc(x.classification)+'</td><td>'+esc(JSON.stringify(x.matches))+'</td></tr>'),'Sem termos coletados.')):'';
+ const attrs=p.features.includes('attributeSales')?card('Atributos associados à conversão','<p>Comparação de anúncios da mesma categoria, marketplace, filtros e período. Atributos são os do catálogo local, não histórico garantido. Diferenças não demonstram causalidade.</p>'+table(['Categoria','Atributo','Valor','Anúncios / outros','Conversão / outras (%)','Diferença (p.p.)'],r.attributes.map(x=>'<tr><td>'+esc(x.category)+'</td><td>'+esc(x.attribute)+'</td><td>'+esc(x.value)+'</td><td>'+num(x.listings)+' / '+num(x.otherListings)+'</td><td>'+fmt(x.conversionPct)+' / '+fmt(x.otherConversionPct)+'</td><td>'+fmt(x.differencePp)+'</td></tr>'),'Sem amostras comparáveis.')):'';
+ return settings+filter+refs+covers+intents+attrs;
+}
 async function viewAdsIntelligence(){
  const accountId=state.accountId;
  if(!accountId)return card('Inteligência Ads','<p>Selecione uma loja.</p>');
@@ -1615,6 +1634,7 @@ const VIEWS = {
   marketResearch:{label:'Inteligência comercial',icon:'◎',render:viewMarketResearch},
   pricingAnalytics:{label:'Inteligência de preço',icon:'$',render:viewPricingAnalytics},
   adsIntelligence:{label:'Inteligência Ads',icon:'↗',render:viewAdsIntelligence},
+  contentIntelligence:{label:'Inteligência de conteúdo',icon:'◎',render:viewContentIntelligence},
   revenueRadar: { label: 'Radar de vendas perdidas', icon: '◎', render: viewRevenueRadar },
   exec: { label: 'Visão executiva', icon: '◧', render: viewExec },
   prestart: { label: 'Pré-Start & Diagnóstico', icon: '✓', render: viewPrestart },
@@ -1780,6 +1800,15 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'content-intelligence-save':async()=>{
+    const e=$('#content-intelligence-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
+    const lines=id=>$(id).value.split(/\n/).map(x=>x.trim()).filter(Boolean);
+    const policy={enabled:$('#content-intelligence-enabled').checked,features:[...e.querySelectorAll('[data-content-feature]:checked')].map(x=>x.dataset.contentFeature),attributeKeys:lines('#content-attribute-keys'),intentWords:Object.fromEntries(['purchase','comparison','information'].map(k=>[k,lines('#content-intent-'+k)]))};
+    for(const [k] of CONTENT_LIMITS){const raw=$('#content-intelligence-'+k).value.trim();if(!raw)throw Error('Preencha os limites');policy[k]=Number(raw);}
+    if(!confirm('Salvar política de conteúdo?'))return;
+    await api('growth.content.set',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,policy,confirmed:true});toast('Política registrada.');if(e.isConnected)await renderView();
+  },
+  'content-intelligence-filter':async()=>{contentEnd=$('#content-intelligence-end').value;await renderView();},
   'ads-intelligence-save':async()=>{
     const e=$('#ads-intelligence-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
     const policy={enabled:$('#ads-intelligence-enabled').checked,features:[...e.querySelectorAll('[data-ads-feature]:checked')].map(x=>x.dataset.adsFeature)};

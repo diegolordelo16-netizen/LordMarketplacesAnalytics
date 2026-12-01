@@ -1,0 +1,2 @@
+CREATE INDEX idx_growth_content_account_time ON competitor_content_observations(account_id,captured_at,own_product_id,candidate_id);
+CREATE INDEX idx_growth_own_catalog_listing ON own_products(account_id,listing_id,updated_at);

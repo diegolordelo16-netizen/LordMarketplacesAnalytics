@@ -134,6 +134,22 @@ describe('Lord Health — monitoramento contínuo',()=>{
   });
 });
 
+describe('Growth E15 — conteúdo e intenção',()=>{
+  it('usa evidência pública de capa e termos da mesma conta, preservando opt-in',async()=>{
+    const accountId='content-growth-a',other='content-growth-b',end='2025-01-15';
+    seedImportAccount(accountId);seedImportAccount(other);
+    const own=(await call('competitor.ownProduct.upsert',{accountId,marketplace:'mercado_livre',title:'Capacete teste',url:'https://produto.mercadolivre.com.br/MLB-1234567'})).result as {id:string};
+    const record=await call('competitor.content.record',{accountId,ownProductId:own.id,side:'OWN',sourceClass:'A_PRIMARY_UI',sourceUrl:'https://produto.mercadolivre.com.br/MLB-1234567',images:[{url:'https://http2.mlstatic.com/image.jpg',role:'COVER',width:400,height:800,meanLuma:80,contrast:10}]});
+    expect(record.ok).toBe(true);
+    db.db.prepare('UPDATE competitor_content_observations SET captured_at=? WHERE account_id=?').run('2025-01-10T12:00:00.000Z',accountId);
+    db.db.prepare('INSERT INTO search_snapshots(id,marketplace,account_id,term,captured_at,results_count) VALUES(?,?,?,?,?,?)').run('serp-content','mercado_livre',accountId,'comprar capacete','2025-01-10T12:00:00.000Z',10);
+    expect((await call('growth.content.report',{accountId,end})).result).toMatchObject({status:'DISABLED',covers:[]});
+    const config=(await call('growth.content.get',{accountId})).result as {policy:Record<string,unknown>};
+    const saved=await call('growth.content.set',{accountId,expectedRevision:null,policy:{...config.policy,enabled:true,days:7,features:['coverAudit','intent']},confirmed:true});expect(saved.ok).toBe(true);
+    expect((await call('growth.content.report',{accountId,end})).result).toMatchObject({status:'AVAILABLE',covers:[{ownProductId:own.id,width:400,height:800,status:'REVIEW_MEASURED_PROPERTIES'}],intents:[{term:'comprar capacete',classification:'PURCHASE',hypothesis:true}]});
+    expect((await call('growth.content.report',{accountId:other,end})).result).toMatchObject({status:'DISABLED',covers:[],intents:[]});
+  });
+});
 describe('Growth E14 — inteligência Ads',()=>{
   const accountId='ads-growth-a',other='ads-growth-b',end='2025-01-15';
   const policy={enabled:true,features:['budget','saturation','hours','dependency','scale'],days:7,maxItems:100,minSpendCents:1000,minClicks:20,minImpressions:1000,targetRoas:3,ctrDeclinePct:20,cpcIncreasePct:20,dependencyPct:60,minCoverageDays:14,maxStockAgeDays:7,maxTestIncreasePct:10,maxTestDailyIncreaseCents:2000,minHourlyOrders:5};

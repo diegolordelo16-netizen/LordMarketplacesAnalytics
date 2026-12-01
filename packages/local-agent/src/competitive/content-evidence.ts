@@ -7,7 +7,10 @@ const imageInput=z.object({
   label:z.string().max(200).optional(),
   sha256:z.string().regex(/^[a-f0-9]{64}$/).optional(),
   dhash64:z.string().regex(/^[a-f0-9]{16}$/).optional(),
-}).strict().refine(x=>!!(x.url||x.sha256||x.dhash64),'imagem sem evidência');
+  role:z.enum(['COVER','GALLERY']).optional(),
+  width:z.number().int().min(1).max(40000).optional(),height:z.number().int().min(1).max(40000).optional(),
+  meanLuma:z.number().finite().min(0).max(255).optional(),contrast:z.number().finite().min(0).max(128).optional(),
+}).strict().refine(x=>!!(x.url||x.sha256||x.dhash64),'imagem sem evidência').refine(x=>(x.width===undefined)===(x.height===undefined)&&(x.meanLuma===undefined)===(x.contrast===undefined)&&((x.meanLuma===undefined)||x.width!==undefined),'medidas de imagem incompletas');
 export const contentInput=z.object({
   accountId:z.string().min(1),ownProductId:z.string().min(1),
   relationId:z.string().min(1).optional(),side:z.enum(['OWN','RIVAL']),

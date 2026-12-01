@@ -1345,12 +1345,16 @@ function collectPublicProductContent(){
   const texts=(selector,max)=>[...new Set(Array.from(document.querySelectorAll(selector)).filter(visible).map(e=>(e.innerText||'').trim()).filter(Boolean))].slice(0,max);
   if(!texts(selectors.title,1).length)return {error:'Título de produto não reconhecido; página não verificada.'};
   const descriptions=texts(selectors.description,5),promotions=texts(selectors.promotion,40).map(x=>x.slice(0,1000));
+  const coverSelector=marketplace==='amazon'?'#landingImage':marketplace==='mercado_livre'?'.ui-pdp-gallery__figure img':'[data-testid="product-image"] img';
+  const mainImages=[...document.querySelectorAll(coverSelector)].filter(e=>e.tagName==='IMG'&&visible(e));
+  const cover=mainImages.length===1?mainImages[0]:null;
   const images=[],seen=new Set();
   for(const img of Array.from(document.querySelectorAll(selectors.images)).filter(e=>e.tagName==='IMG'&&visible(e)).slice(0,40)){
     if(images.length>=20)break;
     let url;try{const u=new URL(img.currentSrc||img.src);if(u.protocol!=='https:'||u.username||u.password||u.port)continue;url=u.origin+u.pathname;if(url.length>2048||seen.has(url))continue;}catch{continue;}
-    seen.add(url);const item={url};
+    seen.add(url);const item={url,...(cover?{role:img===cover?'COVER':'GALLERY'}:{})};
     if(img.complete&&img.naturalWidth>0&&img.naturalHeight>0&&img.naturalWidth*img.naturalHeight<=40000000){
+      item.width=img.naturalWidth;item.height=img.naturalHeight;
       try{
         const canvas=document.createElement('canvas');canvas.width=9;canvas.height=8;
         const ctx=canvas.getContext('2d',{willReadFrequently:true});
@@ -1358,6 +1362,11 @@ function collectPublicProductContent(){
         const d=ctx.getImageData(0,0,9,8).data;const gray=i=>d[i*4]*299+d[i*4+1]*587+d[i*4+2]*114;
         let hash='';for(let y=0;y<8;y++)for(let x=0;x<8;x+=4){let n=0;for(let k=0;k<4;k++)n=(n<<1)|Number(gray(y*9+x+k)>gray(y*9+x+k+1));hash+=n.toString(16);}
         item.dhash64=hash;
+        canvas.width=32;canvas.height=32;
+        ctx.fillStyle='#fff';ctx.fillRect(0,0,32,32);ctx.drawImage(img,0,0,32,32);
+        const pixels=ctx.getImageData(0,0,32,32).data;
+        let sum=0,sq=0;for(let i=0;i<pixels.length;i+=4){const v=(pixels[i]*299+pixels[i+1]*587+pixels[i+2]*114)/1000;sum+=v;sq+=v*v;}
+        const mean=sum/1024;item.meanLuma=mean;item.contrast=Math.min(128,Math.sqrt(Math.max(0,sq/1024-mean*mean)));
       }catch{/* CORS ou canvas indisponível: URL não comprova semelhança visual */}
     }
     images.push(item);
