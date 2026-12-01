@@ -1430,6 +1430,12 @@ function scopedControlCard(records,accountId){
   const rows=table(['Escopo','Referência','Conta','Bloqueios','24h / 7d / 30d (R$)','Ações / 24h','Ação'],records.map((r,n)=>'<tr><td>'+esc(r.scope.kind)+'</td><td>'+esc(r.scope.ref)+'</td><td>'+esc(r.scope.accountId||'Global')+'</td><td>'+esc(r.rule.denied.join(', ')||'—')+'</td><td>'+['maxDailyBudgetIncreaseCents','maxWeeklyBudgetIncreaseCents','maxMonthlyBudgetIncreaseCents'].map(k=>r.rule[k]===null?'Herdar':brl(r.rule[k])).join(' / ')+'</td><td>'+esc(r.rule.maxActions24h??'Herdar')+'</td><td><button class="btn tiny" data-act="scope-edit" data-rule="'+esc(JSON.stringify(r))+'">Editar</button></td></tr>'),'Nenhuma regra adicional.');
   return card('Políticas granulares', '<p>Regras apenas restringem autorizações existentes. A negação prevalece e todos os tetos de escopo são aplicados cumulativamente. Os valores são aumentos de orçamento diário autorizados, não gasto real. Vazio herda, zero bloqueia aumento. Reservas incertas contam até sair da janela móvel.</p>'+form+rows+(accountId?'<div class="form-grid"><label>Anúncio (ID interno)<input id="scope-preview-listing"></label><label>Campanha (referência)<input id="scope-preview-campaign"></label><label>Agente (chave)<input id="scope-preview-agent"></label></div><button class="btn" data-act="scope-preview">Consultar política efetiva</button><pre id="scope-preview-result"></pre>':''));
 }
+const HEALTH_FIELDS=[['staleMinutes','Tolerância de inatividade (minutos)'],['failureWindowHours','Janela de falhas (horas)'],['failureLimit','Limite de falhas'],['rssLimitMb','Memória residente (MB)']];
+async function viewSystemHealth(){
+  const report=await api('control.health.get',{integrity:false});
+  return card('Lord Health — diagnóstico local','<p>Estado: '+esc(report.overall)+' · Serviço ativo há '+num(report.uptimeSeconds)+' segundos. A conectividade externa e a cobertura de dados não são comprovadas.</p><div class="actions"><button class="btn" data-act="health-refresh">Atualizar</button><button class="btn" data-act="health-integrity">Verificar integridade SQLite</button></div><div id="health-integrity-result" aria-live="polite"></div>'+table(['Componente','Estado','Valor','Orientação'],report.checks.map(c=>'<tr><td>'+esc(c.key)+'</td><td>'+esc(c.status)+'</td><td>'+esc(c.value??'—')+'</td><td>'+esc(c.detail)+'</td></tr>'))+'<p class="muted">Nenhuma gravação externa é repetida automaticamente.</p>')
+  +card('Limites de diagnóstico','<div id="health-config" data-revision="'+esc(report.revision||'')+'" class="form-grid">'+HEALTH_FIELDS.map(([k,t])=>'<label>'+esc(t)+'<input type="number" step="1" min="1" id="health-'+k+'" value="'+esc(report.thresholds[k])+'"></label>').join('')+'</div><button class="btn" data-act="health-save">Salvar limites</button>');
+}
 async function viewControlCenter(){
   const accountId=state.accountId;
   const emergency=await api('control.emergency.get');
@@ -1522,6 +1528,7 @@ async function viewGrowthOpportunities() {
 
 const VIEWS = {
   controlCenter: { label:'Lord Control Center', icon:'⚙', render:viewControlCenter },
+  systemHealth: { label:'Saúde do sistema', icon:'✓', render:viewSystemHealth },
   growthOpportunities: { label: 'Oportunidades de crescimento', icon: '↗', render: viewGrowthOpportunities },
   revenueRadar: { label: 'Radar de vendas perdidas', icon: '◎', render: viewRevenueRadar },
   exec: { label: 'Visão executiva', icon: '◧', render: viewExec },
@@ -1687,6 +1694,19 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'health-refresh':renderView,
+  'health-integrity':async()=>{
+    const out=$('#health-integrity-result');if(!out||!confirm('Executar verificação local de integridade? Pode exigir leitura do banco.'))return;
+    const report=await api('control.health.get',{integrity:true});
+    if(out.isConnected){const c=report.checks.find(x=>x.key==='sqlite_integrity');out.textContent=c?c.status+' — '+c.detail:'Verificação indisponível';}
+  },
+  'health-save':async()=>{
+    const editor=$('#health-config');if(!editor)return;
+    const thresholds=Object.fromEntries(HEALTH_FIELDS.map(([k])=>[k,Number($('#health-'+k).value)]));
+    if(!confirm('Salvar limites de diagnóstico?'))return;
+    await api('control.health.set',{expectedRevision:editor.dataset.revision||null,thresholds,confirmed:true});
+    toast('Limites registrados.');if(editor.isConnected)await renderView();
+  },
   'scope-new':()=>{
     const e=$('#scope-editor');if(!e)return;
     e.dataset.revision='';delete e.dataset.original;
