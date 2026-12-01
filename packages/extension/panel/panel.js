@@ -67,47 +67,31 @@ let lastDiagnosis = null;
  * mesmo com token errado, então não serve para provar a conexão — e era por
  * isso que o cartão dizia «serviço local indisponível» com o serviço no ar.
  */
-async function ping() {
-  mark('worker', 'ok', 'ativo');
-  // O token que a extensão tem, para mandar no payload: `auth.session` valida
-  // payload.token, e sem ele o serviço devolve 400 (era esta a falha real).
-  const current = await call('manual.get');
-  const token = current?.result?.token ?? '';
-  mark('token', token ? 'ok' : 'bad', token ? 'guardado' : 'sem token');
-
-  const res = await call('auth.session', { token });
-  if (res?.ok === true) {
-    currentRole = res.result?.role ?? null;
-    const admin = $('user-admin');
-    if (admin) {
-      admin.hidden = currentRole !== 'super_admin';
-      if (currentRole === 'super_admin') void loadUsers();
-    }
-    mark('http', 'ok', 'autenticado');
-    mark('native', 'ok', 'respondendo');
-    setStatus(true, 'ok', 'conectado ao serviço local');
-    return true;
-  }
-  currentRole = null;
-  if ($('user-admin')) $('user-admin').hidden = true;
-
-  // Diagnóstico: separa «fora do ar» de «respondeu mas recusou».
-  const diag = (await call('mi.diagnose'))?.result ?? null;
-  lastDiagnosis = diag;
-  if (diag) {
-    mark('http', diag.http?.ok ? 'ok' : 'bad', diag.http?.ok ? `porta ${diag.http.port}` : diag.http?.error || 'sem resposta');
-    mark(
-      'native',
-      diag.nativeHost?.ok ? 'ok' : 'warn',
-      diag.nativeHost?.ok ? 'registrado' : diag.nativeHost?.error || 'sem resposta',
-    );
-    if (!diag.token) mark('token', 'bad', 'sem token');
-  }
-  const recusado = Boolean(diag?.http?.ok); // serviço no ar, credencial não passou
-  setStatus(false, recusado ? 'warn' : 'bad', res?.error?.message ?? 'serviço local indisponível');
-  const detail = $('service-detail');
-  if (detail) detail.textContent = res?.error?.message ?? '';
-  return false;
+let pingWork=null;
+async function ping(){
+ if(pingWork)return pingWork;
+ pingWork=pingOnce().finally(()=>{pingWork=null;});
+ return pingWork;
+}
+async function pingOnce(){
+ mark('worker','ok','ativo');
+ const diag=(await call('mi.diagnose'))?.result??null;
+ lastDiagnosis=diag;
+ const current=await call('manual.get');
+ const token=current?.result?.token??'';
+ const res=token?await call('auth.session',{token}):null;
+ const authenticated=res?.ok===true;
+ currentRole=authenticated?res.result?.role??null:null;
+ const admin=$('user-admin');
+ if(admin){admin.hidden=currentRole!=='super_admin';if(currentRole==='super_admin')void loadUsers();}
+ mark('http',diag?.http?.authenticated?'ok':diag?.http?.ok?'warn':'bad',diag?.http?.authenticated?'autenticado':diag?.http?.ok?'sessão recusada':'sem resposta');
+ mark('native',diag?.nativeHost?.ok?'ok':'warn',diag?.nativeHost?.ok?'respondendo':'indisponível');
+ mark('token',authenticated?'ok':token?'warn':'bad',authenticated?'validado':token?'não validado':'sem token');
+ setStatus(authenticated,authenticated?'ok':diag?.http?.ok?'warn':'bad',authenticated?'conectado ao serviço local':res?.error?.message??'sessão local indisponível');
+ const detail=$('service-detail');if(detail)detail.textContent=authenticated?'':res?.error?.message??'';
+ const out=$('stability-out');
+ if(out){const s=diag?.stability;out.textContent=s?'Fila: '+s.queueDepth+' · Eventos recentes: '+Object.entries(s.counts).map(([k,v])=>k+': '+v).join(' | '):'Sem diagnóstico disponível.';}
+ return authenticated;
 }
 
 let visionContextCurrent=null,visionOriginal=null;
@@ -266,6 +250,13 @@ async function flush() {
 }
 
 
+document.addEventListener('click',async e=>{
+ const button=e.target.closest?.('[data-open-seller]');
+ if(!button)return;
+ button.disabled=true;
+ try{const r=await call('seller.openPortal',{marketplace:button.dataset.openSeller});$('discover-out').textContent=r?.ok?'Painel de vendedor aberto. Confirme o login e clique em Detectar lojas.':r?.error?.message??'Não foi possível abrir o painel.';}
+ finally{button.disabled=false;}
+});
 async function discoverAccounts(scan){
  const buttons=[$('discover-accounts'),$('discover-scan')],out=$('discover-out');
  buttons.forEach(b=>b.disabled=true);out.textContent='Conferindo lojas autenticadas…';
