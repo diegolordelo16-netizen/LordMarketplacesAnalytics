@@ -71,6 +71,28 @@ function seedImportAccount(id: string): void {
 }
 
 
+describe('Control Center — limites de IA',()=>{
+  it('herda restrições globais, bloqueia chamadas desativadas e aplica modelo e teto',async()=>{
+    seedImportAccount('ai-policy-a');
+    const base={enabled:true,maxInputTokens:60000,maxOutputTokens:4096,dailyCostLimitUsd:3,dailyTokenLimit:100000000,model:null};
+    const g=await call('control.ai.set',{accountId:null,expectedRevision:null,limits:{...base,maxOutputTokens:32,dailyTokenLimit:1000,model:'gemini-2.5-flash-lite'},confirmed:true});
+    expect(g.ok).toBe(true);
+    expect((await call('control.ai.set',{accountId:'ai-policy-a',expectedRevision:null,limits:{...base,maxOutputTokens:64},confirmed:true})).ok).toBe(true);
+    expect((await call('control.ai.get',{accountId:'ai-policy-a'})).result).toMatchObject({effective:{maxOutputTokens:32,dailyTokenLimit:1000,model:'gemini-2.5-flash-lite'}});
+    const secrets=new SecretStore(db,join(dir,'ai-policy-secrets'));
+    let requests=0,model='',body:unknown;
+    const client=new GeminiClient(db,secrets,async req=>{requests++;model=req.model;body=req.body;return {ok:true,status:200,json:{candidates:[{content:{parts:[{text:'ok'}]}}],usageMetadata:{promptTokenCount:5,candidatesTokenCount:2}}};});
+    client.setKey('AIzaSyTesteChaveComTamanhoSuficiente123');
+    const input={agentKey:'workspace.debate',model:'gemini-2.5-flash' as const,systemPrompt:'Teste',userContent:'Olá',accountId:'ai-policy-a'};
+    expect(await client.call(input)).toMatchObject({ok:true});
+    expect(model).toBe('gemini-2.5-flash-lite');expect(body).toMatchObject({generationConfig:{maxOutputTokens:32}});
+    const next=await call('control.ai.set',{accountId:null,expectedRevision:(g.result as {revision:string}).revision,limits:{...base,enabled:false},confirmed:true});
+    expect(next.ok).toBe(true);
+    expect(await client.call(input)).toMatchObject({ok:false,errorCode:'BUDGET_EXCEEDED'});
+    expect(requests).toBe(1);
+  });
+});
+
 describe('Control Center — escopos, reservas e saúde',()=>{
   it('combina políticas sem ampliar tetos e mantém isolamento',async()=>{
     seedImportAccount('limits-a');seedImportAccount('limits-b');
