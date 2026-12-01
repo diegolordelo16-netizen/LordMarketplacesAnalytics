@@ -1,8 +1,16 @@
 {
+  "control.emergency.get": {},
+  "control.emergency.set": {"paused":"boolean","expectedRevision":"uuid|null","confirmed":true},
+  "control.user.get": {"userId":"existing user"},
+  "control.user.set": {"userId":"non-admin user","expectedRevision":"uuid|null","denied":"subset of role permissions","confirmed":true},
+  "control.policy.history": {"accountId":"active account","limit":"1..100"},
+  "control.policy.restore": {"accountId":"active account","expectedRevision":"uuid","historyId":"positive audit id","confirmed":true},
   "control.policy.get": {"accountId":"active account"},
   "control.policy.set": {"accountId":"active account","expectedRevision":"uuid|null","policy":"validated Growth policy","confirmed":true},
   "control.simulate": {"accountId":"active account","expectedRevision":"uuid","incrementalGmvCents":"positive integer","marginPct":"-100..100","extraCostCents":"nonnegative integer"},
-  "control.audit.list": {"accountId":"optional","userId":"optional","method":"optional","correlationId":"optional UUID","beforeId":"optional cursor","limit":"1..200"},
+  "control.audit.seal": {"confirmed":true},
+  "control.audit.verify": {"version":1,"throughId":"nonnegative integer","count":"0..200000","digest":"sha256","createdAt":"UTC datetime","createdBy":"actor ID","signature":"HMAC SHA256"},
+  "control.audit.list": {"accountId":"optional","userId":"optional","method":"optional","correlationId":"optional UUID","beforeId":"optional cursor","result":"optional status","from":"optional UTC datetime","to":"optional UTC datetime","limit":"1..200"},
   "keyword.upsert": "term | marketplace | intent | language",
   "seo.external.research": {
     "accountId": "active account",

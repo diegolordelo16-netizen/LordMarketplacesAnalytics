@@ -70,6 +70,72 @@ function seedImportAccount(id: string): void {
 }
 
 
+describe('Control Center A/B — parada, permissões, revisões e integridade',()=>{
+  it('mantém parada global entre instâncias, bloqueia novos trabalhos e permite reconciliar',async()=>{
+    const state=(await call('control.emergency.get')).result as {revision:string|null;paused:boolean};
+    expect(state.paused).toBe(false);
+    const stop=await call('control.emergency.set',{paused:true,expectedRevision:state.revision,confirmed:true});
+    expect(stop.ok).toBe(true);
+    const revision=(stop.result as {revision:string}).revision;
+    expect((await call('control.emergency.set',{paused:false,expectedRevision:null,confirmed:true})).ok).toBe(false);
+    expect((await call('sync.createAll',{scope:'ALL_ACTIVE_ACCOUNTS'})).error?.code).toBe('BLOCKED_BY_GUARD');
+    expect((await call('agent.run',{})).error?.code).toBe('BLOCKED_BY_GUARD');
+    expect((await call('task.claimNext',{})).error?.code).toBe('BLOCKED_BY_GUARD');
+    expect((await call('task.claimNextPublish',{})).error?.code).toBe('BLOCKED_BY_GUARD');
+    expect((await call('variation.api.editStock',{})).error?.code).toBe('BLOCKED_BY_GUARD');
+    expect((await call('task.list',{})).ok).toBe(true);
+    expect((await service.processScheduledWork()).analyses).toBe(0);
+    service=build();
+    expect((await call('control.emergency.get')).result).toMatchObject({paused:true,revision});
+    expect((await call('settings.set',{key:'lord_control:emergency',value:{paused:false}})).ok).toBe(false);
+    expect((await call('control.emergency.set',{paused:false,expectedRevision:revision,confirmed:true})).ok).toBe(true);
+    expect((await call('control.emergency.get')).result).toMatchObject({paused:false});
+  });
+  it('restringe permissões de sessão existente sem elevar o perfil',async()=>{
+    const created=await call('user.upsert',{email:'restricted@local.test',displayName:'Restrito',role:'operador',password:'senha-restrita-123'});
+    expect(created.ok).toBe(true);
+    const userId=(created.result as {id:string}).id;
+    const login=await call('auth.login',{email:'restricted@local.test',password:'senha-restrita-123'},false);
+    const otherToken=(login.result as {token:string}).token;
+    const other=(method:string,payload:unknown={})=>service.handle({id:'other',method,payload,protocolVersion:1,token:otherToken});
+    expect((await other('task.list')).ok).toBe(true);
+    expect((await call('control.user.set',{userId,expectedRevision:null,denied:['manage_users'],confirmed:true})).ok).toBe(false);
+    const changed=await call('control.user.set',{userId,expectedRevision:null,denied:['view_reports','execute_task'],confirmed:true});
+    expect(changed.ok).toBe(true);
+    expect((await other('task.list')).error?.code).toBe('FORBIDDEN');
+    expect((await other('task.claimNext',{})).error?.code).toBe('FORBIDDEN');
+    expect((await other('control.user.set',{userId,expectedRevision:null,denied:[],confirmed:true})).error?.code).toBe('FORBIDDEN');
+    expect((await call('control.user.set',{userId,expectedRevision:null,denied:[],confirmed:true})).ok).toBe(false);
+    expect((await call('control.user.set',{userId,expectedRevision:(changed.result as {revision:string}).revision,denied:[],confirmed:true})).ok).toBe(true);
+    expect((await other('task.list')).ok).toBe(true);
+  });
+  it('restaura revisão sem apagar histórico e impede uso de outra loja',async()=>{
+    seedImportAccount('policy-restore-a');seedImportAccount('policy-restore-b');
+    const accountId='policy-restore-a';
+    const data=(await call('control.policy.get',{accountId})).result as any;
+    const next={...data.policy,days:30};
+    const saved=await call('control.policy.set',{accountId,expectedRevision:null,policy:next,confirmed:true});
+    expect(saved.ok).toBe(true);
+    const revision=(saved.result as {revision:string}).revision;
+    const rows=(await call('control.policy.history',{accountId})).result as Array<{id:number}>;
+    expect(rows).toHaveLength(1);
+    expect((await call('control.policy.restore',{accountId:'policy-restore-b',expectedRevision:revision,historyId:rows[0]!.id,confirmed:true})).ok).toBe(false);
+    const restored=await call('control.policy.restore',{accountId,expectedRevision:revision,historyId:rows[0]!.id,confirmed:true});
+    expect(restored.result).toMatchObject({policy:{days:7}});
+    expect((restored.result as {revision:string}).revision).not.toBe(revision);
+    expect((await call('control.policy.history',{accountId})).result).toHaveLength(2);
+  });
+  it('verifica selo após novos eventos e detecta modificação ou assinatura falsa',async()=>{
+    const signed=await call('control.audit.seal',{confirmed:true});
+    expect(signed.ok).toBe(true);
+    const seal=signed.result as {throughId:number;signature:string};
+    expect((await call('control.audit.verify',seal)).result).toMatchObject({valid:true});
+    expect((await call('control.audit.verify',{...seal,signature:'0'.repeat(64)})).result).toMatchObject({valid:false,reason:'INVALID_SIGNATURE'});
+    db.db.prepare("UPDATE audit_log SET reason='alterado' WHERE id=?").run(seal.throughId);
+    expect((await call('control.audit.verify',seal)).result).toMatchObject({valid:false,reason:'PREFIX_CHANGED'});
+  });
+});
+
 describe('Control Center — auditoria e revogação',()=>{
   it('bloqueia comandos quando a auditoria inicial falha e não grava segredos',async()=>{
     seedImportAccount('audit-block');

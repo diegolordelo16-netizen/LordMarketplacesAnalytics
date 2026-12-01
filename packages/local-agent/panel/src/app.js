@@ -1075,7 +1075,7 @@ async function viewUsers() {
   return card('Criar usuário', `
     <input id="us-id" type="hidden"><div class="form-grid"><label>Nome <input id="us-name"></label><label>E-mail <input id="us-email" type="email"></label><label>Senha nova (deixe vazia para manter) <input id="us-password" type="password"></label><label>Perfil <select id="us-role"><option value="operador">Operador</option><option value="visualizador">Visualizador</option><option value="super_admin">Super administrador</option></select></label></div>
     <button class="btn primary" data-act="user-save" id="us-save">Criar usuário</button>`)
-    + card('Usuários do sistema', table(['Nome','E-mail','Papel','Status','Último acesso','Ação'], users.map(u => `<tr><td>${esc(u.display_name)}</td><td>${esc(u.email)}</td><td>${esc(u.role)}</td><td>${u.is_active ? badge('Ativo','ok') : badge('Inativo','bad')}</td><td>${dt(u.last_login_at)}</td><td><div class="actions"><button class="btn tiny" data-act="user-edit" data-id="${esc(u.id)}" data-name="${esc(u.display_name)}" data-email="${esc(u.email)}" data-role="${esc(u.role)}">Editar</button><button class="btn tiny" data-act="user-toggle" data-id="${esc(u.id)}" data-enabled="${u.is_active ? '1':'0'}">${u.is_active ? 'Desativar' : 'Ativar'}</button></div></td></tr>`), 'Nenhum usuário adicional.'));
+    + card('Usuários do sistema', table(['Nome','E-mail','Papel','Status','Último acesso','Ação'], users.map(u => `<tr><td>${esc(u.display_name)}</td><td>${esc(u.email)}</td><td>${esc(u.role)}</td><td>${u.is_active ? badge('Ativo','ok') : badge('Inativo','bad')}</td><td>${dt(u.last_login_at)}</td><td><div class="actions"><button class="btn tiny" data-act="user-edit" data-id="${esc(u.id)}" data-name="${esc(u.display_name)}" data-email="${esc(u.email)}" data-role="${esc(u.role)}">Editar</button><button class="btn tiny" data-act="user-toggle" data-id="${esc(u.id)}" data-enabled="${u.is_active ? '1':'0'}">${u.is_active ? 'Desativar' : 'Ativar'}</button>${u.role!=='super_admin'?`<button class="btn tiny" data-act="control-user-load" data-id="${esc(u.id)}">Permissões</button>`:''} </div></td></tr>`), 'Nenhum usuário adicional.'))+card('Permissões individuais','<div id="control-user-permissions"><p>Escolha um operador ou visualizador.</p></div>');
 }
 
 // ------------------------------------------------------------------ ADMINISTRAÇÃO
@@ -1418,13 +1418,20 @@ function controlFields(p){
   +CONTROL_FIELDS.map(([key,label])=>'<label>'+esc(label)+'<input type="number" step="any" id="control-'+key+'" value="'+esc(p[key])+'"></label>').join('')
   +'<label>Cenários de recuperação (%) separados por vírgula<input id="control-recovery" value="'+esc(p.recoveryPct.join(','))+'"></label>';
 }
+function controlDownload(name,value){
+  const url=URL.createObjectURL(new Blob([JSON.stringify(value,null,2)],{type:'application/json'}));
+  const a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
 async function viewControlCenter(){
   const accountId=state.accountId;
-  if(!accountId)return card('Lord Control Center','<p>Selecione uma loja.</p>');
+  const emergency=await api('control.emergency.get');
+  const stop=card('Parada de emergência — instalação', '<p>Estado: <strong>'+esc(emergency.paused?'PAUSADA':'DISPONÍVEL')+'</strong>. Bloqueia novas operações cobertas, não interrompe ações já enviadas ao marketplace. Consulte e reconcilie operações em andamento.</p><button class="btn '+(emergency.paused?'':'danger')+'" data-act="control-emergency" data-paused="'+(emergency.paused?'1':'0')+'" data-revision="'+esc(emergency.revision||'')+'">'+(emergency.paused?'Retomar (administrador)':'Parar novas operações')+'</button>');
+  const audit=card('Lord Audit — integridade','<p>Gere e guarde o selo fora do banco local. A verificação detecta alterações no prefixo selado, não comprova eventos posteriores. A chave original da instalação é necessária.</p><button class="btn" data-act="control-seal">Gerar e exportar selo</button><label>Colar JSON do selo<textarea id="control-seal-input" rows="4"></textarea></label><button class="btn" data-act="control-verify">Verificar selo</button><div id="control-seal-result" aria-live="polite"></div>');
+  if(!accountId)return stop+audit+card('Lord Control Center','<p>Selecione uma loja para configurar Growth.</p>');
   const result=await api('control.policy.get',{accountId});
   const p=result.policy;
-  return card('Lord Control Center — Growth', '<p>Configuração por loja. Apenas níveis 0–3 são suportados; nenhuma escrita comercial será habilitada. Funil exige nível 1, radar/causas/subaproveitamento nível 2, simulação e ranking financeiro nível 3. Perfis são sugestões, não autorizações.</p><div id="control-editor" data-account="'+esc(accountId)+'" data-revision="'+esc(result.revision||'')+'"><label>Predefinição<select id="control-preset"><option value="conservative">Conservador</option><option value="balanced">Equilibrado</option><option value="expansion">Expansão controlada</option></select></label><button class="btn" data-act="control-preset">Aplicar parâmetros do perfil</button><div id="control-fields" class="form-grid">'+controlFields(p)+'</div><button class="btn" data-act="control-save">Salvar política da loja</button></div><p class="muted small">Revisão: '+esc(result.revision||'não configurado')+' · Último autor: '+esc(result.updatedBy||'—')+'. Apenas administrador pode salvar.</p>')
-  +card('Auditoria de comandos','<div class="form-grid"><label>Usuário (ID)<input id="control-audit-user"></label><label>Método<input id="control-audit-method"></label><label>Correlação (UUID)<input id="control-audit-correlation"></label></div><button class="btn" data-act="control-audit">Consultar auditoria desta loja</button><div id="control-audit-output"></div>');
+  return stop+audit+card('Lord Control Center — Growth', '<p>Configuração por loja. Apenas níveis 0–3 são suportados; nenhuma escrita comercial será habilitada. Funil exige nível 1, radar/causas/subaproveitamento nível 2, simulação e ranking financeiro nível 3. Perfis são sugestões, não autorizações.</p><div id="control-editor" data-account="'+esc(accountId)+'" data-revision="'+esc(result.revision||'')+'"><label>Predefinição<select id="control-preset"><option value="conservative">Conservador</option><option value="balanced">Equilibrado</option><option value="expansion">Expansão controlada</option></select></label><button class="btn" data-act="control-preset">Aplicar parâmetros do perfil</button><div id="control-fields" class="form-grid">'+controlFields(p)+'</div><button class="btn" data-act="control-save">Salvar política da loja</button></div><p class="muted small">Revisão: '+esc(result.revision||'não configurado')+' · Último autor: '+esc(result.updatedBy||'—')+'. Apenas administrador pode salvar.</p><button class="btn" data-act="control-history">Histórico de revisões</button><div id="control-history"></div>')
+  +card('Auditoria de comandos','<div class="form-grid"><label>Usuário (ID)<input id="control-audit-user"></label><label>Método<input id="control-audit-method"></label><label>Correlação (UUID)<input id="control-audit-correlation"></label><label>Resultado<input id="control-audit-status"></label><label>De (UTC, ISO)<input id="control-audit-from" placeholder="2026-01-01T00:00:00.000Z"></label><label>Até (UTC, ISO)<input id="control-audit-to" placeholder="2026-01-31T23:59:59.999Z"></label><label><input type="checkbox" id="control-audit-global"> Consultar todas as lojas e eventos globais</label></div><button class="btn" data-act="control-audit">Consultar auditoria</button><button class="btn" data-act="control-audit" data-export="1">Exportar página JSON</button><div id="control-audit-output"></div>');
 }
 
 async function viewRevenueRadar() {
@@ -1670,6 +1677,48 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'control-emergency':async d=>{
+    const paused=d.paused!=='1';
+    if(!confirm(paused?'Bloquear novas operações na instalação? Ações já enviadas podem continuar.':'Retomar novas operações?'))return;
+    await api('control.emergency.set',{paused,expectedRevision:d.revision||null,confirmed:true});
+    toast(paused?'Parada ativa.':'Operações liberadas dentro das políticas existentes.');await renderView();
+  },
+  'control-history':async()=>{
+    const host=$('#control-history'),accountId=state.accountId;
+    const rows=await api('control.policy.history',{accountId});
+    if(!host?.isConnected||accountId!==state.accountId)return;
+    host.innerHTML=table(['Data','Autor','Evento','Política','Ação'],rows.map(r=>'<tr><td>'+dt(r.at)+'</td><td>'+esc(r.actor_name||r.actor_user_id)+'</td><td>'+esc(r.action)+'</td><td><details><summary>Antes/depois</summary><pre>'+esc(r.before_json)+'</pre><pre>'+esc(r.after_json)+'</pre></details></td><td><button class="btn tiny" data-act="control-restore" data-account="'+esc(accountId)+'" data-id="'+esc(r.id)+'">Restaurar anterior</button></td></tr>'),'Sem revisões.');
+    initializeTables(host);
+  },
+  'control-restore':async d=>{
+    const editor=$('#control-editor'),accountId=state.accountId;
+    if(!editor||accountId!==d.account||editor.dataset.account!==accountId||!editor.dataset.revision)throw Error('Política ou loja mudou');
+    if(!confirm('Restaurar a política anterior desta revisão? Será registrada uma nova revisão.'))return;
+    await api('control.policy.restore',{accountId,expectedRevision:editor.dataset.revision,historyId:Number(d.id),confirmed:true});
+    if(editor.isConnected&&state.accountId===accountId)await renderView();
+  },
+  'control-seal':async()=>{
+    if(!confirm('Gerar selo criptográfico do prefixo atual?'))return;
+    const seal=await api('control.audit.seal',{confirmed:true});controlDownload('lord-audit-seal-'+seal.throughId+'.json',seal);toast('Selo gerado. Guarde fora do banco local.');
+  },
+  'control-verify':async()=>{
+    const out=$('#control-seal-result'),input=$('#control-seal-input');
+    const result=await api('control.audit.verify',JSON.parse(input.value));
+    if(out?.isConnected)out.textContent=result.valid?'Prefixo selado corresponde ao banco.':'Selo inválido ou prefixo alterado: '+result.reason;
+  },
+  'control-user-load':async d=>{
+    const host=$('#control-user-permissions');
+    const result=await api('control.user.get',{userId:d.id});
+    if(!host?.isConnected)return;
+    host.innerHTML='<div id="control-user-editor" data-user="'+esc(d.id)+'" data-revision="'+esc(result.revision||'')+'"><p>Restringir permissões do perfil '+esc(result.role)+'.</p>'+result.available.map(p=>'<label><input type="checkbox" data-deny="'+esc(p)+'" '+(result.denied.includes(p)?'checked':'')+'> Bloquear '+esc(p)+'</label>').join('')+'<button class="btn" data-act="control-user-save">Salvar restrições</button></div>';
+  },
+  'control-user-save':async()=>{
+    const editor=$('#control-user-editor');if(!editor)return;
+    const denied=[...editor.querySelectorAll('[data-deny]:checked')].map(e=>e.dataset.deny);
+    if(!confirm('Salvar restrições individuais do usuário selecionado?'))return;
+    await api('control.user.set',{userId:editor.dataset.user,expectedRevision:editor.dataset.revision||null,denied,confirmed:true});
+    toast('Restrições registradas.');if(editor.isConnected)await renderView();
+  },
   'control-preset':async()=>{
     const editor=$('#control-editor'),accountId=state.accountId;
     if(!editor||editor.dataset.account!==accountId)return;
@@ -1690,9 +1739,10 @@ const ACTIONS = {
     await api('control.policy.set',{accountId,expectedRevision:editor.dataset.revision||null,policy,confirmed:true});
     if(editor.isConnected&&state.accountId===accountId){toast('Política registrada com autoria.');await renderView();}
   },
-  'control-audit':async()=>{
+  'control-audit':async d=>{
     const accountId=state.accountId,host=$('#control-audit-output');
-    const rows=await api('control.audit.list',{accountId,userId:$('#control-audit-user').value.trim()||undefined,method:$('#control-audit-method').value.trim()||undefined,correlationId:$('#control-audit-correlation').value.trim()||undefined,limit:100});
+    const rows=await api('control.audit.list',{accountId:$('#control-audit-global').checked?undefined:accountId,userId:$('#control-audit-user').value.trim()||undefined,method:$('#control-audit-method').value.trim()||undefined,correlationId:$('#control-audit-correlation').value.trim()||undefined,result:$('#control-audit-status').value.trim()||undefined,from:$('#control-audit-from').value.trim()||undefined,to:$('#control-audit-to').value.trim()||undefined,limit:100});
+    if(d.export==='1'){controlDownload('lord-audit-page.json',{pageSize:100,rows,nextBeforeId:rows.at(-1)?.id??null});return;}
     if(!host?.isConnected||state.accountId!==accountId)return;
     host.innerHTML=table(['Quando','Usuário','Perfil','Comando','Resultado','Correlação','Revisão'],rows.map(r=>'<tr><td>'+dt(r.at)+'</td><td>'+esc(r.actor_name||r.actor_user_id||'Não autenticado')+'</td><td>'+esc(r.actor_role||'—')+'</td><td>'+esc(r.entity_id)+'</td><td>'+esc(r.result)+'</td><td>'+esc(r.correlation_id||'—')+'</td><td>'+(r.before_json||r.after_json?'<details><summary>Antes/depois</summary><pre>'+esc(r.before_json||'—')+'</pre><pre>'+esc(r.after_json||'—')+'</pre></details>':'—')+'</td></tr>'));
     initializeTables(host);

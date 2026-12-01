@@ -1,6 +1,6 @@
-# Marketplace Intelligence & Autonomous Operations — 3.20.0 candidata
+# Marketplace Intelligence & Autonomous Operations — 3.20.1 candidata
 
-Plataforma Local First para inteligência e operação de marketplaces. A candidata 3.20.0 parte da master 3.19.0 (etapa 10) e acrescenta Lord Growth Intelligence (etapa 11). Não representa uma release estável aprovada. Consulte [o plano e as evidências](docs/LORD-GROWTH-ROADMAP.md).
+Plataforma Local First para inteligência e operação de marketplaces. A candidata 3.20.1 acrescenta parada de emergência, restrições individuais, histórico/restauração e verificação criptográfica da auditoria à 3.20.0. Consulte [Growth](docs/LORD-GROWTH-ROADMAP.md) e [Control Center](docs/LORD-GROWTH-CONTROL-CENTER.md). A entrega A/B continua incremental.
 
 ## Instalação e operação
 

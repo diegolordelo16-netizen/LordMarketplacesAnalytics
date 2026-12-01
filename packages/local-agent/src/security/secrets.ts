@@ -3,7 +3,7 @@
  * A chave da API Gemini NUNCA vai para o frontend da extensão (§3).
  * Implementação: scrypt sobre um segredo de máquina + arquivo de chave com ACL do usuário.
  */
-import { createCipheriv, createDecipheriv, randomBytes, scryptSync, timingSafeEqual, createHash } from 'node:crypto';
+import { createCipheriv, createDecipheriv, randomBytes, scryptSync, timingSafeEqual, createHash, createHmac } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync, lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -119,6 +119,16 @@ export class SecretStore {
   ) {
     const { secret } = loadMachineSecret(baseDir);
     this.key = scryptSync(secret, SCRYPT_SALT, 32);
+  }
+
+  /** Domain-separated HMAC; secret material never leaves the service. */
+  signAuditCheckpoint(message:string):string{
+    const auditKey=createHmac('sha256',this.key).update('LordAudit/checkpoint/v1').digest();
+    return createHmac('sha256',auditKey).update(message,'utf8').digest('hex');
+  }
+  verifyAuditCheckpoint(message:string,signature:string):boolean{
+    if(!/^[a-f0-9]{64}$/.test(signature))return false;
+    return timingSafeEqual(Buffer.from(signature,'hex'),Buffer.from(this.signAuditCheckpoint(message),'hex'));
   }
 
   encrypt(plain: string): EncryptedBlob {
