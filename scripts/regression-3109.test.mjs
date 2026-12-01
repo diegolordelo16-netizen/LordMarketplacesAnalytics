@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
 const worker = readFileSync(new URL('../packages/extension/service-worker.js', import.meta.url), 'utf8');
+const visionPreview = worker.slice(worker.indexOf('async function readCaptureWithVision('), worker.indexOf('async function captureTabCore('));
 const dashboard = readFileSync(new URL('../packages/local-agent/panel/src/app.js', import.meta.url), 'utf8');
 const root = 'https://seller.shopee.com.br/datacenter';
 const orders = 'https://seller.shopee.com.br/order';
@@ -23,7 +24,7 @@ function scanFixture({ captureOk = true, links = [], current = root, next = {}, 
       update: async (_, { url }) => { tabUrl = url; }, remove: async () => {} } },
     opts: { onProgress: async (value) => progress.push(structuredClone(value)) },
   });
-  vm.runInContext(worker.slice(worker.indexOf('const AUTHORIZED_AREA_KINDS'), worker.indexOf('/**\n * Executor DRAFT')), ctx);
+  vm.runInContext(visionPreview + '\n' + worker.slice(worker.indexOf('const AUTHORIZED_AREA_KINDS'), worker.indexOf('/**\n * Executor DRAFT')), ctx);
   return { ctx, captured, progress, created, scan: (max, resumeState) => {
     ctx.opts.resumeState = resumeState; ctx.max = max;
     return vm.runInContext('captureAuthorizedAreas(1, max, opts)', ctx);
@@ -185,7 +186,7 @@ test('coleta de anúncios SPA confirma conta, filtros, número de página e muda
   const snapshots=()=>({accountId:'store-a',url:source,filterSignature:'period=last 7 days',spaPage:page,listings:[{listingId:'L'+page}]});
   const captures=[];
   const ctx=vm.createContext({URL,URLSearchParams,setTimeout:fn=>fn(),marketplaceOf:()=> 'shopee',readCapturePageInfo:async()=>info(),captureTab:async(id,expected)=>{captures.push(expected);return {ok:true,snapshot:snapshots()}},chrome:{tabs:{get:async()=>({url:source,windowId:1}),create:async()=>({id:2}),remove:async()=>{closed=true},sendMessage:async(_,msg)=>{if(msg.type==='MI_CAPTURE_ADVANCE_SPA'){page++;return {ok:true}}if(msg.type==='MI_CAPTURE_REQUEST')return {ok:true,snapshot:snapshots()};return info()}}}});
-  vm.runInContext(worker.slice(worker.indexOf('async function captureListingPages'),worker.indexOf('async function captureAuthorizedAreas')),ctx);
+  vm.runInContext(visionPreview + '\n' + worker.slice(worker.indexOf('async function captureListingPages'),worker.indexOf('async function captureAuthorizedAreas')),ctx);
   const result=await vm.runInContext('captureListingPages(1,5)',ctx);
   assert.equal(result.pagesSucceeded,2);assert.equal(result.complete,true);assert.equal(result.totalListings,2);
   assert.equal(captures[1].spaPage,2);assert.equal(closed,true);
@@ -198,7 +199,7 @@ test('coleta dedicada reaplica filtro reconhecido na aba temporária e verifica 
   const info=()=>({ok:true,marketplace:'shopee',pageKind:'seller_listings',accountId:'store-a',url:source,filterSignature:selected});
   const snapshot=()=>({accountId:'store-a',url:source,filterSignature:selected,listings:[{listingId:'L1'}]});
   const ctx=vm.createContext({URL,URLSearchParams,setTimeout:fn=>fn(),marketplaceOf:()=> 'shopee',readCapturePageInfo:async()=>info(),captureTab:async()=>({ok:true,snapshot:snapshot()}),chrome:{tabs:{get:async()=>({url:source,windowId:1}),create:async()=>({id:2}),remove:async()=>{},sendMessage:async(id,msg)=>{if(id===1)return {...info(),filterSignature:'period=last 7 days'};if(msg.type==='MI_CAPTURE_REAPPLY_FILTERS'){selected=msg.targetSignature;restores++;return {ok:true}}if(msg.type==='MI_CAPTURE_REQUEST')return {ok:true,snapshot:snapshot()};return info()}}}});
-  vm.runInContext(worker.slice(worker.indexOf('async function captureListingPages'),worker.indexOf('async function captureAuthorizedAreas')),ctx);
+  vm.runInContext(visionPreview + '\n' + worker.slice(worker.indexOf('async function captureListingPages'),worker.indexOf('async function captureAuthorizedAreas')),ctx);
   const result=await vm.runInContext('captureListingPages(1,5)',ctx);
   assert.equal(result.pagesSucceeded,1);assert.equal(restores,1);assert.equal(selected,'period=last 7 days');
 });
@@ -214,7 +215,7 @@ test('retomada avançada revisita marcadores conhecidos e não recaptura página
   const known={page:1,pageKind:'seller_listings',url:source,spaPage:1,filterSignature:'',listingFingerprint:await digest(JSON.stringify(['L1'])),listingIds:['L1'],ok:true};
   const opts={logicalBatchId:'batch-a',expectedAccountId:'store-a',resumeState:{pages:[known]},onProgress:async state=>progress.push(structuredClone(state))};
   const ctx=vm.createContext({URL,URLSearchParams,crypto:globalThis.crypto,TextEncoder,setTimeout:fn=>fn(),marketplaceOf:()=> 'shopee',readCapturePageInfo:async()=>info(),captureTab:async(_,expected)=>{captures.push(expected.spaPage);return {ok:true,snapshot:snapshot()}},chrome:{tabs:{get:async()=>({url:source,windowId:1}),create:async()=>({id:2}),remove:async()=>{},sendMessage:async(_,msg)=>{if(msg.type==='MI_CAPTURE_ADVANCE_SPA'){page++;return {ok:true}}if(msg.type==='MI_CAPTURE_REQUEST')return {ok:true,snapshot:snapshot()};return info()}}},opts});
-  vm.runInContext(worker.slice(worker.indexOf('async function captureListingPages'),worker.indexOf('async function captureAuthorizedAreas')),ctx);
+  vm.runInContext(visionPreview + '\n' + worker.slice(worker.indexOf('async function captureListingPages'),worker.indexOf('async function captureAuthorizedAreas')),ctx);
   const result=await vm.runInContext('captureListingPages(1,5,opts)',ctx);
   assert.deepEqual(captures,[2,3]);assert.equal(result.pagesSucceeded,3);assert.equal(result.complete,true);assert.equal(progress.at(-1).unsupportedLinks,false);
 });
@@ -227,7 +228,7 @@ function generalSpaFixture({repeat=false,changeAccount=false}={}){
   const snapshot=()=>({...info(),spaPage:page,customerVoice:[{kind:'REVIEW',externalRef:'R'+(repeat?1:page),text:'review'}]});
   const opts={logicalBatchId:'batch-1',onProgress:async v=>progress.push(structuredClone(v))};
   const ctx=vm.createContext({URL,URLSearchParams,crypto:globalThis.crypto,TextEncoder,setTimeout:fn=>fn(),marketplaceOf:()=> 'shopee',readCapturePageInfo:async()=>info(),waitForTabComplete:async()=>{},captureTab:async(_,expected)=>{captures.push(expected);return {ok:true,snapshot:snapshot()}},chrome:{tabs:{get:async()=>({url,windowId:1}),create:async()=>({id:2}),update:async()=>{page=1},remove:async()=>{closed=true},sendMessage:async(_,msg)=>{if(msg.type==='MI_CAPTURE_ADVANCE_SPA'){page++;return {ok:true}}if(msg.type==='MI_CAPTURE_REQUEST')return {ok:true,snapshot:snapshot()};return info()}}},opts});
-  vm.runInContext(worker.slice(worker.indexOf('const AUTHORIZED_AREA_KINDS'),worker.indexOf('/**\n * Executor DRAFT')),ctx);
+  vm.runInContext(visionPreview + '\n' + worker.slice(worker.indexOf('const AUTHORIZED_AREA_KINDS'),worker.indexOf('/**\n * Executor DRAFT')),ctx);
   return {captures,progress,closed:()=>closed,scan:async(max,resumeState)=>{page=1;ctx.max=max;opts.resumeState=resumeState;return vm.runInContext('captureAuthorizedAreas(1,max,opts)',ctx)}};
 }
 test('SPA geral distingue avaliações na mesma URL, retoma sem recaptura e preserva totais',async()=>{
