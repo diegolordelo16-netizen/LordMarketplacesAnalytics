@@ -1706,10 +1706,10 @@ export class LocalService {
     }));
     this.register('browser.agent.event',(payload,auth)=>{
       if(!auth||auth.technicalExecutor)throw Error('sessão de usuário necessária');
-      const i=z.object({jobId:z.string().uuid(),ownerId:z.string().max(200).optional(),event:z.enum(['START','CHECK','OPEN','INSPECT','CAPTURE','CAPTURE_PENDING','UNKNOWN','BLOCKED','PAUSED','RESUME','STOP','COMPLETE','RETRY','SITE_GRANT','SITE_REVOKE']),origin:z.string().url().max(253).optional(),count:z.number().int().min(0).max(500).optional()}).strict().parse(payload);
+      const i=z.object({jobId:z.string().uuid(),ownerId:z.string().max(200).optional(),event:z.enum(['START','STATUS','CHECK','OPEN','INSPECT','CAPTURE','CAPTURE_PENDING','UNKNOWN','BLOCKED','PAUSED','RESUME','STOP','COMPLETE','RETRY','SITE_GRANT','SITE_REVOKE']),origin:z.string().url().max(253).optional(),count:z.number().int().min(0).max(500).optional()}).strict().parse(payload);
       if(i.ownerId&&i.ownerId!==auth.userId)throw Error('responsável pela navegação mudou');
       if(i.origin){const u=new URL(i.origin);if(u.protocol!=='https:'||u.origin!==i.origin||u.port||u.username||u.password)throw Error('origem HTTPS exata necessária');}
-      if(this.readEmergency().paused&&!['STOP','PAUSED','SITE_REVOKE'].includes(i.event))throw Error('parada de emergência ativa');
+      if(this.readEmergency().paused&&!['STATUS','STOP','PAUSED','SITE_REVOKE'].includes(i.event))throw Error('parada de emergência ativa');
       this.audit(auth,'BROWSER_AGENT_'+i.event,'browser_agent',i.jobId,'OK',undefined,{origin:i.origin??null,count:i.count??null});
       return {ownerId:auth.userId,ok:true};
     });
