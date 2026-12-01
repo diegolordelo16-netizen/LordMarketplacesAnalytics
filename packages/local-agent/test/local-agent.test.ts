@@ -3856,3 +3856,20 @@ describe('Growth E42 — inteligência de frete',()=>{
  expect((await call('growth.freight.run',args)).ok).toBe(false);
  });
 });
+
+describe('Growth E43 — inteligência de reputação',()=>{
+ it('compara janelas, isola configuração e histórico e audita usuário',async()=>{
+ const accountId='reputation-a',other='reputation-b';seedImportAccount(accountId);seedImportAccount(other);
+ const cfg=(await call('growth.reputation.get',{accountId})).result as {policy:Record<string,unknown>};expect(cfg.policy.enabled).toBe(false);
+ const policy={...cfg.policy,enabled:true};
+ const saved=await call('growth.reputation.set',{accountId,expectedRevision:null,policy,confirmed:true});expect(saved.ok).toBe(true);
+ const input={scope:'loja inteira',method:'relatório agregado',previous:{from:'2025-01-01',to:'2025-01-08',reference:'relatório anterior',metrics:{complaints:{numerator:1,denominator:100}}},current:{from:'2025-01-08',to:'2025-01-15',reference:'relatório atual',metrics:{complaints:{numerator:4,denominator:100}}},comparableConfirmed:true,completeAggregatesConfirmed:true};
+ const args={accountId,expectedRevision:(saved.result as {revision:string}).revision,input,confirmed:true};
+ expect((await call('growth.reputation.run',args)).result).toMatchObject({accountId,comparableCount:1,deteriorationCount:1,source:'F_USER_INPUT'});
+ expect((await call('growth.reputation.run',{...args,accountId:other})).ok).toBe(false);
+ expect((await call('growth.reputation.history',{accountId:other})).result).toMatchObject({rows:[]});
+ expect((await call('growth.reputation.history',{accountId})).result).toMatchObject({rows:[{action:'GROWTH_REPUTATION_RUN',actor_user_id:expect.any(String)},{action:'GROWTH_REPUTATION_POLICY'}]});
+ expect((await call('growth.reputation.set',{accountId,expectedRevision:args.expectedRevision,policy:{...policy,enabled:false},confirmed:true})).ok).toBe(true);
+ expect((await call('growth.reputation.run',args)).ok).toBe(false);
+ });
+});

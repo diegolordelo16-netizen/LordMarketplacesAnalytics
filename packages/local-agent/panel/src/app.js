@@ -1514,6 +1514,20 @@ let adsAccount='',adsEnd='',adsOffset=0;
 const CONTENT_FEATURES=[['reverseEngineering','Referências de anúncios'],['coverAudit','Auditoria de capa'],['intent','Intenção de busca'],['attributeSales','Atributos e conversão']];
 const CONTENT_LIMITS=[['days','Dias por janela'],['maxItems','Máximo de itens'],['minReferenceSamples','Amostra mínima da referência'],['maxObservedOrder','Posição máxima observada'],['minImageWidth','Largura mínima (px)'],['minImageHeight','Altura mínima (px)'],['minAspect','Proporção mínima'],['maxAspect','Proporção máxima'],['minLuma','Luminosidade mínima'],['maxLuma','Luminosidade máxima'],['minContrast','Contraste mínimo'],['minListingsPerAttribute','Anúncios mínimos por grupo'],['minVisits','Visitas mínimas']];
 let contentAccount='',contentEnd='';
+const REP_METRICS={complaints:'Pedidos com reclamação (%)',sellerCancellations:'Cancelamentos do vendedor (%)',lateDispatch:'Despachos atrasados (%)',responseWithinSla:'Respostas no SLA (%)',rating:'Avaliação média (1–5)'};
+let repAccount='',repOffset=0;
+async function viewReputation(){
+ const accountId=state.accountId;if(!accountId)return card('Reputação','<p>Selecione uma loja.</p>');
+ if(repAccount!==accountId){repAccount=accountId;repOffset=0;}
+ const cfg=await api('growth.reputation.get',{accountId}),p=cfg.policy;
+ const config=card('Reputação — política','<div id="rep-config" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision||'')+'"><label><input id="rep-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar</label><label>Máximo de dias por janela<input id="rep-days" type="number" value="'+esc(p.maxDays)+'"></label><p>Limiares internos, não regras oficiais da plataforma. Piora em pontos percentuais ou estrelas. Reclamações, cancelamentos e atrasos: menor é melhor; SLA e estrelas: maior é melhor.</p>'+table(['Indicador','Ativo','Amostra mínima','Limiar crítico','Piora mínima'],Object.entries(REP_METRICS).map(([k,t])=>'<tr><td>'+esc(t)+'</td><td><input id="rep-'+k+'-enabled" type="checkbox" '+(p.rules[k].enabled?'checked':'')+'></td>'+['minSample','critical','minDeterioration'].map(f=>'<td><input id="rep-'+k+'-'+f+'" type="number" step="any" min="0" value="'+esc(p.rules[k][f])+'"></td>').join('')+'</tr>'))+'<button class="btn" data-act="rep-save">Salvar política</button></div>');
+ const h=await api('growth.reputation.history',{accountId,offset:repOffset,limit:20});
+ const history=card('Histórico de estudos','<button class="btn" data-act="rep-prev" '+(repOffset===0?'disabled':'')+'>Anterior</button> <button class="btn" data-act="rep-next" '+(!h.hasMore?'disabled':'')+'>Próximo</button>'+table(['Data','Usuário','Operação','Registro'],h.rows.map(x=>'<tr><td>'+esc(x.at)+'</td><td>'+esc(x.actor_user_id)+'</td><td>'+esc(x.action)+'</td><td><details><summary>Ver registro</summary><pre>'+esc(JSON.stringify(x.after,null,2))+'</pre></details></td></tr>'),'Sem histórico.'));
+ if(!p.enabled)return config+history;
+ const example={complaints:{numerator:3,denominator:100},sellerCancellations:{numerator:1,denominator:100},lateDispatch:{numerator:2,denominator:80},responseWithinSla:{numerator:18,denominator:20},rating:{numerator:95,denominator:20}};
+ const fields=(k,t)=>'<fieldset><legend>'+esc(t)+'</legend><label>Início UTC<input id="rep-'+k+'-from" type="date"></label><label>Fim exclusivo<input id="rep-'+k+'-to" type="date"></label><label>Referência agregada<input id="rep-'+k+'-reference"></label><label>Métricas em JSON<textarea id="rep-'+k+'-metrics" rows="9" placeholder="'+esc(JSON.stringify(example,null,2))+'"></textarea></label></fieldset>';
+ return config+card('Comparar reputação e atendimento','<div id="rep-input" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision)+'"><p>Janelas consecutivas iguais. Dados agregados declarados sem informações de compradores. Para cada indicador, numerador e denominador referem-se ao mesmo conjunto elegível; reclamações contam pedidos distintos com reclamação, não eventos. Avaliação: soma das estrelas inteiras / quantidade. Omita indicadores desconhecidos. Zero só se observado. SLA comum para os dois períodos.</p><label>Escopo<input id="rep-scope"></label><label>Método<input id="rep-method"></label><label>SLA em horas (obrigatório se informado indicador de resposta)<input id="rep-sla" type="number" step="any"></label>'+fields('previous','Anterior')+fields('current','Atual')+'<label><input id="rep-comparable" type="checkbox"> Confirmei definições, escopo e metodologia equivalentes</label><label><input id="rep-complete" type="checkbox"> Confirmei agregados completos por indicador informado, sem duplicidades</label><button class="btn" data-act="rep-run">Analisar e registrar</button></div>')+'<div id="rep-result"></div>'+history;
+}
 const FREIGHT_LIMITS=[['maxDays','Máximo de dias'],['minOrders','Pedidos mínimos por grupo'],['maxGroups','Máximo de grupos'],['maxAdjustmentBps','Ajuste máximo (pontos-base)'],['minGapCents','Diferença relevante (centavos/pedido)']];
 let freightAccount='',freightOffset=0;
 const freightRegions={N:'Norte',NE:'Nordeste',CO:'Centro-Oeste',SE:'Sudeste',S:'Sul'},freightModes={STANDARD:'Normal',EXPRESS:'Expresso',PICKUP:'Retirada',OTHER:'Outra'};
@@ -1895,6 +1909,7 @@ const VIEWS = {
   adsIntelligence:{label:'Inteligência Ads',icon:'↗',render:viewAdsIntelligence},
   contentIntelligence:{label:'Inteligência de conteúdo',icon:'◎',render:viewContentIntelligence},
   portfolioMatrix:{label:'Matriz de portfólio',icon:'▦',render:viewPortfolioMatrix},
+  reputationIntelligence:{label:'Inteligência de reputação',icon:'↗',render:viewReputation},
   freightIntelligence:{label:'Inteligência de frete',icon:'↗',render:viewFreight},
   seasonality:{label:'Inteligência de sazonalidade',icon:'↗',render:viewSeasonality},
   competitiveBenchmark:{label:'Benchmark competitivo',icon:'↗',render:viewBenchmark},
@@ -2076,6 +2091,27 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'rep-save':async()=>{
+    const e=$('#rep-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
+    const read=id=>{const v=$(id).value.trim();if(!v)throw Error('Preencha os limites');return Number(v);};
+    const policy={enabled:$('#rep-enabled').checked,maxDays:read('#rep-days'),rules:{}};
+    for(const k of Object.keys(REP_METRICS)){policy.rules[k]={enabled:$('#rep-'+k+'-enabled').checked};for(const f of ['minSample','critical','minDeterioration'])policy.rules[k][f]=read('#rep-'+k+'-'+f);}
+    if(!confirm('Salvar política?'))return;await api('growth.reputation.set',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,policy,confirmed:true});await renderView();
+  },
+  'rep-prev':async()=>{repOffset=Math.max(0,repOffset-20);await renderView();},
+  'rep-next':async()=>{repOffset+=20;await renderView();},
+  'rep-run':async()=>{
+    const e=$('#rep-input'),root=$('#rep-result');if(!e||!root||e.dataset.account!==state.accountId)throw Error('Loja mudou');const v=k=>$('#rep-'+k).value.trim();
+    if(!$('#rep-comparable').checked||!$('#rep-complete').checked)throw Error('Confirme as premissas');
+    const w=k=>({from:v(k+'-from'),to:v(k+'-to'),reference:v(k+'-reference'),metrics:JSON.parse(v(k+'-metrics'))});
+    const input={scope:v('scope'),method:v('method'),slaHours:v('sla')?Number(v('sla')):undefined,previous:w('previous'),current:w('current'),comparableConfirmed:true,completeAggregatesConfirmed:true};
+    if(!confirm('Registrar estudo declarado e autoria?'))return;
+    const r=await api('growth.reputation.run',{accountId:e.dataset.account,expectedRevision:e.dataset.revision,input,confirmed:true});
+    if(!root.isConnected||e.dataset.account!==state.accountId)return;
+    const f=v=>v===null||v===undefined?'—':num(v,2);
+    const labels={DISABLED:'Desativado',INSUFFICIENT_CURRENT:'Amostra atual insuficiente',INSUFFICIENT_PREVIOUS:'Amostra anterior insuficiente',CRITICAL:'Crítico',DETERIORATION:'Piora relevante',WITHIN_LIMITS:'Dentro dos limites'};
+    root.innerHTML=card('Evolução e alertas','<p>'+num(r.comparableCount)+' indicadores comparáveis; '+num(r.criticalCount)+' críticos e '+num(r.deteriorationCount)+' com piora (podem coincidir). Limiares internos, não penalidades oficiais.</p>'+table(['Indicador','Anterior','Atual','Variação (p.p./estrelas)','Situação','Piora'],r.rows.map(x=>'<tr><td>'+esc(REP_METRICS[x.metric])+'</td><td>'+f(x.previous)+'</td><td>'+f(x.current)+'</td><td>'+f(x.delta)+'</td><td>'+esc(labels[x.status]||x.status)+'</td><td>'+(x.worsening?'Sim':'—')+'</td></tr>'),'Sem dados.')+'<details><summary>Premissas e evidências</summary><pre>'+esc(JSON.stringify(r,null,2))+'</pre></details>');
+  },
   'freight-save':async()=>{
     const e=$('#freight-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');const policy={enabled:$('#freight-enabled').checked};
     for(const [k] of FREIGHT_LIMITS){const v=$('#freight-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}
