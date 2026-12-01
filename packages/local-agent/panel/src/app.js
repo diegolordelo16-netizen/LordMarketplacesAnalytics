@@ -1436,6 +1436,11 @@ async function viewSystemHealth(){
   return card('Lord Health — diagnóstico local','<p>Estado: '+esc(report.overall)+' · Serviço ativo há '+num(report.uptimeSeconds)+' segundos. A conectividade externa e a cobertura de dados não são comprovadas.</p><div class="actions"><button class="btn" data-act="health-refresh">Atualizar</button><button class="btn" data-act="health-integrity">Verificar integridade SQLite</button></div><div id="health-integrity-result" aria-live="polite"></div>'+table(['Componente','Estado','Valor','Orientação'],report.checks.map(c=>'<tr><td>'+esc(c.key)+'</td><td>'+esc(c.status)+'</td><td>'+esc(c.value??'—')+'</td><td>'+esc(c.detail)+'</td></tr>'))+'<p class="muted">Nenhuma gravação externa é repetida automaticamente.</p>')
   +card('Limites de diagnóstico','<div id="health-config" data-revision="'+esc(report.revision||'')+'" class="form-grid">'+HEALTH_FIELDS.map(([k,t])=>'<label>'+esc(t)+'<input type="number" step="1" min="1" id="health-'+k+'" value="'+esc(report.thresholds[k])+'"></label>').join('')+'</div><button class="btn" data-act="health-save">Salvar limites</button>');
 }
+const AI_LIMIT_FIELDS=[['maxInputTokens','Tokens máximos de entrada por chamada'],['maxOutputTokens','Tokens máximos de saída por chamada'],['dailyTokenLimit','Limite estimado de tokens em 24h'],['dailyCostLimitUsd','Teto estimado de custo em 24h (US$)']];
+function aiLimitsCard(data,accountId){
+ const p=data.limits;
+ return card('IA externa — '+(accountId?'loja selecionada':'instalação'),'<p>Limites adicionais, nunca ampliam o teto global. Estimativas locais não garantem a fatura do provedor. Modelos escolhidos aplicam-se ao workspace; outras chamadas mantêm o modelo necessário à função.</p><div id="ai-limits-editor" data-account="'+esc(accountId||'')+'" data-revision="'+esc(data.revision||'')+'"><label><input type="checkbox" id="ai-limits-enabled" '+(p.enabled?'checked':'')+'> Permitir IA externa</label><div class="form-grid">'+AI_LIMIT_FIELDS.map(([k,t])=>'<label>'+esc(t)+'<input id="ai-limits-'+k+'" type="number" min="0" step="'+(k==='dailyCostLimitUsd'?'0.01':'1')+'" value="'+esc(p[k])+'"></label>').join('')+'<label>Modelo do workspace<select id="ai-limits-model">'+[['','Padrão'],['gemini-2.5-flash-lite','Econômico'],['gemini-2.5-flash','Rápido'],['gemini-2.5-pro','Avançado']].map(([v,t])=>'<option value="'+esc(v)+'" '+((p.model||'')===v?'selected':'')+'>'+esc(t)+'</option>').join('')+'</select></label></div><button class="btn" data-act="ai-limits-save">Salvar limites da IA</button><details><summary>Política efetiva</summary><pre>'+esc(JSON.stringify(data.effective,null,2))+'</pre></details></div>');
+}
 async function viewControlCenter(){
   const accountId=state.accountId;
   const emergency=await api('control.emergency.get');
@@ -1443,10 +1448,12 @@ async function viewControlCenter(){
   const audit=card('Lord Audit — integridade','<p>Gere e guarde o selo fora do banco local. A verificação detecta alterações no prefixo selado, não comprova eventos posteriores. A chave original da instalação é necessária.</p><button class="btn" data-act="control-seal">Gerar e exportar selo</button><label>Colar JSON do selo<textarea id="control-seal-input" rows="4"></textarea></label><button class="btn" data-act="control-verify">Verificar selo</button><div id="control-seal-result" aria-live="polite"></div>');
   const records=await api('control.scope.list',{accountId:accountId||undefined}).catch(()=>null);
   const scopes=records?scopedControlCard(records,accountId):card('Políticas granulares','<p>Consulta restrita à administração financeira.</p>');
-  if(!accountId)return stop+audit+scopes+card('Lord Control Center','<p>Selecione uma loja para configurar Growth.</p>');
+  const ai=await api('control.ai.get',{accountId:accountId||null}).catch(()=>null);
+  const aiCard=ai?aiLimitsCard(ai,accountId):'';
+  if(!accountId)return stop+audit+scopes+aiCard+card('Lord Control Center','<p>Selecione uma loja para configurar Growth.</p>');
   const result=await api('control.policy.get',{accountId});
   const p=result.policy;
-  return stop+audit+scopes+card('Lord Control Center — Growth', '<p>Configuração por loja. Apenas níveis 0–3 são suportados; nenhuma escrita comercial será habilitada. Funil exige nível 1, radar/causas/subaproveitamento nível 2, simulação e ranking financeiro nível 3. Perfis são sugestões, não autorizações.</p><div id="control-editor" data-account="'+esc(accountId)+'" data-revision="'+esc(result.revision||'')+'"><label>Predefinição<select id="control-preset"><option value="conservative">Conservador</option><option value="balanced">Equilibrado</option><option value="expansion">Expansão controlada</option></select></label><button class="btn" data-act="control-preset">Aplicar parâmetros do perfil</button><div id="control-fields" class="form-grid">'+controlFields(p)+'</div><button class="btn" data-act="control-save">Salvar política da loja</button></div><p class="muted small">Revisão: '+esc(result.revision||'não configurado')+' · Último autor: '+esc(result.updatedBy||'—')+'. Apenas administrador pode salvar.</p><button class="btn" data-act="control-history">Histórico de revisões</button><div id="control-history"></div>')
+  return stop+audit+scopes+aiCard+card('Lord Control Center — Growth', '<p>Configuração por loja. Apenas níveis 0–3 são suportados; nenhuma escrita comercial será habilitada. Funil exige nível 1, radar/causas/subaproveitamento nível 2, simulação e ranking financeiro nível 3. Perfis são sugestões, não autorizações.</p><div id="control-editor" data-account="'+esc(accountId)+'" data-revision="'+esc(result.revision||'')+'"><label>Predefinição<select id="control-preset"><option value="conservative">Conservador</option><option value="balanced">Equilibrado</option><option value="expansion">Expansão controlada</option></select></label><button class="btn" data-act="control-preset">Aplicar parâmetros do perfil</button><div id="control-fields" class="form-grid">'+controlFields(p)+'</div><button class="btn" data-act="control-save">Salvar política da loja</button></div><p class="muted small">Revisão: '+esc(result.revision||'não configurado')+' · Último autor: '+esc(result.updatedBy||'—')+'. Apenas administrador pode salvar.</p><button class="btn" data-act="control-history">Histórico de revisões</button><div id="control-history"></div>')
   +card('Auditoria de comandos','<div class="form-grid"><label>Usuário (ID)<input id="control-audit-user"></label><label>Método<input id="control-audit-method"></label><label>Correlação (UUID)<input id="control-audit-correlation"></label><label>Resultado<input id="control-audit-status"></label><label>De (UTC, ISO)<input id="control-audit-from" placeholder="2026-01-01T00:00:00.000Z"></label><label>Até (UTC, ISO)<input id="control-audit-to" placeholder="2026-01-31T23:59:59.999Z"></label><label><input type="checkbox" id="control-audit-global"> Consultar todas as lojas e eventos globais</label></div><button class="btn" data-act="control-audit">Consultar auditoria</button><button class="btn" data-act="control-audit" data-export="1">Exportar página JSON</button><div id="control-audit-output"></div>');
 }
 
@@ -1694,6 +1701,14 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'ai-limits-save':async()=>{
+    const e=$('#ai-limits-editor');if(!e||e.dataset.account!==(state.accountId||''))throw Error('Loja mudou');
+    const limits={enabled:$('#ai-limits-enabled').checked,model:$('#ai-limits-model').value||null};
+    for(const [k] of AI_LIMIT_FIELDS){const raw=$('#ai-limits-'+k).value.trim();if(!raw)throw Error('Informe todos os limites');limits[k]=Number(raw);}
+    if(!confirm('Salvar limites de IA neste escopo?'))return;
+    await api('control.ai.set',{accountId:e.dataset.account||null,expectedRevision:e.dataset.revision||null,limits,confirmed:true});
+    toast('Limites de IA registrados.');if(e.isConnected)await renderView();
+  },
   'health-refresh':renderView,
   'health-integrity':async()=>{
     const out=$('#health-integrity-result');if(!out||!confirm('Executar verificação local de integridade? Pode exigir leitura do banco.'))return;
