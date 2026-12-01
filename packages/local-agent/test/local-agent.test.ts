@@ -3699,3 +3699,23 @@ describe('Growth E40 — inteligência de lançamentos',()=>{
  expect(db.row("SELECT actor_user_id FROM audit_log WHERE account_id=? AND action='GROWTH_LAUNCH_INTEL_CHANGE'",accountId)).toMatchObject({actor_user_id:expect.any(String)});
  });
 });
+
+describe('Growth E24 — simulador de busca',()=>{
+ it('valida escopo, revisão, limites, funil e autoria',async()=>{
+ const accountId='search-sim-a',other='search-sim-b',listingId='search-sim-l1',at='2025-01-01T00:00:00.000Z';seedImportAccount(accountId);seedImportAccount(other);
+ db.db.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(listingId,accountId,'mercado_livre',listingId,'Anúncio','ACTIVE',at,at);
+ const policy={enabled:true,maxSearches:100000,maxPosition:100,maxAlternatives:3,maxRevenueCents:10000000,maxStockUnits:10000,sensitivityPct:10};
+ expect((await call('growth.searchSimulator.get',{accountId})).result).toMatchObject({policy:{enabled:false},revision:null});
+ const saved=await call('growth.searchSimulator.set',{accountId,expectedRevision:null,policy,confirmed:true});expect(saved.ok).toBe(true);
+ const baseline={label:'Base',position:20,exposureBps:5000,ctrBps:1000,conversionBps:200};
+ const input={listingId,term:'capacete',scope:'busca orgânica desktop',reference:'premissas declaradas',days:30,searches:10000,stockUnits:30,unitsPerOrder:1,ticketCents:70000,baseline,alternatives:[{...baseline,label:'Proposta',position:3,exposureBps:10000,ctrBps:2000}],assumptionsConfirmed:true};
+ const args={accountId,expectedRevision:(saved.result as {revision:string}).revision,input,confirmed:true};
+ expect((await call('growth.searchSimulator.simulate',args)).result).toMatchObject({baseline:{orders:10},alternatives:[{orders:30,stockLimited:true,delta:{revenueCents:1400000}}],positionDeterminesRates:false});
+ expect((await call('growth.searchSimulator.simulate',{...args,input:{...input,searches:100001}})).ok).toBe(false);
+ const otherCfg=await call('growth.searchSimulator.set',{accountId:other,expectedRevision:null,policy,confirmed:true});expect(otherCfg.ok).toBe(true);
+ expect((await call('growth.searchSimulator.simulate',{...args,accountId:other,expectedRevision:(otherCfg.result as {revision:string}).revision})).ok).toBe(false);
+ expect(db.row("SELECT actor_user_id FROM audit_log WHERE account_id=? AND action='GROWTH_SEARCH_SIM_RUN'",accountId)).toMatchObject({actor_user_id:expect.any(String)});
+ expect((await call('growth.searchSimulator.set',{accountId,expectedRevision:args.expectedRevision,policy:{...policy,enabled:false},confirmed:true})).ok).toBe(true);
+ expect((await call('growth.searchSimulator.simulate',args)).ok).toBe(false);
+ });
+});

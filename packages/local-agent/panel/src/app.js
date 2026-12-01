@@ -1514,6 +1514,21 @@ let adsAccount='',adsEnd='',adsOffset=0;
 const CONTENT_FEATURES=[['reverseEngineering','Referências de anúncios'],['coverAudit','Auditoria de capa'],['intent','Intenção de busca'],['attributeSales','Atributos e conversão']];
 const CONTENT_LIMITS=[['days','Dias por janela'],['maxItems','Máximo de itens'],['minReferenceSamples','Amostra mínima da referência'],['maxObservedOrder','Posição máxima observada'],['minImageWidth','Largura mínima (px)'],['minImageHeight','Altura mínima (px)'],['minAspect','Proporção mínima'],['maxAspect','Proporção máxima'],['minLuma','Luminosidade mínima'],['maxLuma','Luminosidade máxima'],['minContrast','Contraste mínimo'],['minListingsPerAttribute','Anúncios mínimos por grupo'],['minVisits','Visitas mínimas']];
 let contentAccount='',contentEnd='';
+const SEARCH_SIM_LIMITS=[['maxSearches','Máximo de buscas'],['maxPosition','Maior posição permitida'],['maxAlternatives','Máximo de alternativas'],['maxRevenueCents','Receita máxima (centavos)'],['maxStockUnits','Estoque máximo (unidades)'],['sensitivityPct','Sensibilidade (%)']];
+const SEARCH_SIM_FIELDS=[['position','Posição hipotética'],['exposureBps','Exposição (pontos-base)'],['ctrBps','CTR (pontos-base)'],['conversionBps','Conversão (pontos-base)']];
+let searchSimAccount='',searchSimCount=1;
+function searchSimRow(id,label){
+ return '<div class="form-grid"><label>Nome<input id="search-sim-'+id+'-label" value="'+esc(label)+'"></label>'+SEARCH_SIM_FIELDS.map(([k,t])=>'<label>'+esc(t)+'<input id="search-sim-'+id+'-'+k+'" type="number" step="1" min="0"></label>').join('')+'</div>';
+}
+async function viewSearchSimulator(){
+ const accountId=state.accountId;if(!accountId)return card('Simulador de busca','<p>Selecione uma loja.</p>');
+ if(searchSimAccount!==accountId){searchSimAccount=accountId;searchSimCount=1;}
+ const cfg=await api('growth.searchSimulator.get',{accountId}),p=cfg.policy;
+ const config=card('Simulador de busca — política','<div id="search-sim-config" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision||'')+'"><label><input id="search-sim-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar</label><div class="form-grid">'+SEARCH_SIM_LIMITS.map(([k,t])=>'<label>'+esc(t)+'<input id="search-sim-'+k+'" type="number" min="0" step="1" value="'+esc(p[k])+'"></label>').join('')+'</div><button class="btn" data-act="search-sim-save">Salvar política</button></div>');
+ if(!p.enabled)return config;
+ searchSimCount=Math.min(searchSimCount,p.maxAlternatives);
+ return config+card('Cenários de posicionamento','<div id="search-sim-input" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision)+'" data-max="'+esc(p.maxAlternatives)+'"><p>Hipóteses para um único termo, anúncio e mesmo escopo de busca. Exposição = proporção de buscas com uma impressão do anúncio; CTR = cliques/impressões; conversão = pedidos/cliques. 100 pontos-base = 1%. A posição é somente uma hipótese informada: não determina taxas nem garante ranking. Alternativas independentes, não aditivas. O ticket por pedido é constante; estoque total do período sem reposição implícita. Não é previsão, lucro nem coleta de busca real.</p><label>ID interno do anúncio<input id="search-sim-listing"></label><label>Termo<input id="search-sim-term"></label><label>Escopo (canal, local, dispositivo, tipo de busca)<input id="search-sim-scope"></label><label>Referência das premissas<input id="search-sim-reference"></label><div class="form-grid">'+[['days','Dias'],['searches','Buscas no período'],['stockUnits','Estoque em unidades'],['unitsPerOrder','Unidades por pedido'],['ticketCents','Ticket por pedido (centavos)']].map(([k,t])=>'<label>'+esc(t)+'<input id="search-sim-'+k+'" type="number" min="0" step="1"></label>').join('')+'</div><h3>Base</h3>'+searchSimRow('base','Base')+'<h3>Alternativas</h3><div id="search-sim-alternatives">'+Array.from({length:searchSimCount},(_,i)=>searchSimRow('alt'+i,'Alternativa '+(i+1))).join('')+'</div><button class="btn" data-act="search-sim-add">Adicionar alternativa</button> <button class="btn" data-act="search-sim-remove">Remover última</button><label><input type="checkbox" id="search-sim-confirmed"> Confirmei as premissas e o mesmo escopo</label><button class="btn primary" data-act="search-sim-run">Simular e registrar</button></div>')+'<div id="search-sim-result"></div>';
+}
 const LAUNCH_INTEL_LIMITS=[['windowDays','Dias por janela'],['maxListings','Máximo de anúncios'],['minOrders','Pedidos mínimos por janela'],['minMarginBps','Margem mínima (pontos-base; 100 = 1%)'],['minGrowthPct','Crescimento mínimo de unidades (%)'],['minCohortListings','Anúncios mínimos por coorte']];
 const LAUNCH_INTEL_STATUS={AWAITING_FIRST_WINDOW:'Aguardando primeira janela',AWAITING_SECOND_WINDOW:'Aguardando segunda janela',INSUFFICIENT_EVIDENCE:'Sem evidência',INCOMPATIBLE_OR_MISSING_WINDOWS:'Janelas incompatíveis ou ausentes',INSUFFICIENT_SAMPLE:'Amostra insuficiente',PROFIT_NOT_RECONCILED:'Lucro não conciliado',OBSERVED_LOSS:'Prejuízo observado',GROWTH_AND_MARGIN_SIGNAL:'Sinal de crescimento e margem',REVIEW_DECLINE:'Revisar queda',BELOW_THRESHOLDS:'Abaixo dos limites'};
 let launchIntelAccount='',launchIntelOffset=0;
@@ -1795,6 +1810,7 @@ const VIEWS = {
   adsIntelligence:{label:'Inteligência Ads',icon:'↗',render:viewAdsIntelligence},
   contentIntelligence:{label:'Inteligência de conteúdo',icon:'◎',render:viewContentIntelligence},
   portfolioMatrix:{label:'Matriz de portfólio',icon:'▦',render:viewPortfolioMatrix},
+  searchSimulator:{label:'Simulador de busca',icon:'↗',render:viewSearchSimulator},
   launchIntelligence:{label:'Inteligência de lançamentos',icon:'↗',render:viewLaunchIntel},
   strategyMemory:{label:'Memória de estratégias',icon:'↗',render:viewStrategyMemory},
   commercialGoals:{label:'Metas comerciais',icon:'↗',render:viewCommercialGoals},
@@ -1969,6 +1985,25 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'search-sim-save':async()=>{
+    const e=$('#search-sim-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
+    const policy={enabled:$('#search-sim-enabled').checked};for(const [k] of SEARCH_SIM_LIMITS){const v=$('#search-sim-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}
+    if(!confirm('Salvar política?'))return;await api('growth.searchSimulator.set',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,policy,confirmed:true});await renderView();
+  },
+  'search-sim-add':async()=>{const e=$('#search-sim-input');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');if(searchSimCount>=Number(e.dataset.max))throw Error('Limite de alternativas');$('#search-sim-alternatives').insertAdjacentHTML('beforeend',searchSimRow('alt'+searchSimCount,'Alternativa '+(searchSimCount+1)));searchSimCount++;},
+  'search-sim-remove':async()=>{if(searchSimCount<=1)return;$('#search-sim-alternatives').lastElementChild?.remove();searchSimCount--;},
+  'search-sim-run':async()=>{
+    const e=$('#search-sim-input'),root=$('#search-sim-result');if(!e||!root||e.dataset.account!==state.accountId)throw Error('Loja mudou');
+    const v=k=>$('#search-sim-'+k).value.trim(),n=k=>{const x=v(k);if(!x)throw Error('Preencha todas as premissas, inclusive zeros explícitos');return Number(x);};
+    const scenario=id=>{const s={label:v(id+'-label')};for(const [k] of SEARCH_SIM_FIELDS)s[k]=n(id+'-'+k);return s;};
+    if(!$('#search-sim-confirmed').checked)throw Error('Confirme as premissas');
+    const input={listingId:v('listing'),term:v('term'),scope:v('scope'),reference:v('reference'),days:n('days'),searches:n('searches'),stockUnits:n('stockUnits'),unitsPerOrder:n('unitsPerOrder'),ticketCents:n('ticketCents'),baseline:scenario('base'),alternatives:Array.from({length:searchSimCount},(_,i)=>scenario('alt'+i)),assumptionsConfirmed:true};
+    if(!confirm('Registrar simulação e autoria?'))return;
+    const r=await api('growth.searchSimulator.simulate',{accountId:e.dataset.account,expectedRevision:e.dataset.revision,input,confirmed:true});if(!root.isConnected||e.dataset.account!==state.accountId)return;
+    const money=v=>v===null?'—':(v/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+    root.innerHTML=card('Cenários hipotéticos — '+esc(r.term),'<p>Alternativas independentes; nenhuma alteração remota ou garantia de posicionamento.</p>'+table(['Cenário','Posição','Impressões','Cliques','Pedidos','Não atendidos','Receita','Diferença vs. base'],[r.baseline,...r.alternatives].map(x=>'<tr><td>'+esc(x.label)+'</td><td>'+num(x.position)+'</td><td>'+num(x.impressions)+'</td><td>'+num(x.clicks)+'</td><td>'+num(x.orders)+'</td><td>'+num(x.unservedOrders)+'</td><td>'+esc(money(x.revenueCents))+'</td><td>'+esc(x.delta?money(x.delta.revenueCents):'—')+'</td></tr>'))+table(['Alternativa','Sensibilidade isolada','Valor (pontos-base)','Pedidos','Receita'],r.alternatives.flatMap(a=>a.sensitivity.map(s=>'<tr><td>'+esc(a.label)+'</td><td>'+esc((SEARCH_SIM_FIELDS.find(([k])=>k===s.field)?.[1]||s.field)+' '+(s.direction>0?'+':'−'))+'</td><td>'+num(s.value)+'</td><td>'+esc(s.status==='AVAILABLE'?num(s.orders):'Fora dos limites')+'</td><td>'+esc(money(s.revenueCents))+'</td></tr>'))));root.scrollIntoView({behavior:'smooth'});
+  },
+
   'launch-intel-policy':async()=>{
     const e=$('#launch-intel-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
     const policy={enabled:$('#launch-intel-enabled').checked};for(const [k] of LAUNCH_INTEL_LIMITS){const v=$('#launch-intel-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}
