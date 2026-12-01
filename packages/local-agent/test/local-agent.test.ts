@@ -3794,3 +3794,23 @@ describe('Growth E38 — força comercial',()=>{
  expect(db.row("SELECT actor_user_id FROM audit_log WHERE account_id=? AND action='GROWTH_STRENGTH_POLICY'",accountId)).toMatchObject({actor_user_id:expect.any(String)});
  });
 });
+
+describe('Growth E39 — benchmark competitivo',()=>{
+ it('compara dados locais com pares declarados e bloqueia escopo, revisão e ausência',async()=>{
+ const accountId='bench-a',other='bench-b',listingId='bench-l1',at='2025-01-01T00:00:00.000Z';seedImportAccount(accountId);seedImportAccount(other);
+ db.db.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(listingId,accountId,'mercado_livre',listingId,'Anúncio','ACTIVE',at,at);
+ db.db.prepare('INSERT INTO listing_snapshots(id,listing_id,account_id,captured_at,reference_at,metrics_json,source_class,evidence_json) VALUES(?,?,?,?,?,?,?,?)').run('bench-obs',listingId,accountId,'2025-01-08T12:00:00.000Z',at,JSON.stringify({orders:5,visits:100}),'A_PRIMARY_UI',JSON.stringify({filtersAndPeriod:'start_date=2025-01-01|end_date=2025-01-07|status=all'}));
+ const cfg=(await call('growth.benchmark.get',{accountId})).result as {policy:Record<string,unknown>};expect(cfg.policy.enabled).toBe(false);
+ const policy={...cfg.policy,enabled:true,minPeers:2};
+ const saved=await call('growth.benchmark.set',{accountId,expectedRevision:null,policy,confirmed:true});expect(saved.ok).toBe(true);
+ const input={listingId,metric:'conversion',from:'2025-01-01',to:'2025-01-08',scope:'mesma categoria e canal',method:'mesmo método',filters:[{key:'status',value:'all'}],peers:[{peerKey:'a',numerator:2,denominator:100,reference:'relatório a'},{peerKey:'b',numerator:4,denominator:100,reference:'relatório b'}],comparableConfirmed:true,distinctPeersConfirmed:true};
+ const args={accountId,expectedRevision:(saved.result as {revision:string}).revision,input,confirmed:true};
+ expect((await call('growth.benchmark.run',args)).result).toMatchObject({ownRatePct:5,medianPct:3,gapPp:2,status:'ABOVE_REFERENCE',marketRepresentative:false});
+ expect((await call('growth.benchmark.run',{...args,input:{...input,filters:[]}})).result).toMatchObject({ownRatePct:null,status:'INSUFFICIENT_EVIDENCE'});
+ const otherCfg=await call('growth.benchmark.set',{accountId:other,expectedRevision:null,policy,confirmed:true});expect(otherCfg.ok).toBe(true);
+ expect((await call('growth.benchmark.run',{...args,accountId:other,expectedRevision:(otherCfg.result as {revision:string}).revision})).ok).toBe(false);
+ expect((await call('growth.benchmark.history',{accountId})).result).toMatchObject({rows:[{action:'GROWTH_BENCHMARK_RUN',actor_user_id:expect.any(String)},{action:'GROWTH_BENCHMARK_RUN'},{action:'GROWTH_BENCHMARK_POLICY'}]});
+ expect((await call('growth.benchmark.set',{accountId,expectedRevision:args.expectedRevision,policy:{...policy,enabled:false},confirmed:true})).ok).toBe(true);
+ expect((await call('growth.benchmark.run',args)).ok).toBe(false);
+ });
+});

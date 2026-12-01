@@ -1514,6 +1514,19 @@ let adsAccount='',adsEnd='',adsOffset=0;
 const CONTENT_FEATURES=[['reverseEngineering','Referências de anúncios'],['coverAudit','Auditoria de capa'],['intent','Intenção de busca'],['attributeSales','Atributos e conversão']];
 const CONTENT_LIMITS=[['days','Dias por janela'],['maxItems','Máximo de itens'],['minReferenceSamples','Amostra mínima da referência'],['maxObservedOrder','Posição máxima observada'],['minImageWidth','Largura mínima (px)'],['minImageHeight','Altura mínima (px)'],['minAspect','Proporção mínima'],['maxAspect','Proporção máxima'],['minLuma','Luminosidade mínima'],['maxLuma','Luminosidade máxima'],['minContrast','Contraste mínimo'],['minListingsPerAttribute','Anúncios mínimos por grupo'],['minVisits','Visitas mínimas']];
 let contentAccount='',contentEnd='';
+const BENCH_LIMITS=[['maxDays','Máximo de dias'],['minPeers','Pares mínimos'],['maxPeers','Pares máximos'],['minVisits','Visitas mínimas'],['minOrders','Pedidos mínimos'],['minNetRevenueCents','Receita líquida mínima (centavos)'],['minGapPp','Diferença relevante (p.p.)']];
+let benchAccount='',benchOffset=0;
+async function viewBenchmark(){
+ const accountId=state.accountId;if(!accountId)return card('Benchmark competitivo','<p>Selecione uma loja.</p>');
+ if(benchAccount!==accountId){benchAccount=accountId;benchOffset=0;}
+ const cfg=await api('growth.benchmark.get',{accountId}),p=cfg.policy;
+ const config=card('Benchmark — política','<div id="bench-config" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision||'')+'"><label><input id="bench-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar</label><div class="form-grid">'+BENCH_LIMITS.map(([k,t])=>'<label>'+esc(t)+'<input id="bench-'+k+'" type="number" step="any" min="0" value="'+esc(p[k])+'"></label>').join('')+'</div><button class="btn" data-act="bench-save">Salvar política</button></div>');
+ const h=await api('growth.benchmark.history',{accountId,offset:benchOffset,limit:20});
+ const history=card('Histórico de comparações','<button class="btn" data-act="bench-prev" '+(benchOffset===0?'disabled':'')+'>Anterior</button> <button class="btn" data-act="bench-next" '+(!h.hasMore?'disabled':'')+'>Próximo</button>'+table(['Data','Usuário','Operação','Registro'],h.rows.map(x=>'<tr><td>'+esc(x.at)+'</td><td>'+esc(x.actor_user_id)+'</td><td>'+esc(x.action)+'</td><td><details><summary>Ver registro</summary><pre>'+esc(JSON.stringify(x.after,null,2))+'</pre></details></td></tr>'),'Sem histórico.'));
+ if(!p.enabled)return config+history;
+ const form=card('Comparar com referências externas','<div id="bench-input" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision)+'"><p>Selecione um anúncio e um período UTC fechado (fim exclusivo), filtros exatos da captura local sem datas, mesma categoria, canal, escopo e metodologia para todos os pares. Informe somente referências legítimas e dados não pessoais. Conversão: pedidos/visitas; margem: lucro efetivo/receita líquida, ambos em centavos e custos completos; devoluções: eventos/pedidos, não taxa de coorte. Os pares são declarados, não verificados externamente. A amostra não representa o mercado.</p><label>ID interno do anúncio<input id="bench-listing"></label><label>Métrica<select id="bench-metric"><option value="conversion">Conversão</option><option value="margin">Margem</option><option value="returnBurden">Devoluções / pedidos</option></select></label><label>Início<input id="bench-from" type="date"></label><label>Fim exclusivo<input id="bench-to" type="date"></label><label>Filtros (chave=valor separados por |)<input id="bench-filters"></label><label>Escopo<input id="bench-scope"></label><label>Método<input id="bench-method"></label><label>Pares em JSON (peerKey, numerator, denominator, reference)<textarea id="bench-peers" rows="7" placeholder="'+esc(JSON.stringify([{peerKey:'par-A',numerator:2,denominator:100,reference:'relatório de referência'}],null,2))+'"></textarea></label><label><input id="bench-comparable" type="checkbox"> Confirmei períodos, metodologia, escopo e definição da métrica equivalentes</label><label><input id="bench-distinct" type="checkbox"> Confirmei pares distintos e externos à loja</label><button class="btn" data-act="bench-run">Comparar e registrar</button></div>');
+ return config+form+'<div id="bench-result"></div>'+history;
+}
 const STRENGTH_LIMITS=[['days','Dias por janela'],['maxListings','Máximo de anúncios'],['minOrders','Pedidos mínimos'],['minVisits','Visitas mínimas'],['minCoverageBps','Cobertura mínima (pontos-base)']];
 const STRENGTH_METRICS={conversion:'Conversão pedidos/visitas (%)',margin:'Margem conciliada (%)',orderGrowth:'Variação de pedidos (%)',returnBurden:'Eventos de devolução / pedidos (%)',buyBox:'Participação amostral Buy Box (%)'};
 let strengthAccount='',strengthEnd='',strengthListing='',strengthOffset=0;
@@ -1855,6 +1868,7 @@ const VIEWS = {
   adsIntelligence:{label:'Inteligência Ads',icon:'↗',render:viewAdsIntelligence},
   contentIntelligence:{label:'Inteligência de conteúdo',icon:'◎',render:viewContentIntelligence},
   portfolioMatrix:{label:'Matriz de portfólio',icon:'▦',render:viewPortfolioMatrix},
+  competitiveBenchmark:{label:'Benchmark competitivo',icon:'↗',render:viewBenchmark},
   commercialStrength:{label:'Índice de força comercial',icon:'↗',render:viewStrength},
   buyBox:{label:'Inteligência de Buy Box',icon:'↗',render:viewBuyBox},
   shareSearch:{label:'Share of Search',icon:'↗',render:viewShareSearch},
@@ -2033,6 +2047,24 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'bench-save':async()=>{
+    const e=$('#bench-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');const policy={enabled:$('#bench-enabled').checked};
+    for(const [k] of BENCH_LIMITS){const v=$('#bench-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}
+    if(!confirm('Salvar política?'))return;await api('growth.benchmark.set',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,policy,confirmed:true});await renderView();
+  },
+  'bench-prev':async()=>{benchOffset=Math.max(0,benchOffset-20);await renderView();},
+  'bench-next':async()=>{benchOffset+=20;await renderView();},
+  'bench-run':async()=>{
+    const e=$('#bench-input'),root=$('#bench-result');if(!e||!root||e.dataset.account!==state.accountId)throw Error('Loja mudou');const v=k=>$('#bench-'+k).value.trim();
+    if(!$('#bench-comparable').checked||!$('#bench-distinct').checked)throw Error('Confirme comparabilidade e pares distintos');
+    const raw=v('filters'),filters=raw?raw.split('|').map(s=>{const a=s.split('=');if(a.length!==2)throw Error('Use chave=valor');return {key:a[0].trim(),value:a[1].trim()};}):[];
+    const input={listingId:v('listing'),metric:v('metric'),from:v('from'),to:v('to'),scope:v('scope'),method:v('method'),filters,peers:JSON.parse(v('peers')),comparableConfirmed:true,distinctPeersConfirmed:true};
+    if(!confirm('Registrar comparação declarada e autoria?'))return;
+    const r=await api('growth.benchmark.run',{accountId:e.dataset.account,expectedRevision:e.dataset.revision,input,confirmed:true});if(!root.isConnected||e.dataset.account!==state.accountId)return;
+    const f=v=>v===null||v===undefined?'—':num(v,2),labels={ABOVE_REFERENCE:'Desempenho acima da referência',BELOW_REFERENCE:'Desempenho abaixo da referência',WITHIN_THRESHOLD:'Dentro da tolerância',INSUFFICIENT_EVIDENCE:'Evidência insuficiente'};
+    root.innerHTML=card('Resultado — '+esc(labels[r.status]||r.status),'<p>Percentil orientado a desempenho (empates com meio peso), não ranking de mercado. Diferença em p.p. é próprio menos mediana. Para devoluções, menor é melhor. Pares externos declarados.</p>'+table(['Indicador','Valor'],[['Próprio %',r.ownRatePct],['Mediana pares %',r.medianPct],['P25 %',r.p25Pct],['P75 %',r.p75Pct],['Diferença p.p.',r.gapPp],['Percentil desempenho',r.performancePercentile],['Pares elegíveis',r.eligiblePeers]].map(([k,v])=>'<tr><td>'+esc(k)+'</td><td>'+f(v)+'</td></tr>'))+'<details><summary>Evidências locais e exclusões</summary><pre>'+esc(JSON.stringify({own:r.own,excludedPeerKeys:r.excludedPeerKeys,filterSignature:r.filterSignature},null,2))+'</pre></details>');root.scrollIntoView({behavior:'smooth'});
+  },
+
   'strength-save':async()=>{
     const e=$('#strength-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
     const n=id=>{const v=$(id).value.trim();if(!v)throw Error('Preencha todos os limites e pesos');return Number(v);};
