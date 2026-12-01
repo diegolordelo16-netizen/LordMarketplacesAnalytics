@@ -1514,6 +1514,22 @@ let adsAccount='',adsEnd='',adsOffset=0;
 const CONTENT_FEATURES=[['reverseEngineering','Referências de anúncios'],['coverAudit','Auditoria de capa'],['intent','Intenção de busca'],['attributeSales','Atributos e conversão']];
 const CONTENT_LIMITS=[['days','Dias por janela'],['maxItems','Máximo de itens'],['minReferenceSamples','Amostra mínima da referência'],['maxObservedOrder','Posição máxima observada'],['minImageWidth','Largura mínima (px)'],['minImageHeight','Altura mínima (px)'],['minAspect','Proporção mínima'],['maxAspect','Proporção máxima'],['minLuma','Luminosidade mínima'],['maxLuma','Luminosidade máxima'],['minContrast','Contraste mínimo'],['minListingsPerAttribute','Anúncios mínimos por grupo'],['minVisits','Visitas mínimas']];
 let contentAccount='',contentEnd='';
+const SKU_FORECAST_LIMITS=[['trainingWeeks','Semanas de treinamento'],['backtestWeeks','Semanas de avaliação retrospectiva'],['horizonWeeks','Semanas projetadas'],['minTrainingUnits','Unidades mínimas no treinamento'],['maxWapePct','Erro WAPE máximo (%)'],['maxSkus','Máximo de SKUs no ranking']];
+const SKU_FORECAST_LABELS={FORECAST_AVAILABLE:'Projeção disponível',INSUFFICIENT_EVIDENCE:'Histórico incompleto ou incompatível',TRAINING_VOLUME_TOO_SMALL:'Volume insuficiente',NO_POSITIVE_BACKTEST_DEMAND:'Sem demanda positiva na avaliação',ERROR_ABOVE_LIMIT:'Erro acima do limite',BASELINE_BETTER:'Baseline mais preciso'};
+let skuForecastAccount='',skuForecastEnd='',skuForecastOffset=0,skuForecastSelected='';
+async function viewSkuForecast(){
+ const accountId=state.accountId;
+ if(!accountId)return card('Previsão por SKU','<p>Selecione uma loja.</p>');
+ if(skuForecastAccount!==accountId){skuForecastAccount=accountId;skuForecastEnd='';skuForecastOffset=0;skuForecastSelected='';}
+ const end=skuForecastEnd||new Date().toISOString().slice(0,10),config=await api('growth.skuForecast.get',{accountId}),p=config.policy;
+ const r=await api('growth.skuForecast.report',{accountId,end,skuId:skuForecastSelected||undefined,offset:skuForecastOffset,limit:50});
+ const n=v=>typeof v==='number'&&Number.isFinite(v)?num(v,2):'—';
+ const settings=card('Previsão por SKU — configuração','<div id="sku-forecast-config" data-account="'+esc(accountId)+'" data-revision="'+esc(config.revision||'')+'"><label><input id="sku-forecast-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar projeções</label><label><input id="sku-forecast-baseline" type="checkbox" '+(p.requireBeatBaseline?'checked':'')+'> Exigir erro igual ou inferior ao baseline (última semana)</label><div class="form-grid">'+SKU_FORECAST_LIMITS.map(([k,t])=>'<label>'+esc(t)+'<input type="number" step="any" min="0" id="sku-forecast-'+k+'" value="'+esc(p[k])+'"></label>').join('')+'</div><button class="btn" data-act="sku-forecast-save">Salvar configuração</button></div>');
+ if(!p.enabled)return settings+card('Módulo desativado','<p>Ative para analisar as vendas observadas por SKU.</p>');
+ const filter=card('Histórico comercial UTC','<label>Fim exclusivo<input id="sku-forecast-end" type="date" value="'+esc(end)+'"></label><label>Filtrar ID interno do SKU (opcional)<input id="sku-forecast-selected" value="'+esc(skuForecastSelected)+'"></label><button class="btn" data-act="sku-forecast-filter">Consultar</button><p>'+esc(r.weeks[0]?.from||'')+' até '+esc(end)+' · '+num(r.availableSkus)+' de '+num(r.totalSkus)+' SKUs'+(r.truncated?' (limite aplicado)':'')+'</p><button class="btn" data-act="sku-forecast-prev" '+(skuForecastOffset===0?'disabled':'')+'>Anterior</button> <button class="btn" data-act="sku-forecast-next" '+(skuForecastOffset+50>=r.availableSkus?'disabled':'')+'>Próximo</button>');
+ const body=card('Projeção semanal de unidades','<p>Média móvel de semanas comerciais completas e não sobrepostas. Avaliação retrospectiva de uma semana à frente contra a última semana; WAPE = soma de erros absolutos / soma de unidades observadas. A faixa usa o maior erro absoluto retrospectivo, não é intervalo de confiança e não garante cobertura em horizontes longos. Vínculos atuais de anúncios ao SKU não demonstram composição histórica.</p>'+table(['SKU','Semanas completas','Erro WAPE (%)','Baseline (%)','Unidades/semana','Faixa empírica semanal','Situação','Detalhes'],r.rows.map(x=>'<tr><td>'+esc(x.sku)+'<br><small>'+esc(x.skuId)+'</small></td><td>'+num(x.completeWeeks)+'/'+num(r.weeks.length)+'</td><td>'+n(x.wapePct)+'</td><td>'+n(x.baselineWapePct)+'</td><td>'+n(x.expectedWeeklyUnits)+'</td><td>'+n(x.lowWeeklyUnits)+' – '+n(x.highWeeklyUnits)+'</td><td>'+esc(SKU_FORECAST_LABELS[x.status]||x.status)+'</td><td><button class="btn" data-act="sku-forecast-detail" data-account="'+esc(accountId)+'" data-sku="'+esc(x.skuId)+'" data-end="'+esc(end)+'" data-revision="'+esc(r.revision)+'">Abrir</button></td></tr>'),'Sem SKUs cadastrados.'));
+ return settings+filter+body+'<div id="sku-forecast-detail"></div>';
+}
 const PORTFOLIO_LIMITS=[['days','Dias por janela'],['minOrders','Pedidos mínimos em cada período'],['minGrowthPct','Crescimento mínimo de pedidos (%)'],['minMarginPct','Margem líquida mínima (%)'],['maxGroups','Máximo de grupos']];
 const PORTFOLIO_LABELS={GROWTH_AND_MARGIN:'Crescimento e margem',GROWTH_LOW_MARGIN:'Crescimento, margem baixa',MARGIN_LOW_GROWTH:'Margem, crescimento baixo',LOW_GROWTH_LOW_MARGIN:'Baixo crescimento e margem',LOSS_REVIEW:'Prejuízo — revisar',INSUFFICIENT_EVIDENCE:'Dados insuficientes'};
 let portfolioAccount='',portfolioEnd='',portfolioOffset=0;
@@ -1652,6 +1668,7 @@ const VIEWS = {
   adsIntelligence:{label:'Inteligência Ads',icon:'↗',render:viewAdsIntelligence},
   contentIntelligence:{label:'Inteligência de conteúdo',icon:'◎',render:viewContentIntelligence},
   portfolioMatrix:{label:'Matriz de portfólio',icon:'▦',render:viewPortfolioMatrix},
+  skuForecast:{label:'Previsão por SKU',icon:'↗',render:viewSkuForecast},
   revenueRadar: { label: 'Radar de vendas perdidas', icon: '◎', render: viewRevenueRadar },
   exec: { label: 'Visão executiva', icon: '◧', render: viewExec },
   prestart: { label: 'Pré-Start & Diagnóstico', icon: '✓', render: viewPrestart },
@@ -1817,6 +1834,39 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'sku-forecast-save':async()=>{
+    const e=$('#sku-forecast-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
+    const policy={enabled:$('#sku-forecast-enabled').checked,requireBeatBaseline:$('#sku-forecast-baseline').checked};
+    for(const [k] of SKU_FORECAST_LIMITS){const raw=$('#sku-forecast-'+k).value.trim();if(!raw)throw Error('Preencha todos os limites');policy[k]=Number(raw);}
+    if(!confirm('Salvar política de previsão?'))return;
+    await api('growth.skuForecast.set',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,policy,confirmed:true});skuForecastOffset=0;toast('Política registrada.');if(e.isConnected)await renderView();
+  },
+  'sku-forecast-filter':async()=>{skuForecastEnd=$('#sku-forecast-end').value;skuForecastSelected=$('#sku-forecast-selected').value.trim();skuForecastOffset=0;await renderView();},
+  'sku-forecast-prev':async()=>{skuForecastOffset=Math.max(0,skuForecastOffset-50);await renderView();},
+  'sku-forecast-next':async()=>{skuForecastOffset+=50;await renderView();},
+  'sku-forecast-detail':async d=>{
+    if(d.account!==state.accountId)throw Error('Loja mudou');
+    const root=$('#sku-forecast-detail');if(!root)return;
+    const result=await api('growth.skuForecast.detail',{accountId:d.account,skuId:d.sku,end:d.end,expectedRevision:d.revision});
+    if(!root.isConnected||state.accountId!==d.account)return;
+    const x=result.row;if(!x)throw Error('SKU indisponível');
+    const f=n=>typeof n==='number'&&Number.isFinite(n)?num(n,2):'—';
+    const attrs=' data-account="'+esc(d.account)+'" data-sku="'+esc(d.sku)+'" data-end="'+esc(d.end)+'" data-revision="'+esc(d.revision)+'"';
+    root.innerHTML=card('Detalhamento — '+esc(x.sku),'<p>Anúncios vinculados: '+num(x.listingCount)+'</p>'+table(['Semana','Unidades','Anúncios observados','Evidências'],x.observations.map(w=>'<tr><td>'+esc(w.from)+' / '+esc(w.to)+'</td><td>'+f(w.units)+'</td><td>'+num(w.observedListings)+'</td><td><div data-sku-week-evidence><button class="btn" data-act="sku-forecast-evidence"'+attrs+' data-week="'+esc(w.from)+'" data-offset="0">Ver evidências</button><pre></pre></div></td></tr>'))+table(['Avaliação','Real','Média móvel','Baseline','Erro absoluto'],x.backtest.map((b,i)=>'<tr><td>'+num(i+1)+'</td><td>'+f(b.actual)+'</td><td>'+f(b.prediction)+'</td><td>'+f(b.baseline)+'</td><td>'+f(b.absoluteError)+'</td></tr>'),'Sem avaliação elegível.')+table(['Projeção','Unidades','Faixa empírica'],x.horizon.map(w=>'<tr><td>'+esc(w.from)+' / '+esc(w.to)+'</td><td>'+f(w.expectedUnits)+'</td><td>'+f(w.lowUnits)+' – '+f(w.highUnits)+'</td></tr>'),'Projeção bloqueada pela política ou falta de dados.'));
+    root.scrollIntoView({behavior:'smooth'});
+  },
+  'sku-forecast-evidence':async d=>{
+    if(d.account!==state.accountId)throw Error('Loja mudou');
+    const button=[...document.querySelectorAll('[data-act="sku-forecast-evidence"]')].find(el=>el.dataset===d);
+    if(!button||button.disabled)return;const root=button.closest('[data-sku-week-evidence]');if(!root)return;
+    button.disabled=true;
+    try{
+      const offset=Number(d.offset),result=await api('growth.skuForecast.detail',{accountId:d.account,skuId:d.sku,end:d.end,expectedRevision:d.revision,evidenceWeek:{from:d.week,offset,limit:50}});
+      if(!root.isConnected||state.accountId!==d.account)return;
+      const w=result.row?.observations?.find(w=>w.from===d.week);if(!w||!w.evidence)throw Error('Evidência indisponível');
+      root.querySelector('pre').textContent=JSON.stringify(w.evidence,null,2);d.offset=String(offset+w.evidence.length);button.textContent='Próximas evidências';button.disabled=Number(d.offset)>=w.evidenceTotal||w.evidence.length===0;
+    }catch(error){button.disabled=false;throw error;}
+  },
   'portfolio-save':async()=>{
     const e=$('#portfolio-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
     const policy={enabled:$('#portfolio-enabled').checked,groupBy:$('#portfolio-group').value};
