@@ -1603,6 +1603,10 @@ export class LocalService {
       const totalAdSpend = sumAccountField('adSpendCents');
       const totalAdRevenue = sumAccountField('adRevenueCents');
       const totalReturns = sumAccountField('returnsCount');
+      // Cobertura usa estoque e giro dos mesmos anúncios, sem misturar totais de outra fonte.
+      const stock = sumKnown(perListing, p => p.operational_health.stockAvailable);
+      const dailySales = sumKnown(perListing, p => p.operational_health.dailySalesAvg.value);
+      const hasListingScope = byAccount.every(account => account.coverage.totalListings > 0);
       const totals = {
         gmvCents: totalGmv, netRevenueCents: totalNet, contributionCents: null, contributionMarginPct: null,
         commissionCents: sumAccountField('commissionCents'), fixedFeeCents: sumAccountField('fixedFeeCents'), shippingFeeCents: sumAccountField('shippingFeeCents'), taxCents: sumAccountField('taxCents'), marketplaceFeeCents: sumAccountField('marketplaceFeeCents'),
@@ -1613,6 +1617,7 @@ export class LocalService {
         acosPct: totalAdSpend !== null && totalAdRevenue !== null && totalAdRevenue > 0 ? totalAdSpend / totalAdRevenue * 100 : null,
         roas: totalAdSpend !== null && totalAdSpend > 0 && totalAdRevenue !== null ? totalAdRevenue / totalAdSpend : null,
         returnRatePct: totalReturns !== null && totalOrders !== null && totalOrders > 0 ? totalReturns / totalOrders * 100 : null,
+        stockCoverageDays: hasListingScope && stock !== null && dailySales !== null && dailySales > 0 ? stock / dailySales : null,
       };
       return {
         accounts, listings: perListing, coverage: { totalListings: listings.length, capturedListings: captured.length, uncapturedListings: listings.length - captured.length, accountsWithSnapshots: accountMetrics.size },
@@ -1954,13 +1959,15 @@ export class LocalService {
         .map((l) => {
           const k = capture.kpisForListing(l.id, 30);
           if (!k) return null;
-          const contribution = (k.pillars.revenue_profit.gmv ?? 0) - (k.pillars.acquisition_ads.adSpend ?? 0);
+          const gmv = k.pillars.revenue_profit.gmv;
+          const { adSpend, adAttributedRevenue } = k.pillars.acquisition_ads;
+          const hasAdsPair = adSpend !== null && adAttributedRevenue !== null;
           return computePriority({
             listingId: l.id,
             marketplace: l.marketplace,
             accountId: l.account_id,
             pillar: 'conversion_cro',
-            potentialImpactCents: Math.max(0, Math.round(contribution * 0.1)),
+            potentialImpactCents: gmv !== null && adSpend !== null ? Math.max(0, Math.round((gmv - adSpend) * 10)) : 0,
             effortHours: 2,
             urgency: 0.6,
             confidence: 0.8,
@@ -1968,9 +1975,9 @@ export class LocalService {
               stockCoverageDays: k.pillars.operational_health.stockCoverageDays.value,
               cvr: k.pillars.conversion_cro.cvr.value,
               cvrBenchmark: 3,
-              visits: k.pillars.conversion_cro.visits ?? 0,
-              adSpendCents: (k.pillars.acquisition_ads.adSpend ?? 0) * 100,
-              adRevenueCents: (k.pillars.acquisition_ads.adAttributedRevenue ?? 0) * 100,
+              visits: k.pillars.conversion_cro.visits,
+              adSpendCents: hasAdsPair ? Math.round(adSpend * 100) : null,
+              adRevenueCents: hasAdsPair ? Math.round(adAttributedRevenue * 100) : null,
               returnRatePct: k.pillars.post_purchase_retention.returnRateValue.value,
             },
           });

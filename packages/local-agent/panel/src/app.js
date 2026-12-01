@@ -61,7 +61,7 @@ function pct(v) {
 
 function historyMetricConfig(){
   return {
-    gmvCents: { label: 'GMV', format: (v) => brl(v), color: '#5b8def' },
+    gmvCents: { label: 'Faturamento bruto', format: (v) => brl(v), color: '#4868dd' },
     netRevenueCents: { label: 'Receita líquida', format: (v) => brl(v), color: '#16a085' },
     orders: { label: 'Pedidos', format: (v) => num(v), color: '#a66dd4' },
     visits: { label: 'Visitas', format: (v) => num(v), color: '#d18b2c' },
@@ -104,23 +104,32 @@ function renderHistoryChart(points, metric = 'gmvCents') {
   const selected = config[metric] ? metric : 'gmvCents';
   const meta = config[selected];
   const valid = (Array.isArray(points) ? points : []).filter((p) => typeof p[selected] === 'number' && Number.isFinite(p[selected]));
-  if (valid.length < 2) return `<div class="empty">São necessários pelo menos dois dias com ${esc(meta.label.toLowerCase())} capturado para desenhar a evolução. A ausência de dado não é zero.</div>`;
-  const width = 820, height = 230, left = 66, right = 22, top = 18, bottom = 38;
+  if (valid.length < 2) return `<div class="exec-history-empty"><span class="exec-metric-icon blue" aria-hidden="true"><span class="icon-trend">→</span></span>
+    <strong>${valid.length ? esc(meta.format(valid[0][selected])) : 'Sem série para este recorte'}</strong>
+    <p>${valid.length ? `Observação de ${esc(valid[0].date)}. O gráfico aparece a partir de duas datas.` : `Selecione outra métrica ou amplie a recência das capturas para consultar ${esc(meta.label.toLowerCase())}.`}</p>
+  </div>`;
+  const compact = typeof window !== 'undefined' && window.matchMedia('(max-width: 600px)').matches;
+  const width = compact ? 360 : 720;
+  const height = compact ? 185 : 235;
+  const right = 18, top = 16, bottom = 30;
   const values = valid.map((p) => p[selected]);
-  const min = Math.min(0, ...values), max = Math.max(...values);
-  const span = Math.max(1, max - min);
-  const start=Date.parse(valid[0].date+'T00:00:00Z'),end=Date.parse(valid[valid.length-1].date+'T00:00:00Z');
-  const x=(index)=>left+(Date.parse(valid[index].date+'T00:00:00Z')-start)/Math.max(86400000,end-start)*(width-left-right);
-  const y = (value) => top + (max - value) / span * (height - top - bottom);
-  const path = valid.map((p, index) => `${index&&Date.parse(p.date+'T00:00:00Z')-Date.parse(valid[index-1].date+'T00:00:00Z')===86400000 ? 'L' : 'M'} ${x(index).toFixed(2)} ${y(p[selected]).toFixed(2)}`).join(' ');
-  const ticks = [0, .25, .5, .75, 1].map((fraction) => {
-    const value = min + span * fraction;
-    const yy = top + (height - top - bottom) * (1 - fraction);
-    return `<g><line class="trend-grid" x1="${left}" y1="${yy}" x2="${width-right}" y2="${yy}"/><text class="trend-axis" x="${left-10}" y="${yy+4}" text-anchor="end">${esc(meta.format(value))}</text></g>`;
+  const min = Math.min(0, ...values), span = Math.max(1, Math.max(0, ...values) - min);
+  const tickValues = [0, .25, .5, .75, 1].map(fraction => meta.format(min + span * fraction));
+  const left = 16 + Math.max(...tickValues.map(tick => tick.length)) * 6.5;
+  const dates = valid.map(p => Date.parse(p.date + 'T00:00:00Z'));
+  const start = dates[0], end = dates.at(-1);
+  const x = index => left + (dates[index] - start) / Math.max(86400000, end - start) * (width - left - right);
+  const y = value => top + (1 - (value - min) / span) * (height - top - bottom);
+  const path = valid.map((p, index) => `${index && dates[index] - dates[index - 1] === 86400000 ? 'L' : 'M'} ${x(index).toFixed(2)} ${y(p[selected]).toFixed(2)}`).join(' ');
+  const ticks = tickValues.map((label, index) => {
+    const yy = top + (height - top - bottom) * (1 - index / 4);
+    return `<g><line class="trend-grid" x1="${left}" y1="${yy}" x2="${width-right}" y2="${yy}"/><text class="trend-axis" x="${left-10}" y="${yy+4}" text-anchor="end">${esc(label)}</text></g>`;
   }).join('');
-  const dots = valid.map((p,index) => `<circle class="trend-dot" cx="${x(index)}" cy="${y(p[selected])}" r="3.5"><title>${esc(p.date)} · ${esc(meta.format(p[selected]))}</title></circle>`).join('');
+  const dots = valid.map((p,index) => `<circle class="trend-dot" cx="${x(index)}" cy="${y(p[selected])}" r="4" stroke="${meta.color}"><title>${esc(p.date)} · ${esc(meta.format(p[selected]))}</title></circle>`).join('');
   const first = valid[0].date, last = valid[valid.length-1].date;
-  return `<div class="trend-chart-wrap"><svg class="trend-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="Evolução de ${esc(meta.label)} de ${esc(first)} a ${esc(last)}">${ticks}<path class="trend-path" d="${path}" stroke="${meta.color}"/>${dots}<text class="trend-axis" x="${left}" y="${height-10}">${esc(first)}</text><text class="trend-axis" x="${width-right}" y="${height-10}" text-anchor="end">${esc(last)}</text></svg></div><p class="muted small">${valid.length} dias com dado · observações por conta e anúncio · lacunas não são interpoladas.</p>`;
+  const dateLabel = iso => iso.slice(8, 10) + '/' + iso.slice(5, 7);
+  return `<div class="trend-chart-wrap"><svg class="trend-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="Evolução de ${esc(meta.label)} de ${esc(first)} a ${esc(last)}">${ticks}<path class="trend-path" d="${path}" stroke="${meta.color}"/>${dots}<text class="trend-axis" x="${left}" y="${height-8}">${dateLabel(first)}</text><text class="trend-axis" x="${width-right}" y="${height-8}" text-anchor="end">${dateLabel(last)}</text></svg></div>
+    <div class="exec-chart-legend"><span class="exec-legend-marker" style="--series: ${meta.color}"></span>${esc(meta.label)} <span>·</span> ${valid.length} dias com dados</div>`;
 }
 
 function dt(iso) {
@@ -267,68 +276,173 @@ function qualityBadge(q) {
 // ------------------------------------------------------------------ VISÃO EXECUTIVA
 async function viewExec() {
   const generation = viewRenderSequence;
-  const selectedAccount=state.accountId;
-  const filters={...state.execFilters};
-  const scope={...(selectedAccount?{accountId:selectedAccount}:{}),...(filters.marketplace?{marketplace:filters.marketplace}:{}),days:filters.days,...(filters.listingId?{listingId:filters.listingId}:{}),...(filters.skuId?{skuId:filters.skuId}:{})};
-  const [primaryFrom,primaryTo,comparisonFrom,comparisonTo]=comparisonPreset('7');
-  const diagnosticScope={accountId:scope.accountId,marketplace:scope.marketplace,listingId:scope.listingId,skuId:scope.skuId,primaryFrom,primaryTo,comparisonFrom,comparisonTo,groupBy:'listing'};
-  const [kpis, missions, alerts, history, realized, diagnostic, profitRows, session] = await Promise.all([
-    api('kpi.dashboard', scope).catch((e) => ({ error: e.message })),
-    api('missions.today', state.accountId ? { accountId: state.accountId } : {}).catch((e) => ({ error: e.message })),
-    api('alerts.list', selectedAccount?{accountId:selectedAccount,includeGlobal:true,limit:200}:{limit:200}).catch((e) => ({ error: e.message })),
-    api('kpi.history', scope).catch((e) => ({ error: e.message })),
-    selectedAccount&&!filters.listingId&&!filters.skuId&&!filters.marketplace?api('finance.realized.summary',{accountId:selectedAccount}).catch(e=>({error:e.message})):Promise.resolve(null),
-    api('kpi.compare.detail',diagnosticScope).catch(e=>({error:e.message})),
-    selectedAccount&&!filters.listingId&&!filters.skuId&&!filters.marketplace?api('finance.realized.list',{accountId:selectedAccount,limit:100}).catch(e=>({error:e.message})):Promise.resolve(null),
-    state.token?api('auth.session',{token:state.token}).catch(()=>null):Promise.resolve(null),
+  const selectedAccount = state.accountId;
+  const filters = { ...state.execFilters };
+  const accountScope = selectedAccount ? { accountId: selectedAccount } : {};
+  const entityScope = {
+    ...accountScope,
+    marketplace: filters.marketplace || undefined,
+    listingId: filters.listingId || undefined,
+    skuId: filters.skuId || undefined,
+  };
+  const scope = { ...entityScope, days: filters.days };
+  const [primaryFrom, primaryTo, comparisonFrom, comparisonTo] = comparisonPreset('7');
+  const diagnosticScope = { ...entityScope, primaryFrom, primaryTo, comparisonFrom, comparisonTo, groupBy: 'listing' };
+  const showRealized = selectedAccount && !filters.listingId && !filters.skuId && !filters.marketplace;
+  const read = (method, payload) => api(method, payload).catch(error => ({ error: error.message }));
+  const [kpis, missions, alerts, history, diagnostic, realized, profitRows, regional, session] = await Promise.all([
+    read('kpi.dashboard', scope),
+    read('missions.today', accountScope),
+    read('alerts.list', { ...accountScope, includeGlobal: Boolean(selectedAccount), limit: 200 }),
+    read('kpi.history', scope),
+    read('kpi.compare.detail', diagnosticScope),
+    showRealized ? read('finance.realized.summary', accountScope) : null,
+    showRealized ? read('finance.realized.list', { ...accountScope, limit: 100 }) : null,
+    selectedAccount ? read('growth.regional.get', accountScope) : null,
+    state.token ? api('auth.session', { token: state.token }).catch(() => null) : null,
   ]);
+
   const historyPoints = Array.isArray(history?.points) ? history.points : [];
   if (generation === viewRenderSequence) state.historyPoints = historyPoints;
+  const historyMetric = state.historyMetric || 'gmvCents';
+  const marketNames = { mercado_livre: 'Mercado Livre', shopee: 'Shopee', amazon: 'Amazon' };
+  const k = kpis?.totals;
+  const stockCoverage = k && typeof k.stockCoverageDays === 'number' && Number.isFinite(k.stockCoverageDays)
+    ? `${num(k.stockCoverageDays, 1)} d` : '—';
+  const coverage = kpis?.coverage;
+  const account = state.activeAccounts?.find(a => a.id === selectedAccount);
+  const pendingAlerts = Array.isArray(alerts) ? alerts.filter(a => !a.acknowledged_at).length : null;
+  const missionCount = Array.isArray(missions) ? missions.length : null;
+  const signals = (diagnostic?.rows || []).flatMap(row => (row.diagnostics || []).map(d => ({ label: row.label, ...d })));
+  const failures = [
+    ['Indicadores', kpis], ['Missões', missions], ['Alertas', alerts], ['Histórico', history],
+    ['Diagnósticos', diagnostic], ['Registros de lucro', profitRows], ['Resumo do lucro realizado', realized],
+    ['Inteligência regional', regional],
+  ].filter(([, value]) => value?.error);
 
-  // kpi.dashboard devolve { accounts, listings, totals, ... }: usa totals quando existir.
-  const k = kpis && !kpis.error ? (kpis.totals || kpis) : null;
-  const kpiCards = [
-    ['Receita líquida', k ? brl(k.netRevenueCents) : '—', 'netRevenue'],
-    ['Lucro realizado registrado', realized&&!realized.error ? brl(realized.realizedProfitCents) : '—', null],
-    ['Lucro de contribuição', k ? brl(k.contributionCents) : '—', null],
-    ['Margem de contribuição', k ? pct(k.contributionMarginPct) : '—', null],
-    ['GMV', k ? brl(k.gmvCents) : '—', 'gmv'],
-    ['Unidades vendidas', k ? num(k.units) : '—', null],
-    ['Pedidos', k ? num(k.orders) : '—', 'orders'],
-    ['Visitas', k ? num(k.visits) : '—', 'visits'],
-    ['CVR', k ? pct(k.cvr) : '—', 'cvr'],
-    ['Ticket médio', k ? brl(k.aovCents) : '—', 'aov'],
-    ['ACoS', k ? pct(k.acosPct) : '—', 'acos'],
-    ['ROAS', k ? num(k.roas, 2) : '—', 'roas'],
-    ['Devoluções', k ? pct(k.returnRatePct) : '—', 'returnRate'],
-    ['Cobertura de estoque', k && typeof k.stockCoverageDays === 'number' && Number.isFinite(k.stockCoverageDays) ? `${num(k.stockCoverageDays, 1)} d` : '—', null],
+  const kpi = (label, value, { metric, icon, tone = 'blue', view, anchor } = {}) => {
+    const subtitle = metric ? 'Comparar 7 dias' : view || anchor ? 'Abrir detalhes' : '';
+    const content = `${icon ? `<span class="exec-metric-icon ${tone}" aria-hidden="true">${icon === '↗' ? '<span class="icon-trend">→</span>' : icon}</span>` : ''}
+      <span class="l">${esc(label)}</span><span class="v">${esc(value)}</span>
+      ${subtitle ? `<span class="kpi-hint">${subtitle} <span aria-hidden="true">→</span></span>` : ''}`;
+    if (metric) return `<button type="button" class="kpi kpi-drill" data-act="kpi-drilldown" data-metric="${metric}" aria-label="Detalhar ${esc(label)}" aria-description="${esc(value === '—' ? 'Dado indisponível' : value)}">${content}</button>`;
+    if (view) return `<button type="button" class="kpi kpi-drill" data-act="nav" data-view="${view}">${content}</button>`;
+    if (anchor) return `<a class="kpi kpi-drill" href="#${anchor}">${content}</a>`;
+    return `<div class="kpi">${content}</div>`;
+  };
+  const shortcuts = [
+    ['↗', 'Inteligência regional', regional?.error ? 'Status indisponível' : regional?.policy?.enabled ? 'Ativa nesta loja' : selectedAccount ? 'Desativada nesta loja' : 'Requer uma loja ativa', 'regionalIntelligence'],
+    ['▥', 'Comparativo', 'Cruze lojas e períodos', 'compare'],
+    ['$', 'Financeiro', 'Consulte registros de lucro', 'finance'],
+    ['▦', 'Estoque', 'Acompanhe disponibilidade', 'inventory'],
+    ['◇', 'Publicidade', 'Analise campanhas', 'ads'],
+    ['⇄', 'Conectores', 'Gerencie fontes de dados', 'connectors'],
   ];
+  const missionLabels = {
+    CRITICAL_ALERT: 'Alerta crítico', QUICK_WIN: 'Oportunidade rápida', NORMAL: 'Acompanhar', ZOMBIE: 'Revisar baixo desempenho',
+  };
+  const listingLabels = new Map((kpis?.listings || []).map(item => [item.id, item.title || item.external_id || item.id]));
+  const missionRows = (Array.isArray(missions) ? missions : []).map(m => `<div class="mission">
+    <div class="mission-head"><strong>${esc(listingLabels.get(m.listingId) || m.listingId)}</strong>${badge(missionLabels[m.missionClass] || m.missionClass, m.missionClass === 'CRITICAL_ALERT' ? 'bad' : 'info')}</div>
+    <div class="muted small">Prioridade ${num(m.score, 1)}/100${m.evidence?.length ? ` · ${esc(m.evidence.join(' · '))}` : ''}</div>
+  </div>`).join('');
+  const captureState = !coverage ? 'Cobertura indisponível' : coverage.capturedListings || coverage.accountsWithSnapshots ? 'Capturas no recorte' : 'Aguardando primeira captura';
+  const actionView = selectedAccount ? 'browserSync' : 'accounts';
+  const actionText = selectedAccount ? 'Abrir coletas' : 'Cadastrar conta';
 
-  const signals=(diagnostic?.rows||[]).flatMap(row=>(row.diagnostics||[]).map(d=>({label:row.label,...d})));
-  const readFailures = [ ['Missões', missions], ['Alertas', alerts], ['Histórico', history], ['Diagnósticos',diagnostic], ['Registros de lucro',profitRows], ['Resumo do lucro realizado',realized] ].filter(([, value]) => value?.error);
   return `
-    ${readFailures.length ? card('Dados temporariamente indisponíveis', `<p class="bad-text">${readFailures.map(([name, value]) => `${esc(name)}: ${esc(value.error)}`).join(' · ')}</p>`) : ''}
-    ${kpis && kpis.error ? card('Falha ao consultar KPIs', `<p class="muted">${esc(kpis.error)}</p>
-      <p class="muted small">Os KPIs aparecem depois da primeira captura na sua conta autenticada.</p>`) : ''}
-    ${card('Escopo dos indicadores', `<div class="form-grid"><label>Marketplace<select id="exec-market"><option value="">Todos</option>${['mercado_livre','shopee','amazon'].map(m=>`<option value="${m}" ${filters.marketplace===m?'selected':''}>${esc(m)}</option>`).join('')}</select></label><label>Recência da captura<select id="exec-days">${[1,7,30,90,365].map(d=>`<option value="${d}" ${filters.days===d?'selected':''}>${d} dias</option>`).join('')}</select></label><label>ID interno do anúncio<input id="exec-listing" maxlength="200" value="${esc(filters.listingId)}"></label><label>ID interno do SKU<input id="exec-sku" maxlength="200" value="${esc(filters.skuId)}"></label></div><button class="btn" data-act="exec-filter">Aplicar filtros</button><p class="muted small">Recência dos snapshots, não período de vendas comprovado. Missões e alertas seguem a loja selecionada; alertas globais são identificados separadamente, sem inferir filtro por anúncio ou período.</p>`)}
-    <div class="kpi-grid">${kpiCards.map(([l, v, metric]) => metric ? `<button type="button" class="kpi kpi-drill" data-act="kpi-drilldown" data-metric="${esc(metric)}" aria-label="Detalhar ${esc(l)}"><span class="l">${esc(l)}</span><span class="v">${esc(v)}</span><span class="kpi-hint">Ver detalhes ↗</span></button>` : `<div class="kpi"><div class="l">${esc(l)}</div><div class="v">${esc(v)}</div></div>`).join('')}</div>
-    <div id="kpi-drilldown-out" class="out" aria-live="polite"></div>
-    ${card('Lucro realizado — evidências', !selectedAccount||filters.listingId||filters.skuId||filters.marketplace?'<p class="muted">Selecione uma loja sem filtros adicionais para consultar registros de lucro.</p>':realized?.error?'<p class="bad-text">'+esc(realized.error)+'</p>':realized?.confidence==='CONFLICTING_RECORDS'?'<p class="bad-text">Registros conflitantes: intervalos sobrepostos ou escopos misturados. Corrija a conciliação antes de somar.</p>':realized?.records?'<p>Registros: '+num(realized.records)+' · Escopo: '+esc(realized.scope)+' · Origens: '+esc(realized.sourceClasses.join(', '))+'</p><p class="muted small">Histórico de registros disponíveis, sem cobertura integral comprovada. Não é o lucro dos últimos 30 dias.</p>':'<p class="muted">Nenhum registro de lucro realizado. Dado ausente não é zero.</p>')}
-    ${card('Diagnósticos automáticos — 7 dias completos', '<p class="muted small">'+esc(diagnostic?.diagnosticPolicy||'Comparação de snapshots; não comprova causalidade.')+' · '+esc(primaryFrom)+' a '+esc(primaryTo)+' versus '+esc(comparisonFrom)+' a '+esc(comparisonTo)+' (UTC).</p>'+table(['Anúncio','Indicador','Atual','Anterior','Sinal observado'],signals.slice(0,100).map(d=>'<tr><td>'+esc(d.label)+'</td><td>'+esc(d.metric)+'</td><td>'+num(d.current,2)+'</td><td>'+num(d.previous,2)+'</td><td>'+esc(d.note)+'</td></tr>'),diagnostic?.error?'Falha ao consultar diagnósticos.':'Nenhum sinal com evidência suficiente.')+table(['Campanha','Investimento','Receita atribuída'],(diagnostic?.campaigns||[]).slice(0,100).map(d=>'<tr><td>'+esc(d.label||d.campaignId)+'</td><td>'+brl(d.spend*100)+'</td><td>'+brl(d.attributedRevenue*100)+'</td></tr>'),'Nenhuma campanha com evidência suficiente para revisão.')+'<button class="btn" data-act="nav" data-view="compare">Abrir comparações detalhadas</button>')}
-    ${card('Histórico do lucro registrado',table(['Período inicial','Período final','Escopo','Lucro registrado','Origem'],(Array.isArray(profitRows)?profitRows:[]).map(r=>'<tr><td>'+dt(r.period_start)+'</td><td>'+dt(r.period_end)+'</td><td>'+esc(r.listing_id||'Loja')+'</td><td>'+brl(r.realizedProfitCents)+'</td><td>'+esc(r.source_class)+'</td></tr>'),profitRows?.error?'Falha ao carregar registros.':'Selecione uma loja com registros de lucro.')+'<p class="muted small">Registros individuais; períodos sobrepostos não são somados.</p>')}
-    ${card('Como os indicadores são calculados', '<p class="muted small">GMV: faturamento bruto observado. Ticket médio: GMV ÷ pedidos. CVR: pedidos ÷ visitas × 100. ACoS: investimento Ads ÷ receita atribuída × 100. ROAS: receita atribuída ÷ investimento Ads. Taxa de devolução: devoluções ÷ pedidos × 100. Cobertura de estoque: estoque disponível ÷ média diária de vendas, quando ambas as entradas estão disponíveis. Lucro de contribuição e margem de contribuição não são calculados pelo agregado de snapshots sem custos conciliados. Lucro realizado exige registros financeiros conciliados e não equivale ao lucro estimado. Sem denominador positivo ou com dados ausentes, o resultado fica indisponível. Estes totais refletem snapshots; não comprovam automaticamente um período de vendas.</p>')}
+    <div class="executive">
+      <section class="exec-hero" aria-labelledby="exec-heading">
+        <div class="exec-hero-content">
+          <div class="exec-scope"><span aria-hidden="true"></span>${esc(account?.display_name || (selectedAccount ? 'Conta selecionada' : 'Nenhuma conta ativa'))}${account?.marketplace ? ' · ' + esc(marketNames[account.marketplace] || account.marketplace) : ''}</div>
+          <h2 id="exec-heading">Desempenho da operação</h2>
+          <p>Acompanhe suas vendas, a cobertura dos dados e as prioridades da loja.</p>
+          <button type="button" class="btn exec-hero-button" data-act="nav" data-view="${actionView}">${actionText} <span aria-hidden="true">→</span></button>
+        </div>
+        <div class="exec-hero-art" aria-hidden="true"><span></span><span></span><span></span><span></span><i></i><i></i></div>
+      </section>
 
-    ${card('Histórico de snapshots', `<div class="form-row"><label>Métrica <select id="history-metric">${Object.entries(historyMetricConfig()).map(([key,m])=>`<option value="${esc(key)}">${esc(m.label)}</option>`).join('')}</select></label><span class="muted small">Últimos ${filters.days} dias de captura</span></div><p class="muted small">Cada ponto representa a última observação do dia por loja ou anúncio, não vendas realizadas naquele dia. Métricas ausentes não são tratadas como zero; períodos da origem precisam ser conciliados.</p><div id="history-chart">${history?.error ? '<div class="empty bad-text">Falha ao carregar histórico.</div>' : renderHistoryChart(historyPoints)}</div>`) }
+      ${failures.length ? `<details class="exec-failures"><summary>${failures.length} ${failures.length === 1 ? 'fonte indisponível' : 'fontes indisponíveis'}</summary><ul>${failures.map(([name, value]) => `<li>${esc(name)} · ${esc(value.error)}</li>`).join('')}</ul></details>` : ''}
 
-    ${card('Missões do dia', Array.isArray(missions) && missions.length
-      ? missions.map((m) => `<div class="mission">
-          <div class="mission-head"><strong>${esc(m.title || m.type || 'Ação')}</strong>${badge(m.severity || m.priority || '—', m.severity === 'CRITICO' ? 'bad' : 'warn')}</div>
-          <div class="muted small">${esc(m.evidence || m.reason || '')}</div>
-          ${m.impactCents != null ? `<div class="small">Impacto estimado: ${brl(m.impactCents)} · Esforço: ${esc(m.effort || '—')}</div>` : ''}
-        </div>`).join('')
-      : missions?.error ? '<div class="empty bad-text">Missões indisponíveis.</div>' : '<div class="empty">Nenhuma missão calculada. Rode a captura de dados primeiro.</div>')}
+      <section class="card exec-filters" aria-label="Filtros do painel">
+        <div class="exec-filter-head"><h3>Filtros dos indicadores</h3><span>Recência das capturas</span></div>
+        <div class="exec-filter-fields">
+          <label>Marketplace<select id="exec-market"><option value="">Todos</option>${Object.entries(marketNames).map(([key, label]) => `<option value="${key}" ${filters.marketplace === key ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+          <label>Última captura<select id="exec-days">${[1, 7, 30, 90, 365].map(days => `<option value="${days}" ${filters.days === days ? 'selected' : ''}>${days} ${days === 1 ? 'dia' : 'dias'}</option>`).join('')}</select></label>
+          <label>ID do anúncio<input id="exec-listing" maxlength="200" value="${esc(filters.listingId)}" placeholder="Todos os anúncios"></label>
+          <label>ID do SKU<input id="exec-sku" maxlength="200" value="${esc(filters.skuId)}" placeholder="Todos os SKUs"></label>
+          <div class="exec-filter-actions">
+            <button type="button" class="btn primary" data-act="exec-filter">Aplicar filtros</button>
+            <button type="button" class="btn ghost" data-act="exec-reset" ${filters.marketplace || filters.days !== 30 || filters.listingId || filters.skuId ? '' : 'disabled'}>Limpar</button>
+          </div>
+        </div>
+      </section>
 
-    ${card('Alertas', '<p class="muted small">Últimos 200 registros do escopo; globais identificados separadamente. Reconhecer um alerta não altera o marketplace.</p>'+table(['Escopo','Severidade','Regra','Mensagem','Quando','Estado','Ações'],
+      <section aria-labelledby="exec-kpi-title">
+        <div class="exec-section-head"><h3 id="exec-kpi-title">Indicadores principais</h3><span>— indica dado indisponível</span></div>
+        <div class="exec-kpi-grid">
+          ${kpi('Faturamento bruto', brl(k?.gmvCents), { metric: 'gmv', icon: '$' })}
+          ${kpi('Receita líquida', brl(k?.netRevenueCents), { metric: 'netRevenue', icon: '↗', tone: 'violet' })}
+          ${kpi('Pedidos', num(k?.orders), { metric: 'orders', icon: '▤', tone: 'cyan' })}
+          ${kpi('Conversão', pct(k?.cvr), { metric: 'cvr', icon: '%', tone: 'green' })}
+        </div>
+      </section>
+      <div id="kpi-drilldown-out" class="out exec-anchor" aria-live="polite"></div>
+
+      <div class="exec-columns">
+        <section class="card exec-history">
+          <header>
+            <div><h2>Evolução dos indicadores</h2><p>Últimos ${filters.days} dias de captura</p></div>
+            <label><span class="sr-only">Métrica do gráfico</span><select id="history-metric" ${history?.error ? 'disabled' : ''}>${Object.entries(historyMetricConfig()).map(([key, metric]) => `<option value="${esc(key)}" ${key === historyMetric ? 'selected' : ''}>${esc(metric.label)}</option>`).join('')}</select></label>
+          </header>
+          <div class="card-body">
+            <div id="history-chart" aria-live="polite">${history?.error ? '<div class="empty bad-text">Falha ao carregar o histórico.</div>' : renderHistoryChart(historyPoints, historyMetric)}</div>
+            <p class="exec-chart-caption">Cada ponto é a última observação do dia (UTC). Lacunas indicam dias sem dados.</p>
+          </div>
+        </section>
+        <section class="card exec-coverage">
+          <header><div><h2>Dados e prioridades</h2><p>${captureState}</p></div></header>
+          <div class="exec-coverage-body">
+            <div class="exec-coverage-stat"><span>Anúncios com captura</span><strong>${coverage ? num(coverage.capturedListings) + '/' + num(coverage.totalListings) : '—'}</strong></div>
+            ${coverage?.totalListings ? `<progress value="${coverage.capturedListings}" max="${coverage.totalListings}" aria-label="Anúncios com captura"></progress>` : ''}
+            <div class="exec-coverage-stat"><span>Lojas com capturas gerais</span><strong>${num(coverage?.accountsWithSnapshots)}</strong></div>
+            <div class="exec-priorities">
+              <a href="#exec-missions"><span>Missões do dia</span><strong>${num(missionCount)} <span aria-hidden="true">→</span></strong></a>
+              <a href="#exec-alerts"><span>Alertas pendentes</span><strong>${num(pendingAlerts)} <span aria-hidden="true">→</span></strong></a>
+            </div>
+            <button type="button" class="btn" data-act="nav" data-view="${actionView}">${actionText}</button>
+          </div>
+        </section>
+      </div>
+
+      <section aria-labelledby="exec-workspace-title">
+        <div class="exec-section-head"><h3 id="exec-workspace-title">Explorar operação</h3></div>
+        <div class="exec-shortcuts">${shortcuts.map(([icon, label, caption, view]) => `<button type="button" class="exec-shortcut" data-act="nav" data-view="${view}">
+          <span class="exec-metric-icon blue" aria-hidden="true">${icon === '↗' ? '<span class="icon-trend">→</span>' : icon}</span><span><strong>${label}</strong><small>${caption}</small></span><span class="exec-shortcut-arrow" aria-hidden="true">→</span>
+        </button>`).join('')}</div>
+      </section>
+
+      <details class="card exec-details">
+        <summary>Mais indicadores <span>Lucro, estoque, Ads e pós-venda</span></summary>
+        <div class="exec-kpi-grid exec-kpi-extra">
+          ${kpi('Unidades vendidas', num(k?.units))}
+          ${kpi('Visitas', num(k?.visits), { metric: 'visits' })}
+          ${kpi('Ticket médio', brl(k?.aovCents), { metric: 'aov' })}
+          ${kpi('Lucro realizado registrado', brl(realized?.realizedProfitCents), { anchor: 'exec-financial' })}
+          ${kpi('Lucro de contribuição', brl(k?.contributionCents), { view: 'profitability' })}
+          ${kpi('Margem de contribuição', pct(k?.contributionMarginPct), { view: 'profitability' })}
+          ${kpi('ACoS', pct(k?.acosPct), { metric: 'acos' })}
+          ${kpi('ROAS', num(k?.roas, 2), { metric: 'roas' })}
+          ${kpi('Taxa de devolução', pct(k?.returnRatePct), { metric: 'returnRate' })}
+          ${kpi('Cobertura estimada de estoque', stockCoverage, { view: 'inventory' })}
+        </div>
+      </details>
+
+      <div id="exec-missions" class="exec-anchor">
+        ${card('Missões do dia', '<p class="muted small">Prioridades da loja ativa calculadas a partir dos sinais coletados.</p>' + (missionRows || `<div class="empty">${missions?.error ? 'Missões indisponíveis.' : 'Nenhuma missão calculada para este escopo.'}</div>`))}
+      </div>
+      <div id="exec-alerts" class="exec-anchor">
+        ${card('Alertas', '<p class="muted small">Últimos 200 registros do escopo; globais identificados separadamente. Reconhecer um alerta não altera o marketplace.</p>'+table(['Escopo','Severidade','Regra','Mensagem','Quando','Estado','Ações'],
       (Array.isArray(alerts) ? alerts : []).map((a) => `<tr>
         <td>${esc(a.account_id||'Global')}</td>
         <td>${badge(a.severity || '—', ['CRITICO','CRITICAL'].includes(a.severity) ? 'bad' : a.severity==='INFO'?'info':'warn')}</td>
@@ -336,14 +450,22 @@ async function viewExec() {
         <td>${a.acknowledged_at?(a.false_positive?'Falso positivo':'Reconhecido'):'Pendente'}</td>
         <td>${!a.acknowledged_at&&session?.ok&&session.role==='super_admin'?`<button type="button" class="btn tiny" data-act="alert-ack" data-id="${esc(a.id)}" data-account="${esc(a.account_id||'')}">Reconhecer</button> <button type="button" class="btn tiny ghost" data-act="alert-ack" data-id="${esc(a.id)}" data-account="${esc(a.account_id||'')}" data-false="true">Falso positivo</button>`:'—'}</td></tr>`),
       alerts?.error ? 'Falha ao consultar alertas.' : 'Nenhum alerta registrado no escopo.'))}
-    ${card('Previsão de tendência local', `
+      </div>
+      ${card('Diagnósticos automáticos — 7 dias completos', '<p class="muted small">'+esc(diagnostic?.diagnosticPolicy||'Comparação de snapshots; não comprova causalidade.')+' · '+esc(primaryFrom)+' a '+esc(primaryTo)+' versus '+esc(comparisonFrom)+' a '+esc(comparisonTo)+' (UTC).</p>'+table(['Anúncio','Indicador','Atual','Anterior','Sinal observado'],signals.slice(0,100).map(d=>'<tr><td>'+esc(d.label)+'</td><td>'+esc(d.metric)+'</td><td>'+num(d.current,2)+'</td><td>'+num(d.previous,2)+'</td><td>'+esc(d.note)+'</td></tr>'),diagnostic?.error?'Falha ao consultar diagnósticos.':'Nenhum sinal com evidência suficiente.')+table(['Campanha','Investimento','Receita atribuída'],(diagnostic?.campaigns||[]).slice(0,100).map(d=>'<tr><td>'+esc(d.label||d.campaignId)+'</td><td>'+brl(d.spend*100)+'</td><td>'+brl(d.attributedRevenue*100)+'</td></tr>'),'Nenhuma campanha com evidência suficiente para revisão.')+'<button class="btn" data-act="nav" data-view="compare">Abrir comparações detalhadas</button>')}
+      <div id="exec-financial" class="exec-anchor exec-financial">
+        ${card('Lucro realizado — evidências', !selectedAccount||filters.listingId||filters.skuId||filters.marketplace?'<p class="muted">Selecione uma loja sem filtros adicionais para consultar registros de lucro.</p>':realized?.error?'<p class="bad-text">'+esc(realized.error)+'</p>':realized?.confidence==='CONFLICTING_RECORDS'?'<p class="bad-text">Registros conflitantes: intervalos sobrepostos ou escopos misturados. Corrija a conciliação antes de somar.</p>':realized?.records?'<p>Registros: '+num(realized.records)+' · Escopo: '+esc(realized.scope)+' · Origens: '+esc(realized.sourceClasses.join(', '))+'</p><p class="muted small">Histórico de registros disponíveis, sem cobertura integral comprovada. Não é o lucro dos últimos 30 dias.</p>':'<p class="muted">Nenhum registro de lucro realizado. Dado ausente não é zero.</p>')}
+        ${card('Histórico do lucro registrado',table(['Período inicial','Período final','Escopo','Lucro registrado','Origem'],(Array.isArray(profitRows)?profitRows:[]).map(r=>'<tr><td>'+dt(r.period_start)+'</td><td>'+dt(r.period_end)+'</td><td>'+esc(r.listing_id||'Loja')+'</td><td>'+brl(r.realizedProfitCents)+'</td><td>'+esc(r.source_class)+'</td></tr>'),profitRows?.error?'Falha ao carregar registros.':'Selecione uma loja com registros de lucro.')+'<p class="muted small">Registros individuais; períodos sobrepostos não são somados.</p>')}
+      </div>
+      ${card('Previsão de tendência local', `
       <div class="form-row">
         <label>Métrica <select id="fcst-metric"><option value="gmv">GMV</option><option value="orders">Pedidos</option><option value="visits">Visitas</option><option value="units">Unidades</option><option value="adSpend">Investimento em Ads</option><option value="adAttributedRevenue">Receita atribuída a Ads</option><option value="stockAvailable">Estoque disponível</option></select></label>
         <label>Horizonte <select id="fcst-horizon"><option value="7">7 dias</option><option value="14">14 dias</option><option value="28" selected>28 dias</option><option value="56">56 dias</option></select></label>
-        <button class="btn" data-act="forecast-run" ${state.accountId ? '' : 'disabled'}>Calcular previsão</button>
+        <button class="btn" data-act="forecast-run" ${selectedAccount ? '' : 'disabled'}>Calcular previsão</button>
       </div>
-      <p class="muted small">Exige pelo menos 8 semanas distintas com snapshots. Projeção linear local com intervalo heurístico; não é promessa de venda nem inferência causal.</p>
+      <p class="muted small">Usa o histórico da loja ativa e exige 8 semanas distintas de capturas. Projeção linear local com intervalo heurístico; não é promessa de venda nem inferência causal.</p>
       <div id="forecast-out" class="out"></div>`)}
+      ${card('Como os indicadores são calculados', '<p class="muted small">GMV: faturamento bruto observado. Ticket médio: GMV ÷ pedidos. CVR: pedidos ÷ visitas × 100. ACoS: investimento Ads ÷ receita atribuída × 100. ROAS: receita atribuída ÷ investimento Ads. Taxa de devolução: devoluções ÷ pedidos × 100. Cobertura de estoque: estoque disponível ÷ média diária de vendas, quando ambas as entradas estão disponíveis. Lucro de contribuição e margem de contribuição não são calculados pelo agregado de snapshots sem custos conciliados. Lucro realizado exige registros financeiros conciliados e não equivale ao lucro estimado. Sem denominador positivo ou com dados ausentes, o resultado fica indisponível. Estes totais refletem snapshots; não comprovam automaticamente um período de vendas.</p>')}
+    </div>
   `;
 }
 
@@ -2082,11 +2204,34 @@ const VIEWS = {
   admin: { label: 'Administração', icon: '⚙', render: viewAdmin },
 };
 
+const PRIMARY_VIEWS = ['exec', 'compare', 'browserSync', 'regionalIntelligence'];
+const NAV_GROUPS = [
+  ['Operação', ['listings', 'productOperations', 'inventory', 'accounts', 'tasks', 'connectors']],
+  ['Finanças e Ads', ['finance', 'profitability', 'ads', 'pricing', 'pricingAnalytics', 'adsIntelligence']],
+  ['Inteligência de mercado', ['growthOpportunities', 'marketResearch', 'market', 'competition', 'keywords', 'contentIntelligence', 'competitiveBenchmark', 'commercialStrength', 'buyBox', 'shareSearch', 'searchSimulator', 'revenueRadar']],
+  ['Produtos e crescimento', ['growth', 'portfolioMatrix', 'expansionIntelligence', 'supplierIntelligence', 'immobilizedCapital', 'freightIntelligence', 'seasonality', 'launchIntelligence', 'strategyMemory', 'commercialGoals', 'digitalSimulator', 'lifecycle', 'assortment', 'kitAffinity', 'stockCapital', 'skuForecast']],
+  ['Clientes e reputação', ['voc', 'cohorts', 'repeatPurchase', 'predictiveHealth', 'reputationIntelligence']],
+  ['Automação e sistema', ['agents', 'observedLearning', 'controlCenter', 'systemHealth', 'prestart', 'media', 'users', 'admin']],
+];
+
 function renderNav() {
-  $('#nav').innerHTML = Object.entries(VIEWS).map(([key, v]) => `
-    <button class="nav-item ${state.view === key ? 'active' : ''}" data-act="nav" data-view="${key}">
-      <span class="nav-icon">${v.icon}</span>${esc(v.label)}
-    </button>`).join('');
+  const nav = $('#nav');
+  const openGroups = new Set(Array.from(nav.querySelectorAll('details[open]'), group => group.dataset.group));
+  const grouped = new Set([...PRIMARY_VIEWS, ...NAV_GROUPS.flatMap(([, keys]) => keys)]);
+  const ungrouped = Object.keys(VIEWS).filter(key => !grouped.has(key));
+  const groups = ungrouped.length ? [...NAV_GROUPS, ['Outros módulos', ungrouped]] : NAV_GROUPS;
+  const item = key => {
+    const view = VIEWS[key];
+    const active = state.view === key;
+    return `<button type="button" class="nav-item${active ? ' active' : ''}" data-act="nav" data-view="${key}" ${active ? 'aria-current="page"' : ''}>
+      <span class="nav-icon" aria-hidden="true">${view.icon === '↗' ? '<span class="icon-trend">→</span>' : view.icon}</span><span>${esc(view.label)}</span>
+    </button>`;
+  };
+  nav.innerHTML = `<div class="nav-label">Painel</div>${PRIMARY_VIEWS.map(item).join('')}
+    <div class="nav-label nav-label-modules">Módulos</div>
+    ${groups.map(([label, keys]) => `<details class="nav-group" data-group="${esc(label)}" ${openGroups.has(label) || keys.includes(state.view) ? 'open' : ''}>
+      <summary>${esc(label)}</summary><div>${keys.map(item).join('')}</div>
+    </details>`).join('')}`;
 }
 
 let viewRenderSequence = 0;
@@ -2098,7 +2243,7 @@ async function renderView() {
   const view = VIEWS[state.view] || VIEWS.exec;
   $('#view-title').textContent = view.label;
   const host = $('#view');
-  host.innerHTML = '<div class="loading">Carregando…</div>';
+  host.innerHTML = '<div class="loading" role="status">Carregando…</div>';
   try {
     const content = await view.render();
     if (!isCurrent()) return false;
@@ -3040,7 +3185,15 @@ const ACTIONS = {
     toast('Repetição registrada. Aguardando o navegador.');
     await renderView();
   },
-  nav: (d) => { state.view = d.view; renderNav(); renderView(); },
+  nav: (d) => {
+    if (!Object.hasOwn(VIEWS, d.view)) return;
+    state.view = d.view;
+    $('.nav-toggle').setAttribute('aria-expanded', 'false');
+    renderNav();
+    renderView();
+    window.scrollTo(0, 0);
+    $('#view-title').focus({ preventScroll: true });
+  },
   'account-save': async () => {
     const id = $('#ac-id').value.trim(); const name = $('#ac-name').value.trim();
     if (!id || !name) throw new Error('Informe o ID e o nome da loja.');
@@ -3420,24 +3573,30 @@ const ACTIONS = {
     host.textContent='Lucro registrado: '+brl(result.realizedProfitCents)+' · fonte informada pelo usuário. Consulte o executivo para verificar conflitos.';
   },
   'exec-filter': async()=>{state.execFilters={marketplace:$('#exec-market').value,days:Number($('#exec-days').value),listingId:$('#exec-listing').value.trim(),skuId:$('#exec-sku').value.trim()};await renderView();},
+  'exec-reset': async () => {
+    state.execFilters = { marketplace: '', days: 30, listingId: '', skuId: '' };
+    await renderView();
+  },
   'kpi-drilldown': async (d) => {
     const metric = d.metric;
     const generation=viewRenderSequence, accountId=state.accountId, host=$('#kpi-drilldown-out');
     if(!host)return;
     const supported = new Set(['gmv','netRevenue','orders','visits','cvr','aov','acos','roas','returnRate']);
     if (!supported.has(metric)) throw new Error('Detalhamento ainda não disponível para este indicador.');
+    const request = Symbol(metric);
+    host.kpiRequest = request;
     const [primaryFrom,primaryTo,comparisonFrom,comparisonTo]=comparisonPreset('7');
     const result = await run(() => api('kpi.compare.detail', {
       primaryFrom, primaryTo, comparisonFrom, comparisonTo,
       groupBy: 'listing', ...(state.accountId ? { accountId: state.accountId } : {}),...(state.execFilters.marketplace?{marketplace:state.execFilters.marketplace}:{}),...(state.execFilters.listingId?{listingId:state.execFilters.listingId}:{}),...(state.execFilters.skuId?{skuId:state.execFilters.skuId}:{}),
     }));
-    const metricLabel = { gmv:'GMV', netRevenue:'Receita líquida', orders:'Pedidos', visits:'Visitas', cvr:'CVR', aov:'Ticket médio', acos:'ACoS', roas:'ROAS', returnRate:'Taxa de devolução' }[metric] || metric;
+    if(generation!==viewRenderSequence||accountId!==state.accountId||host!==$('#kpi-drilldown-out')||host.kpiRequest!==request)return;
+    const metricLabel = { gmv:'Faturamento bruto', netRevenue:'Receita líquida', orders:'Pedidos', visits:'Visitas', cvr:'Conversão', aov:'Ticket médio', acos:'ACoS', roas:'ROAS', returnRate:'Taxa de devolução' }[metric] || metric;
     const format = (value) => value == null ? '—' : ['gmv','netRevenue','aov'].includes(metric) ? brl(Math.round(value * 100)) : ['cvr','acos','returnRate'].includes(metric) ? pct(value) : metric === 'roas' ? num(value, 2) : num(value);
     const rows = (result.rows || []).filter((row) => row.current?.metrics?.[metric] != null || row.previous?.metrics?.[metric] != null).slice(0, 100);
-    if(generation!==viewRenderSequence||accountId!==state.accountId||host!==$('#kpi-drilldown-out'))return;
     host.innerHTML = `<section class="card"><header><h2>Detalhamento: ${esc(metricLabel)}</h2></header><div class="card-body"><p class="muted small">Últimos 7 dias completos UTC (${esc(result.primary.start.slice(0,10))} a ${esc(result.primary.end.slice(0,10))}) versus os 7 dias anteriores (${esc(result.comparison.start.slice(0,10))} a ${esc(result.comparison.end.slice(0,10))}). Valores ausentes permanecem sem preenchimento.</p>${table(['Anúncio','Atual','Anterior','Variação observada','Variação com filtros compatíveis'], rows.map((row) => { const delta = row.deltaPct?.[metric]; return `<tr><td>${esc(row.label || row.id)}</td><td>${esc(format(row.current?.metrics?.[metric]))}</td><td>${esc(format(row.previous?.metrics?.[metric]))}</td><td>${delta == null ? '—' : `${num(delta,1)}%`}</td><td>${row.verifiedDeltaPct?.[metric] == null ? 'Não comprovada' : `${num(row.verifiedDeltaPct[metric],1)}%`}</td></tr>`; }), 'Sem snapshots suficientes para detalhar este KPI.')}</div></section>`;
     initializeTables(host);
-    host.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    host.scrollIntoView({ block: 'nearest' });
   },
 
   'kpi-listing': async () => {
@@ -3988,15 +4147,18 @@ const ACTIONS = {
     host.append(info,patch,download);
   },
   'forecast-run': async () => {
-    if (!state.accountId) throw new Error('selecione uma conta antes de gerar a previsão');
-    const r = await api('forecast.run', { accountId: state.accountId, metric: $('#fcst-metric').value, horizonDays: Number($('#fcst-horizon').value) });
+    const accountId = state.accountId;
+    const host = $('#forecast-out');
+    if (!accountId || !host) throw new Error('Selecione uma conta antes de gerar a previsão.');
+    const r = await api('forecast.run', { accountId, metric: $('#fcst-metric').value, horizonDays: Number($('#fcst-horizon').value) });
+    if (!host.isConnected || accountId !== state.accountId) return;
     if (!r?.ok) {
-      $('#forecast-out').innerHTML = `<p class="muted">${esc(r?.error || 'previsão indisponível')} · Sem preenchimento artificial de dados.</p>`;
+      host.innerHTML = `<p class="muted">${esc(r?.error || 'Previsão indisponível.')}</p>`;
       return;
     }
     const pts = (r.points || []).map((p) => `<tr><td>${p.week}</td><td>${num(p.value, 2)}</td><td>${num(p.low, 2)} – ${num(p.high, 2)}</td></tr>`);
-    $('#forecast-out').innerHTML = `<p>Modelo: ${esc(r.method)} · Observações semanais: ${r.observations.length} · Variação estimada por semana: ${num(r.trendPerWeek, 2)} · MAPE retrospectivo: ${r.mape == null ? 'indisponível' : `${num(r.mape, 1)}%`}</p>${table(['Semana futura', 'Estimativa', 'Faixa heurística'], pts)}<p class="muted small">${esc(r.interval)}</p>`;
-    initializeTables($('#forecast-out'));
+    host.innerHTML = `<p>Modelo linear semanal · ${r.observations.length} observações · Variação estimada por semana: ${num(r.trendPerWeek, 2)} · Erro percentual médio: ${r.mape == null ? 'indisponível' : pct(r.mape)}</p>${table(['Semana futura', 'Estimativa', 'Faixa heurística'], pts)}<p class="muted small">${esc(r.interval)}</p>`;
+    initializeTables(host);
   },
   'schedule-create': async () => {
     const kind = $('#sc-kind').value;
@@ -4115,6 +4277,7 @@ document.addEventListener('change', (e) => {
   }
   if(['cmp-primary-from','cmp-primary-to','cmp-previous-from','cmp-previous-to'].includes(e.target?.id)&&$('#cmp-preset'))$('#cmp-preset').value='custom';
   if (e.target?.id === 'history-metric') {
+    state.historyMetric = e.target.value;
     const host = $('#history-chart');
     if (host) host.innerHTML = renderHistoryChart(state.historyPoints, e.target.value);
   }
@@ -4140,7 +4303,7 @@ document.addEventListener('click', async (e) => {
   if (!el) return;
   const fn = ACTIONS[el.dataset.act];
   if (!fn || el.dataset.busy === 'true') return;
-  const protectedAction = ['alert-ack','browser-sync-request', 'browser-sync-advanced', 'browser-sync-schedule', 'browser-sync-retry','finance-realized-save','compare-detail','content-save','connector-configure','connector-test','connector-sync','connector-next','connector-toggle','connector-disconnect','trends-import','external-import','import','import-commit','report','limits-restore','audit-rollback','gemini-clear','assisted-limits-save','schedule-run-download'].includes(el.dataset.act);
+  const protectedAction = ['alert-ack','forecast-run','kpi-drilldown','browser-sync-request', 'browser-sync-advanced', 'browser-sync-schedule', 'browser-sync-retry','finance-realized-save','compare-detail','content-save','connector-configure','connector-test','connector-sync','connector-next','connector-toggle','connector-disconnect','trends-import','external-import','import','import-commit','report','limits-restore','audit-rollback','gemini-clear','assisted-limits-save','schedule-run-download'].includes(el.dataset.act);
   if (protectedAction) { el.dataset.busy = 'true'; el.disabled = true; }
   try {
     await fn(el.dataset);
@@ -4164,25 +4327,44 @@ function selectAccount(id) {
 async function bootAccountSelector() {
   const accounts = await api('account.list', {});
   const active = (accounts || []).filter(a => a.is_active !== 0);
+  state.activeAccounts = active;
   if (!state.accountId || !active.some(a => a.id === state.accountId)) { selectAccount(active[0]?.id || ''); }
   const sel = $('#account');
-  sel.innerHTML = active.length ? active.map(a => `<option value="${esc(a.id)}" ${a.id === state.accountId ? 'selected' : ''}>${esc(a.display_name || a.id)} · ${esc(a.marketplace)}</option>`).join('') : '<option value="">nenhuma conta ativa</option>';
+  const names = { mercado_livre: 'Mercado Livre', shopee: 'Shopee', amazon: 'Amazon' };
+  sel.innerHTML = active.length ? active.map(a => `<option value="${esc(a.id)}" ${a.id === state.accountId ? 'selected' : ''}>${esc(a.display_name || a.id)} · ${esc(names[a.marketplace] || a.marketplace)}</option>`).join('') : '<option value="">Nenhuma conta ativa</option>';
+  sel.disabled = !active.length;
 }
 
 // ------------------------------------------------------------------ boot
 async function boot() {
   renderNav();
+  const menu = $('.nav-toggle');
+  menu.addEventListener('click', () => menu.setAttribute('aria-expanded', menu.getAttribute('aria-expanded') === 'false' ? 'true' : 'false'));
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && menu.getAttribute('aria-expanded') === 'true') {
+      menu.setAttribute('aria-expanded', 'false');
+      menu.focus();
+    }
+  });
+  window.matchMedia('(max-width: 600px)').addEventListener('change', () => {
+    const metric = $('#history-metric');
+    if (metric && !metric.disabled) $('#history-chart').innerHTML = renderHistoryChart(state.historyPoints, metric.value);
+  });
 
   // A escolha de mostrar o Pré-Start é do servidor (rota `/`), não do navegador:
   // quem chegou em /app veio porque já escolheu ir ao painel.
 
   try {
-    const health = await fetch('/api/health').then((r) => r.json());
-    $('#health').textContent = `serviço local · ${health.uptimeSec}s no ar`;
+    const response = await fetch('/api/health');
+    const health = await response.json();
+    if (!response.ok || !health.ok) throw new Error('Serviço indisponível');
+    $('#health').textContent = 'Serviço local conectado';
+    $('#app-version').textContent = health.version ? `Versão ${health.version} · Local First` : 'Local First';
     $('#dot').className = 'dot ok';
   } catch {
-    $('#health').textContent = 'serviço local indisponível';
+    $('#health').textContent = 'Serviço local indisponível';
     $('#dot').className = 'dot bad';
+    $('#view').innerHTML = '<div class="empty bad-text" role="alert">Falha na conexão com o serviço local. Inicie o serviço e recarregue o painel.</div>';
     return;
   }
 
