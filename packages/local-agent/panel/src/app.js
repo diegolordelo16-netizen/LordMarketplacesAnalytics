@@ -1514,6 +1514,20 @@ let adsAccount='',adsEnd='',adsOffset=0;
 const CONTENT_FEATURES=[['reverseEngineering','Referências de anúncios'],['coverAudit','Auditoria de capa'],['intent','Intenção de busca'],['attributeSales','Atributos e conversão']];
 const CONTENT_LIMITS=[['days','Dias por janela'],['maxItems','Máximo de itens'],['minReferenceSamples','Amostra mínima da referência'],['maxObservedOrder','Posição máxima observada'],['minImageWidth','Largura mínima (px)'],['minImageHeight','Altura mínima (px)'],['minAspect','Proporção mínima'],['maxAspect','Proporção máxima'],['minLuma','Luminosidade mínima'],['maxLuma','Luminosidade máxima'],['minContrast','Contraste mínimo'],['minListingsPerAttribute','Anúncios mínimos por grupo'],['minVisits','Visitas mínimas']];
 let contentAccount='',contentEnd='';
+const EXPANSION_LIMITS=[['maxInvestmentCents','Investimento máximo (centavos)'],['maxMonthlyUnits','Volume mensal máximo'],['maxHorizonMonths','Horizonte máximo (meses)'],['minMarginPct','Margem mensal mínima (%)']];
+let expansionAccount='',expansionOffset=0;
+async function viewExpansion(){
+ const accountId=state.accountId;if(!accountId)return card('Expansão','<p>Selecione uma loja.</p>');
+ if(expansionAccount!==accountId){expansionAccount=accountId;expansionOffset=0;}
+ const cfg=await api('growth.expansion.get',{accountId}),p=cfg.policy;
+ const config=card('Expansão — política','<div id="expansion-config" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision||'')+'"><label><input id="expansion-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar</label><div class="form-grid">'+EXPANSION_LIMITS.map(([k,t])=>'<label>'+esc(t)+'<input id="expansion-'+k+'" type="number" step="any" value="'+esc(p[k])+'"></label>').join('')+'</div><button class="btn" data-act="expansion-save">Salvar política</button></div>');
+ const h=await api('growth.expansion.history',{accountId,offset:expansionOffset,limit:20});
+ const history=card('Histórico de estudos','<button class="btn" data-act="expansion-prev" '+(expansionOffset===0?'disabled':'')+'>Anterior</button> <button class="btn" data-act="expansion-next" '+(!h.hasMore?'disabled':'')+'>Próximo</button>'+table(['Data','Usuário','Operação','Registro'],h.rows.map(x=>'<tr><td>'+esc(x.at)+'</td><td>'+esc(x.actor_user_id)+'</td><td>'+esc(x.action)+'</td><td><details><summary>Ver registro</summary><pre>'+esc(JSON.stringify(x.after,null,2))+'</pre></details></td></tr>'),'Sem histórico.'));
+ if(!p.enabled)return config+history;
+ const base={monthlyUnits:100,netPriceCents:20000,commissionBps:1600,adsBps:500,taxBps:600,logisticsPerUnitCents:1500,otherPerUnitCents:500,monthlyFixedCents:50000};
+ const example={conservative:{...base,monthlyUnits:50},base,optimistic:{...base,monthlyUnits:150}};
+ return config+card('Simular novo canal','<div id="expansion-input" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision)+'"><p>Custo vigente do SKU; receita unitária antes dos custos especificados, sem duplicar tributos, taxas ou frete. Valores em centavos; taxas em pontos-base (100 = 1%). Volume constante por mês; não inclui capital de giro, prazo de recebimento ou fluxo de caixa real. Cenários declarados, não previsão.</p><label>ID interno do SKU<input id="expansion-sku"></label><label>Canal alvo<input id="expansion-channel"></label><label>Referência das premissas<input id="expansion-reference"></label><label>Método<input id="expansion-method"></label><label>Horizonte (meses)<input id="expansion-horizon" type="number"></label><label>Investimento inicial (centavos)<input id="expansion-investment" type="number"></label><label>Cenários em JSON<textarea id="expansion-scenarios" rows="16" placeholder="'+esc(JSON.stringify(example,null,2))+'"></textarea></label><label><input id="expansion-costs" type="checkbox"> Confirmei todos os custos sem dupla contagem</label><label><input id="expansion-assumptions" type="checkbox"> Confirmei premissas e volumes hipotéticos</label><button class="btn" data-act="expansion-run">Simular e registrar</button></div>')+'<div id="expansion-result"></div>'+history;
+}
 const SUPPLIER_LIMITS=[['maxDays','Período máximo (dias)'],['maxSuppliers','Máximo de fornecedores comparados'],['minReceivedUnits','Unidades recebidas mínimas'],['minInspectedUnits','Unidades inspecionadas mínimas'],['minCompletedOrders','Pedidos concluídos mínimos'],['minDueOrders','Pedidos previstos mínimos'],['maxUnitCostCents','Custo unitário máximo (centavos)'],['maxLeadDays','Prazo médio máximo (dias)'],['maxDefectPct','Defeitos máximos (%)'],['minOnTimePct','Entregas no prazo mínimas (%)']];
 let supplierAccount='',supplierOffset=0;
 async function viewSuppliers(){
@@ -1974,6 +1988,7 @@ const VIEWS = {
   adsIntelligence:{label:'Inteligência Ads',icon:'↗',render:viewAdsIntelligence},
   contentIntelligence:{label:'Inteligência de conteúdo',icon:'◎',render:viewContentIntelligence},
   portfolioMatrix:{label:'Matriz de portfólio',icon:'▦',render:viewPortfolioMatrix},
+  expansionIntelligence:{label:'Inteligência de expansão',icon:'↗',render:viewExpansion},
   supplierIntelligence:{label:'Inteligência de fornecedores',icon:'↗',render:viewSuppliers},
   cohorts:{label:'Análise de coortes',icon:'↗',render:viewCohorts},
   repeatPurchase:{label:'Inteligência de recompra',icon:'↗',render:viewRepeatPurchase},
@@ -2161,6 +2176,24 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'expansion-save':async()=>{
+    const e=$('#expansion-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');const policy={enabled:$('#expansion-enabled').checked};
+    for(const [k] of EXPANSION_LIMITS){const v=$('#expansion-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}
+    if(!confirm('Salvar política?'))return;await api('growth.expansion.set',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,policy,confirmed:true});await renderView();
+  },
+  'expansion-prev':async()=>{expansionOffset=Math.max(0,expansionOffset-20);await renderView();},
+  'expansion-next':async()=>{expansionOffset+=20;await renderView();},
+  'expansion-run':async()=>{
+    const e=$('#expansion-input'),root=$('#expansion-result');if(!e||!root||e.dataset.account!==state.accountId)throw Error('Loja mudou');const v=k=>$('#expansion-'+k).value.trim();
+    if(!$('#expansion-costs').checked||!$('#expansion-assumptions').checked||!v('horizon')||!v('investment'))throw Error('Confirme as premissas');
+    const input={skuId:v('sku'),channel:v('channel'),reference:v('reference'),method:v('method'),horizonMonths:Number(v('horizon')),investmentCents:Number(v('investment')),scenarios:JSON.parse(v('scenarios')),allCostsConfirmed:true,assumptionsConfirmed:true};
+    if(!confirm('Registrar estudo e autoria?'))return;
+    const r=await api('growth.expansion.run',{accountId:e.dataset.account,expectedRevision:e.dataset.revision,input,confirmed:true});
+    if(!root.isConnected||e.dataset.account!==state.accountId)return;
+    const f=v=>v===null||v===undefined?'—':num(v,2),m=v=>v===null||v===undefined?'—':'R$ '+num(v/100,2);
+    const labels={conservative:'Conservador',base:'Base',optimistic:'Otimista'};
+    root.innerHTML=card('Cenários de expansão','<p>'+esc(r.status==='MISSING_COST'?'Custo vigente ausente':r.eligibleForReview?'Candidato à revisão':'Fora dos critérios')+'. Resultados hipotéticos, sem capital de giro ou garantia de demanda.</p>'+table(['Cenário','Unidades/mês','Lucro mensal','Margem %','Equilíbrio un.','Retorno meses','Resultado horizonte','Déficit modelado'],r.rows.map(x=>'<tr><td>'+esc(labels[x.name])+'</td><td>'+num(x.monthlyUnits)+'</td><td>'+m(x.monthlyProfitCents)+'</td><td>'+f(x.marginPct)+'</td><td>'+f(x.breakEvenUnits)+'</td><td>'+f(x.paybackMonths)+'</td><td>'+m(x.horizonResultCents)+'</td><td>'+m(x.modeledPeakDeficitCents)+'</td></tr>'),'Sem dados.')+'<details><summary>Premissas e evidências</summary><pre>'+esc(JSON.stringify(r,null,2))+'</pre></details>');
+  },
   'supplier-save':async()=>{
     const e=$('#supplier-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');const policy={enabled:$('#supplier-enabled').checked,suppliers:JSON.parse($('#supplier-registry').value)};
     for(const [k] of SUPPLIER_LIMITS){const v=$('#supplier-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}
