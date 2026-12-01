@@ -1508,6 +1508,24 @@ let marketResearchEnd='',marketResearchOffset=0,marketResearchAccount='';
 const PRICING_FEATURES=[['elasticity','Elasticidade observacional'],['competitivePrice','Vantagem de preço'],['priceWar','Quedas paralelas de preços'],['discountWaste','Desconto e lucro observado']];
 const PRICING_LIMITS=[['days','Dias por janela'],['maxListings','Máximo de anúncios'],['minUnits','Unidades mínimas'],['minVisits','Visitas mínimas'],['minUnitPriceChangePct','Variação unitária mínima (%)'],['maxCompetitorAgeDays','Idade máxima de observação (dias)'],['minRivals','Concorrentes mínimos'],['rivalDropPct','Queda mínima concorrente (%)'],['minPriceGapPct','Diferença mínima de preço (%)']];
 let pricingAccount='',pricingEnd='',pricingOffset=0;
+const ADS_FEATURES=[['budget','Orçamento'],['saturation','Saturação'],['hours','Horários rentáveis'],['dependency','Dependência de Ads'],['scale','Escala']];
+const ADS_LIMITS=[['days','Dias por janela'],['maxItems','Máximo de itens'],['minSpendCents','Investimento mínimo (centavos)'],['minClicks','Cliques mínimos'],['minImpressions','Impressões mínimas'],['targetRoas','ROAS alvo'],['ctrDeclinePct','Queda CTR (%)'],['cpcIncreasePct','Aumento CPC (%)'],['dependencyPct','Receita atribuída / GMV (%)'],['minCoverageDays','Cobertura mínima (dias)'],['maxStockAgeDays','Idade máxima do estoque (dias)'],['maxTestIncreasePct','Aumento de investimento teste (%)'],['maxTestDailyIncreaseCents','Aumento diário hipotético (centavos)'],['minHourlyOrders','Pedidos mínimos por hora']];
+let adsAccount='',adsEnd='',adsOffset=0;
+async function viewAdsIntelligence(){
+ const accountId=state.accountId;
+ if(!accountId)return card('Inteligência Ads','<p>Selecione uma loja.</p>');
+ if(adsAccount!==accountId){adsAccount=accountId;adsEnd='';adsOffset=0;}
+ const end=adsEnd||new Date().toISOString().slice(0,10),config=await api('growth.ads.get',{accountId}),p=config.policy;
+ const r=await api('growth.ads.report',{accountId,end,offset:adsOffset,limit:50}),w=r.windows;
+ const money=n=>Number.isSafeInteger(n)?brl(n):'—',n=v=>typeof v==='number'&&Number.isFinite(v)?num(v,2):'—';
+ const settings=card('Inteligência Ads — configuração','<div id="ads-intelligence-config" data-account="'+esc(accountId)+'" data-revision="'+esc(config.revision||'')+'"><label><input id="ads-intelligence-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar</label>'+ADS_FEATURES.map(([k,t])=>'<label><input type="checkbox" data-ads-feature="'+k+'" '+(p.features.includes(k)?'checked':'')+'> '+esc(t)+'</label>').join('')+'<div class="form-grid">'+ADS_LIMITS.map(([k,t])=>'<label>'+esc(t)+'<input type="number" step="any" min="0" id="ads-intelligence-'+k+'" value="'+esc(p[k])+'"></label>').join('')+'</div><button class="btn" data-act="ads-intelligence-save">Salvar configuração</button></div>');
+ if(!p.enabled)return settings+card('Módulo desativado','<p>Sem alterações automáticas ou consultas tarifadas.</p>');
+ const filter=card('Janelas encerradas UTC','<label>Fim exclusivo<input id="ads-intelligence-end" type="date" value="'+esc(end)+'"></label><button class="btn" data-act="ads-intelligence-filter">Consultar</button><p>Atual: '+esc(w.currentStart)+' até '+esc(w.end)+'; anterior: '+esc(w.previousStart)+' até '+esc(w.currentStart)+'</p><p>Campanhas: '+num(r.totalCampaigns)+' · Anúncios: '+num(r.totalListings)+' · Registros horários: '+num(r.totalHourly)+(r.truncated?' · Limite de itens aplicado.':'')+'</p><button class="btn" data-act="ads-intelligence-prev" '+(adsOffset===0?'disabled':'')+'>Anterior</button> <button class="btn" data-act="ads-intelligence-next" '+(adsOffset+50>=Math.max(r.availableCampaigns,r.availableListings,r.totalHourly)?'disabled':'')+'>Próximo</button>');
+ const campaigns=card('Orçamento e saturação','<p>Aumentos são hipóteses por campanha baseadas em investimento observado, não orçamento vigente nem recomendação de gasto agregado. Saturação é sinal de CTR menor e CPC maior, não causalidade.</p>'+table(['Campanha','Gasto','ROAS','Lucro atribuído','Orçamento','Teste diário','CTR (%)','CPC (%)','Saturação'],r.campaigns.map(x=>'<tr><td>'+esc(x.label)+'</td><td>'+money(x.spendCents)+'</td><td>'+n(x.roas)+'</td><td>'+money(x.profitCents)+'</td><td>'+esc(x.budgetStatus)+'</td><td>'+money(x.testDailySpendIncreaseCents)+'</td><td>'+n(x.ctrChangePct)+'</td><td>'+n(x.cpcChangePct)+'</td><td>'+esc(x.saturationStatus)+'</td></tr>'),'Sem campanhas elegíveis.'));
+ const listings=card('Dependência e escala','<p>Receita atribuída não prova incremento causal. Estoque é observado por anúncio, não somar SKUs compartilhados. Testes de investimento não são aditivos.</p>'+table(['Anúncio','Receita atribuída (%)','Dependência','ROAS','Lucro total','Cobertura (dias)','Escala','Teste diário'],r.listings.map(x=>'<tr><td>'+esc(x.label)+'</td><td>'+n(x.dependencePct)+'</td><td>'+esc(x.dependencyStatus)+'</td><td>'+n(x.roas)+'</td><td>'+money(x.profitCents)+'</td><td>'+n(x.coverageDays)+'</td><td>'+esc(x.scaleStatus)+'</td><td>'+money(x.testDailySpendIncreaseCents)+'</td></tr>'),'Sem anúncios elegíveis.'));
+ const hours=p.features.includes('hours')?card('Horários com lucro declarado','<p>Importe agregados por hora UTC da mesma campanha e janela. Cada linha: hora,gasto centavos,receita bruta atribuída centavos,receita líquida atribuída centavos,outros custos completos centavos,pedidos. Ausência não é zero.</p><div id="ads-hourly-entry" data-account="'+esc(accountId)+'" data-start="'+esc(w.currentStart)+'" data-end="'+esc(w.end)+'"><label>ID da campanha<input id="ads-hourly-ref"></label><label>Referência<input id="ads-hourly-reference" maxlength="500"></label><label>Linhas CSV<textarea id="ads-hourly-buckets" rows="5" placeholder="10,1000,5000,4500,2000,8"></textarea></label><label><input id="ads-hourly-confirm-costs" type="checkbox"> Confirmo todos os custos atribuídos e a mesma unidade e janela</label><button class="btn" data-act="ads-hourly-record">Registrar</button></div>'+r.hourly.map(x=>card('Campanha '+esc(x.campaign_ref),'<p>Fonte declarada: '+esc(x.reference)+' · Autor: '+esc(x.created_by)+'</p><button class="btn" data-act="ads-hourly-revoke" data-account="'+esc(accountId)+'" data-id="'+esc(x.id)+'">Revogar</button>'+table(['Hora UTC','Gasto','ROAS','Lucro','Pedidos','Classificação'],x.buckets.map(b=>'<tr><td>'+num(b.hourUtc)+'</td><td>'+money(b.spendCents)+'</td><td>'+n(b.roas)+'</td><td>'+money(b.profitCents)+'</td><td>'+num(b.orders)+'</td><td>'+esc(b.status)+'</td></tr>')))).join('')):'';
+ return settings+filter+(p.features.some(f=>f==='budget'||f==='saturation')?campaigns:'')+(p.features.some(f=>f==='dependency'||f==='scale')?listings:'')+hours;
+}
 async function viewPricingAnalytics(){
  const accountId=state.accountId;
  if(!accountId)return card('Inteligência de preço','<p>Selecione uma loja.</p>');
@@ -1596,6 +1614,7 @@ const VIEWS = {
   growthOpportunities: { label: 'Oportunidades de crescimento', icon: '↗', render: viewGrowthOpportunities },
   marketResearch:{label:'Inteligência comercial',icon:'◎',render:viewMarketResearch},
   pricingAnalytics:{label:'Inteligência de preço',icon:'$',render:viewPricingAnalytics},
+  adsIntelligence:{label:'Inteligência Ads',icon:'↗',render:viewAdsIntelligence},
   revenueRadar: { label: 'Radar de vendas perdidas', icon: '◎', render: viewRevenueRadar },
   exec: { label: 'Visão executiva', icon: '◧', render: viewExec },
   prestart: { label: 'Pré-Start & Diagnóstico', icon: '✓', render: viewPrestart },
@@ -1761,6 +1780,25 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'ads-intelligence-save':async()=>{
+    const e=$('#ads-intelligence-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
+    const policy={enabled:$('#ads-intelligence-enabled').checked,features:[...e.querySelectorAll('[data-ads-feature]:checked')].map(x=>x.dataset.adsFeature)};
+    for(const [k] of ADS_LIMITS){const raw=$('#ads-intelligence-'+k).value.trim();if(!raw)throw Error('Preencha os limites');policy[k]=Number(raw);}
+    if(!confirm('Salvar política Ads?'))return;
+    await api('growth.ads.set',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,policy,confirmed:true});adsOffset=0;toast('Política registrada.');if(e.isConnected)await renderView();
+  },
+  'ads-intelligence-filter':async()=>{adsEnd=$('#ads-intelligence-end').value;adsOffset=0;await renderView();},
+  'ads-intelligence-prev':async()=>{adsOffset=Math.max(0,adsOffset-50);await renderView();},
+  'ads-intelligence-next':async()=>{adsOffset+=50;await renderView();},
+  'ads-hourly-record':async()=>{
+    const e=$('#ads-hourly-entry');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
+    if(!$('#ads-hourly-confirm-costs').checked)throw Error('Confirme os custos completos');
+    const keys=['hourUtc','spendCents','attributedRevenueCents','netAttributedRevenueCents','otherCostsCents','orders'];
+    const buckets=$('#ads-hourly-buckets').value.split(/\n/).map(x=>x.trim()).filter(Boolean).map(line=>{const fields=line.split(',').map(x=>x.trim());if(fields.length!==6||fields.some(x=>!/^\d+$/.test(x)))throw Error('Use seis inteiros por linha');return Object.fromEntries(keys.map((k,i)=>[k,Number(fields[i])]));});
+    if(!confirm('Confirma evidência horária declarada?'))return;
+    await api('growth.ads.hourlyRecord',{accountId:e.dataset.account,campaignRef:$('#ads-hourly-ref').value.trim(),periodStart:e.dataset.start,periodEnd:e.dataset.end,reference:$('#ads-hourly-reference').value,buckets,confirmedCosts:true,confirmed:true});toast('Registro salvo.');if(e.isConnected)await renderView();
+  },
+  'ads-hourly-revoke':async d=>{if(d.account!==state.accountId)throw Error('Loja mudou');const reason=prompt('Motivo da revogação:');if(!reason)return;await api('growth.ads.hourlyRevoke',{accountId:d.account,id:d.id,reason,confirmed:true});toast('Registro revogado.');await renderView();},
   'pricing-save':async()=>{
     const e=$('#pricing-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
     const policy={enabled:$('#pricing-enabled').checked,features:[...e.querySelectorAll('[data-pricing-feature]:checked')].map(x=>x.dataset.pricingFeature)};
