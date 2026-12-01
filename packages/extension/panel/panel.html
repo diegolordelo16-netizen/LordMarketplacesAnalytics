@@ -12,7 +12,7 @@
         <span class="dot" id="status-dot" aria-hidden="true"></span>
         <strong>Marketplace Intelligence</strong>
       </div>
-      <span class="version" id="version">v4.0.7</span>
+      <span class="version" id="version">v4.0.8</span>
     </header>
 
     <section class="card">
@@ -222,6 +222,26 @@
       <p class="hint" id="manual-out"></p>
     </section>
 
+    <section class="card" id="browser-agent">
+      <h2>Agente autônomo de navegação</h2>
+      <p class="hint">Abas próprias em segundo plano. Permissão por origem HTTPS, somente leitura, sem login automático ou alteração de anúncios. Sites desconhecidos recebem diagnóstico estrutural, não métricas inventadas.</p>
+      <label class="field-label" for="agent-site">Origem a autorizar</label>
+      <input id="agent-site" type="url" placeholder="https://vendedores.mercadolivre.com.br">
+      <button id="agent-site-add" type="button">Autorizar site</button>
+      <label class="field-label" for="agent-sites">Sites autorizados</label><select id="agent-sites"></select>
+      <button id="agent-site-remove" type="button">Remover do agente</button>
+      <label class="field-label" for="agent-seeds">Páginas iniciais (uma URL por linha, sem parâmetros)</label>
+      <textarea id="agent-seeds" rows="3" placeholder="https://vendedores.mercadolivre.com.br/resumo"></textarea>
+      <label class="field-label" for="agent-goal">Objetivo</label>
+      <select id="agent-goal"><option value="ALL">Todas as áreas de leitura</option><option value="SALES">Vendas</option><option value="LISTINGS">Anúncios e produtos</option><option value="ADS">Publicidade</option><option value="STOCK">Estoque</option><option value="SERVICE">Atendimento e reputação</option><option value="RESEARCH">Pesquisa e documentação</option></select>
+      <label class="field-label" for="agent-account">Loja confirmada (opcional, para captura comercial)</label>
+      <select id="agent-account"><option value="">Somente inspeção estrutural</option></select>
+      <label class="field-label" for="agent-limit">Máximo de páginas</label><input id="agent-limit" type="number" min="1" max="100" value="30">
+      <label><input id="agent-scroll" type="checkbox" checked> Expandir menus nativos e rolar página</label>
+      <div class="actions"><button id="agent-start" class="primary">Iniciar</button><button id="agent-pause">Pausar</button><button id="agent-resume">Retomar</button><button id="agent-stop">Parar</button><button id="agent-refresh">Atualizar</button></div>
+      <p class="hint" id="agent-state" role="status"></p>
+      <pre class="hint" id="agent-log" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
+    </section>
     <section class="card">
       <h2>Regra de honestidade</h2>
       <ul class="rules">
