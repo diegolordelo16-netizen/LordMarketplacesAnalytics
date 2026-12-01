@@ -1,4 +1,4 @@
-# Marketplace Intelligence & Autonomous Operations — 3.24.28 candidata
+# Marketplace Intelligence & Autonomous Operations — 3.24.29 candidata
 
 Plataforma Local First para inteligência e operação de marketplaces. A candidata 3.24.28 acrescenta inteligência regional com demanda observada, vendas, margem e cobertura reconciliada. Atualize a extensão junto com o serviço: a publicação assistida exige o novo protocolo de revalidação. Consulte [Growth](docs/LORD-GROWTH-ROADMAP.md) e [Control Center](docs/LORD-GROWTH-CONTROL-CENTER.md). A entrega A/B continua incremental.
 
