@@ -159,6 +159,11 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'gemini.setKey': 'manage_gemini_key',
   'gemini.testKey': 'manage_gemini_key',
   'gemini.clearKey': 'manage_gemini_key',
+  'ai.providers.list': 'manage_gemini_key',
+  'ai.providers.add': 'manage_gemini_key',
+  'ai.providers.remove': 'manage_gemini_key',
+  'ai.providers.toggle': 'manage_gemini_key',
+  'ai.providers.test': 'manage_gemini_key',
   'account.upsert': 'manage_accounts',
   'account.list': 'view_reports',
   'account.observeSellerId': 'manage_accounts',
@@ -1213,6 +1218,34 @@ export class LocalService {
     });
 
     this.register('gemini.clearKey',(payload,auth)=>{z.object({confirmed:z.literal(true)}).strict().parse(payload);gemini.clearKey();this.audit(auth,'GEMINI_KEY_CLEAR','secrets','gemini.apiKey','OK','chave local removida');return {ok:true};});
+    this.register('ai.providers.list',(_payload,auth)=>{
+      if(auth?.role!=='super_admin')throw Error('super_admin necessário');
+      return gemini.providers.publicList();
+    });
+    this.register('ai.providers.add',(payload,auth)=>db.transaction(()=>{
+      if(auth?.role!=='super_admin')throw Error('super_admin necessário');
+      const id=gemini.providers.add(payload);
+      this.audit(auth,'AI_PROVIDER_ADD','secrets',id,'OK');
+      return {ok:true,id};
+    }));
+    this.register('ai.providers.remove',(payload,auth)=>db.transaction(()=>{
+      if(auth?.role!=='super_admin')throw Error('super_admin necessário');
+      const i=z.object({id:z.string().uuid(),confirmed:z.literal(true)}).strict().parse(payload);
+      gemini.providers.remove(i.id);this.audit(auth,'AI_PROVIDER_REMOVE','secrets',i.id,'OK');return {ok:true};
+    }));
+    this.register('ai.providers.toggle',(payload,auth)=>db.transaction(()=>{
+      if(auth?.role!=='super_admin')throw Error('super_admin necessário');
+      const i=z.object({id:z.string().uuid(),enabled:z.boolean(),confirmed:z.literal(true)}).strict().parse(payload);
+      gemini.providers.toggle(i.id,i.enabled);this.audit(auth,'AI_PROVIDER_TOGGLE','secrets',i.id,'OK',undefined,{enabled:i.enabled});return {ok:true};
+    }));
+    this.register('ai.providers.test',async(payload,auth)=>{
+      if(auth?.role!=='super_admin')throw Error('super_admin necessário');
+      if(this.readEmergency().paused)throw Error('parada de emergência ativa');
+      const i=z.object({id:z.string().uuid(),vision:z.boolean()}).strict().parse(payload);
+      const r=await gemini.testKey(i.id,i.vision?renderVisionImage([{kind:'TABLE',x:10,y:10,w:80,h:80}]):undefined);
+      this.audit(auth,'AI_PROVIDER_TEST','secrets',i.id,r.ok?'OK':'FAILED');
+      return r.ok?{ok:true,model:r.model,latencyMs:r.latencyMs}:{ok:false,error:r.message};
+    });
     this.register('gemini.testKey', async () => {
       const res = await gemini.testKey();
       return res.ok ? { ok: true, model: res.model, latencyMs: res.latencyMs } : { ok: false, error: res.message };
