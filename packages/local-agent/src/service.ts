@@ -1463,7 +1463,7 @@ export class LocalService {
       const policy=visionPolicy(i.accountId),allowed=effectiveAiLimits(db,i.accountId).enabled;
       const fresh=row&&Date.now()-Date.parse(row.updated_at)<=30*86400000;
       const rule=db.row<{value_json:string;updated_at:string}>('SELECT value_json,updated_at FROM settings WHERE key=?','lord_control:vision_rule:'+visionMemoryKey(i));
-      return {enabled:true,automatic:policy.automatic&&allowed,apiFallback:policy.apiFallback&&allowed,diagnosis:fresh?visionDiagnosis.parse(JSON.parse(row.value_json)):null,rule:fresh&&rule&&Date.now()-Date.parse(rule.updated_at)<=30*86400000?z.enum(['EXPLICIT_LISTING_TABLE','RETRY_DOM']).parse(JSON.parse(rule.value_json)):null};
+      return {enabled:true,automatic:policy.automatic&&allowed,apiFallback:policy.apiFallback&&allowed,diagnosis:fresh?visionDiagnosis.parse(JSON.parse(row.value_json)):null,rule:fresh&&rule&&Date.now()-Date.parse(rule.updated_at)<=30*86400000?z.enum(['EXPLICIT_LISTING_TABLE','RETRY_DOM','SEMANTIC_TABLE','SEMANTIC_GRID']).parse(JSON.parse(rule.value_json)):null};
     });
     const rememberVisionDiagnosis=(i:z.infer<typeof visionContext>&{diagnosis:z.infer<typeof visionDiagnosis>;source:string},auth:AuthContext)=>{
       const key=visionMemoryKey(i),prefix=visionPrefix(i.accountId);
@@ -1511,11 +1511,12 @@ export class LocalService {
     });
     this.register('capture.vision.learn',(payload,auth)=>db.transaction(()=>{
       if(!auth)throw Error('usuário autenticado necessário');
-      const i=visionContext.extend({rule:z.enum(['EXPLICIT_LISTING_TABLE','RETRY_DOM']),captureId:z.string().min(1).max(200)}).strict().parse(payload);navigationAccount(i);
+      const i=visionContext.extend({rule:z.enum(['EXPLICIT_LISTING_TABLE','RETRY_DOM','SEMANTIC_TABLE','SEMANTIC_GRID']),captureId:z.string().min(1).max(200)}).strict().parse(payload);navigationAccount(i);
       if(!visionPolicy(i.accountId).enabled||this.readEmergency().paused)throw Error('aprendizado desativado');
       const prior=db.row<{value_json:string;updated_at:string}>('SELECT value_json,updated_at FROM settings WHERE key=?',visionMemoryKey(i));
       if(!prior||Date.now()-Date.parse(prior.updated_at)>30*86400000)throw Error('diagnóstico ausente ou expirado');
-      if(i.rule==='EXPLICIT_LISTING_TABLE'&&i.pageKind!=='seller_listings')throw Error('regra incompatível');
+      if(['EXPLICIT_LISTING_TABLE','SEMANTIC_TABLE','SEMANTIC_GRID'].includes(i.rule)&&i.pageKind!=='seller_listings')throw Error('regra incompatível');
+      if(i.rule!=='RETRY_DOM'&&!['TABLE_LAYOUT_CHANGED','LABELS_CHANGED'].includes(JSON.parse(prior.value_json)))throw Error('diagnóstico incompatível com regra de tabela');
       const key='lord_control:vision_rule:'+visionMemoryKey(i);
       // The capture receipt is checked below against persisted source evidence.
       const receipt=db.row<{account_id:string;method:string;records_written:number;data_source_id:string}>('SELECT account_id,method,records_written,data_source_id FROM data_source_runs WHERE id=? AND status=?',i.captureId,'OK');
