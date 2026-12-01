@@ -119,8 +119,8 @@ async function sessionToken() {
  * responde em 127.0.0.1). Sem isso a extensão nunca conseguia chamar a API —
  * era este o «serviço local indisponível» do painel lateral.
  */
-async function syncSession(port) {
-  if (await sessionToken()) return;
+async function syncSession(port, force = false) {
+  if (!force && await sessionToken()) return;
   const target = port || (await discoverPort());
   if (!target) return;
   try {
@@ -139,25 +139,24 @@ async function pingPrestart(extra = {}) {
     const port = await discoverPort();
     if (!port) return;
     await syncSession(port);
-    // O diagnóstico vai junto: é o que a tela de Pré-Start mostra quando a
-    // conexão não fecha, em lugar de um «sem ping» sem explicação.
     const diag = await diagnoseLight(port);
-    const res = await fetchWithTimeout(`http://127.0.0.1:${port}/api/prestart/ping`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        version: chrome.runtime.getManifest().version,
-        marketplace: extra.marketplace ?? '',
-        tabTitle: extra.tabTitle ?? '',
-        // Token de sessão do painel: sem ele a extensão não pode chamar a API.
-        token: extra.token ?? (await sessionToken()) ?? '',
-        diagnosis: diag,
-      }),
-    });
-    // O serviço responde na porta conhecida: confirma a porta usada.
-    if (res.ok) await learnPort(port);
+    const send = async () => {
+      const token = await sessionToken();
+      if (!token) return null;
+      return fetchWithTimeout(`http://127.0.0.1:${port}/api/prestart/ping`, {
+        method: 'POST', cache: 'no-store',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: JSON.stringify({version:chrome.runtime.getManifest().version,marketplace:extra.marketplace??'',tabTitle:extra.tabTitle??'',diagnosis:diag}),
+      });
+    };
+    let res = await send();
+    if (res?.status === 401) {
+      await syncSession(port, true);
+      res = await send();
+    }
+    if (res?.ok) await learnPort(port);
   } catch {
-    // Serviço local fora do ar: a tela de Pré-Start mostrará "aguardando conexão".
+    // No authenticated heartbeat; the panel will display disconnected when stale.
   }
 }
 
@@ -2034,7 +2033,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return;
       }
       if (message.method === 'mi.diagnose') {
-        sendResponse({ ok: true, result: await diagnose() });
+        const result=await diagnose();
+        await pingPrestart();
+        sendResponse({ ok: true, result });
         return;
       }
       if (message.method === 'queue.flush') {
