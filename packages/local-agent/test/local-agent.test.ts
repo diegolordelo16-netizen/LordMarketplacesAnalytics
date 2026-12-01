@@ -3471,3 +3471,31 @@ describe('Alertas da etapa 10',()=>{
     expect(db.row("SELECT acknowledged_at FROM alerts WHERE id='alert-global'")).toMatchObject({acknowledged_at:null});
   });
 });
+
+describe('Growth E27 — capital em estoque',()=>{
+ it('reconcilia custo vigente e posição única, bloqueia duplicidade e isola conta',async()=>{
+  const accountId='stock-capital-a',other='stock-capital-b';seedImportAccount(accountId);seedImportAccount(other);
+  const a=(await call('catalog.sku.upsert',{accountId,sku:'CAP-A'})).result as {id:string};
+  const b=(await call('catalog.sku.upsert',{accountId,sku:'CAP-B'})).result as {id:string};
+  const foreign=(await call('catalog.sku.upsert',{accountId:other,sku:'CAP-OTHER'})).result as {id:string};
+  const report=()=>call('growth.stockCapital.report',{accountId});
+  expect((await report()).result).toMatchObject({status:'DISABLED',rows:[]});
+  const policy={enabled:true,maxAgeHours:24,maxSkus:100,reviewThresholdCents:1000};
+  expect((await call('growth.stockCapital.set',{accountId,expectedRevision:null,policy,confirmed:true})).ok).toBe(true);
+  for(const skuId of [a.id,b.id])expect((await call('finance.costs.upsert',{accountId,skuId,unitCostCents:100})).ok).toBe(true);
+  const pos={units:10,observedAt:new Date().toISOString(),poolKey:'ERP-A',reference:'inventário',unit:'UNIT',uniqueBalanceConfirmed:true};
+  const record=(skuId:string,position:unknown,expectedRevision:string|null=null)=>call('growth.stockCapital.position',{accountId,skuId,position,expectedRevision,reason:'conferência',confirmed:true});
+  const first=await record(a.id,pos);expect(first.ok).toBe(true);
+  expect((await report()).result).toMatchObject({totalCapitalCents:null,valuedSkus:1});
+  expect((await record(foreign.id,pos)).ok).toBe(false);
+  const second=await record(b.id,pos);expect(second.ok).toBe(true);
+  expect((await report()).result).toMatchObject({totalCapitalCents:null,valuedSkus:0});
+  const secondRevision=(second.result as {revision:string}).revision;
+  expect((await record(b.id,{...pos,poolKey:'ERP-B',units:5},secondRevision)).ok).toBe(true);
+  expect((await report()).result).toMatchObject({totalCapitalCents:1500,valuedSkus:2,complete:true});
+  expect((await record(a.id,null)).ok).toBe(false);
+  expect((await record(a.id,null,(first.result as {revision:string}).revision)).ok).toBe(true);
+  expect((await report()).result).toMatchObject({totalCapitalCents:null,valuedSkus:1});
+  expect(db.row("SELECT actor_user_id FROM audit_log WHERE account_id=? AND action='GROWTH_STOCK_CAPITAL_POSITION'",accountId)).toMatchObject({actor_user_id:expect.any(String)});
+ });
+});
