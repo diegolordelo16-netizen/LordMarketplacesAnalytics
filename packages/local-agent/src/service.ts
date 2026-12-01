@@ -206,6 +206,7 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'capture.vision.api': 'use_gemini_workspace',
   'capture.vision.learn': 'execute_task',
   'navigation.observe': 'execute_task',
+  'browser.agent.event': 'execute_task',
   'navigation.list': 'execute_task',
   'navigation.graph': 'execute_task',
   'navigation.summary': 'view_reports',
@@ -1703,6 +1704,15 @@ export class LocalService {
       controlRevision(auth,'CAPTURE_VISION_RULE_LEARNED','account',i.accountId,null,{rule:i.rule,layoutHash:i.layoutHash,captureId:i.captureId},i.accountId);
       return {ok:true,rule:i.rule};
     }));
+    this.register('browser.agent.event',(payload,auth)=>{
+      if(!auth||auth.technicalExecutor)throw Error('sessão de usuário necessária');
+      const i=z.object({jobId:z.string().uuid(),ownerId:z.string().max(200).optional(),event:z.enum(['START','CHECK','OPEN','INSPECT','CAPTURE','CAPTURE_PENDING','UNKNOWN','BLOCKED','PAUSED','RESUME','STOP','COMPLETE','RETRY','SITE_GRANT','SITE_REVOKE']),origin:z.string().url().max(253).optional(),count:z.number().int().min(0).max(500).optional()}).strict().parse(payload);
+      if(i.ownerId&&i.ownerId!==auth.userId)throw Error('responsável pela navegação mudou');
+      if(i.origin){const u=new URL(i.origin);if(u.protocol!=='https:'||u.origin!==i.origin||u.port||u.username||u.password)throw Error('origem HTTPS exata necessária');}
+      if(this.readEmergency().paused&&!['STOP','PAUSED','SITE_REVOKE'].includes(i.event))throw Error('parada de emergência ativa');
+      this.audit(auth,'BROWSER_AGENT_'+i.event,'browser_agent',i.jobId,'OK',undefined,{origin:i.origin??null,count:i.count??null});
+      return {ownerId:auth.userId,ok:true};
+    });
     this.register('navigation.observe',(payload,auth)=>{
       const i=navigationContext.extend({route:z.string().max(160).regex(/^\/(?:[a-z][a-z_-]{0,39}\/)*[a-z][a-z_-]{0,39}\/?$/i),pageKind:z.enum(['seller_dashboard','seller_orders','seller_listings','seller_ads','seller_questions','seller_reputation','seller_returns','seller_complaints','seller_inventory']) ,fromRoute:z.string().max(160).optional(),actionKind:z.enum(['SPA_NEXT','FILTER_CHANGE']).optional()}).strict().parse(payload);
       navigationAccount(i);
