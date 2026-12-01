@@ -505,6 +505,7 @@
         marketplace: 'shopee',
         pageKind,
         ...visibleAccountIdentity(),
+        officialSellerId:window.MI_DOM.visibleOfficialSellerId?.(document,'shopee')??null,
         url: location.href,
         loginRequired: pageKind === 'login' || Boolean(document.querySelector('input[type="password"], form[action*="login"], form[action*="signin"]')),
         challenge: window.MI_DOM.hasChallenge(document),
