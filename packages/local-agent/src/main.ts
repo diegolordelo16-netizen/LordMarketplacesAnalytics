@@ -10,6 +10,7 @@
  * extensão captura das páginas já autenticadas do usuário (§0.1).
  */
 import { randomBytes } from 'node:crypto';
+import { z } from 'zod';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -35,6 +36,17 @@ import {
   tailLog,
 } from './server/prestart';
 
+const stabilityCodes=['CONNECTED','DISCONNECTED','SESSION_REFRESHED','NATIVE_UNAVAILABLE','HTTP_UNAVAILABLE','CAPTURE_OK','CAPTURE_QUEUED','CONTENT_UNAVAILABLE','EMPTY_CAPTURE','IDENTITY_MISSING','CONTEXT_CHANGED','CAPTURE_FAILED','LAYOUT_OBSERVED','LAYOUT_CHANGED','SYNC_INTERRUPTED','QUEUE_RECOVERED','SELLER_PORTAL_REQUIRED'] as const;
+const heartbeatSchema=z.object({
+ version:z.string().regex(/^\d+\.\d+\.\d+(?:[-.][a-zA-Z0-9.-]+)?$/).max(40).optional(),
+ marketplace:z.enum(['mercado_livre','shopee','amazon','']).optional(),
+ tabTitle:z.string().max(300).optional(),
+ diagnosis:z.object({
+  version:z.string().max(40).optional(),http:z.object({ok:z.boolean(),port:z.number().int().min(0).max(65535)}).optional(),
+  nativeHost:z.object({ok:z.boolean()}).optional(),token:z.boolean().optional(),mode:z.literal('light').optional(),
+  stability:z.object({counts:z.record(z.enum(stabilityCodes),z.number().int().min(0).max(300)),queueDepth:z.number().int().min(0).max(500)}).optional()
+ }).optional()
+});
 export interface BootstrapOptions {
   /** Diretório de dados (default: %LOCALAPPDATA%\MarketplaceIntelligence). */
   dataDir?: string;
@@ -144,7 +156,7 @@ export function bootstrap(options: BootstrapOptions = {}): Bootstrap {
     knowledge,
     autoUpgrade,
     capture,
-    version: options.version ?? process.env.MI_VERSION ?? '4.0.6',
+    version: options.version ?? process.env.MI_VERSION ?? '4.0.7',
   });
 
   // Token de sessão do painel: gerado a cada início, nunca persistido em disco.
@@ -154,7 +166,7 @@ export function bootstrap(options: BootstrapOptions = {}): Bootstrap {
     db,
     service,
     gemini,
-    version: options.version ?? process.env.MI_VERSION ?? '4.0.6',
+    version: options.version ?? process.env.MI_VERSION ?? '4.0.7',
     token,
     dataDir,
     close: async () => {
@@ -347,12 +359,7 @@ export async function start(options: BootstrapOptions = {}): Promise<StartedApp>
         methods: ['POST'],
         requiresToken: true,
         handler: ({ body }) => {
-          const info = (body ?? {}) as {
-            version?: string;
-            marketplace?: string;
-            tabTitle?: string;
-            diagnosis?: unknown;
-          };
+          const info = heartbeatSchema.parse(body ?? {});
           noteExtensionAlive({version:info.version,marketplace:info.marketplace,tabTitle:info.tabTitle,diagnosis:info.diagnosis});
           return { ok: true, receivedAt: new Date().toISOString() };
         },
@@ -401,6 +408,7 @@ export async function start(options: BootstrapOptions = {}): Promise<StartedApp>
         handler: () => ({
           ...extensionStatus(),
           diagnosis: extensionDiagnosis(),
+          serviceVersion: app.version,
           port: panel.port,
           sessionToken: app.token,
         }),
