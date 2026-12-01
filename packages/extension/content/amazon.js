@@ -177,6 +177,15 @@
         observed.spaPage=['seller_dashboard','seller_orders','seller_listings','seller_ads','seller_questions','seller_reputation','seller_returns','seller_complaints','seller_inventory'].includes(observed.pageKind)?window.MI_DOM.spaPaginationState?.(document)?.page:undefined;
         observed.coverageWarnings=[...new Set([...filters.warnings,...(window.MI_DOM.collectionCoverage?.(document)??[])])];
         if(filters.signature) observed.evidence={...observed.evidence,filtersAndPeriod:filters.signature};
+        if(message.visionProfile){
+          if(observed.pageKind!=='seller_listings'||observed.accountId!==message.accountId||observed.url!==message.url||observed.filterSignature!==message.filterSignature||observed.spaPage!==message.spaPage||observed.coverageWarnings.includes('FILTRO_NAO_RECONHECIDO'))throw Error('contexto semântico divergente');
+          const recovered=window.MI_DOM.semanticListingRows?.(document,observed.marketplace,message.visionProfile);
+          if(!recovered||!recovered.listings.length)throw Error('perfil semântico não comprovado');
+          if(observed.listings?.length&&JSON.stringify(observed.listings.map(x=>String(x.listingId).replace(/^MLB-/,'MLB')).sort())!==JSON.stringify(recovered.listings.map(x=>x.listingId).sort()))throw Error('extratores divergem na identidade dos anúncios');
+          observed.listings=recovered.listings;observed.visionProfile=recovered.profile;observed.visionRows=recovered.indexes;
+          observed.coverageWarnings=[...new Set([...observed.coverageWarnings,'COBERTURA_VISUAL_PARCIAL'])];
+          observed.evidence={...observed.evidence,visionRule:recovered.profile};
+        }
         return observed;
       };
       try {
