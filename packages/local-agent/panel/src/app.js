@@ -1514,6 +1514,21 @@ let adsAccount='',adsEnd='',adsOffset=0;
 const CONTENT_FEATURES=[['reverseEngineering','Referências de anúncios'],['coverAudit','Auditoria de capa'],['intent','Intenção de busca'],['attributeSales','Atributos e conversão']];
 const CONTENT_LIMITS=[['days','Dias por janela'],['maxItems','Máximo de itens'],['minReferenceSamples','Amostra mínima da referência'],['maxObservedOrder','Posição máxima observada'],['minImageWidth','Largura mínima (px)'],['minImageHeight','Altura mínima (px)'],['minAspect','Proporção mínima'],['maxAspect','Proporção máxima'],['minLuma','Luminosidade mínima'],['maxLuma','Luminosidade máxima'],['minContrast','Contraste mínimo'],['minListingsPerAttribute','Anúncios mínimos por grupo'],['minVisits','Visitas mínimas']];
 let contentAccount='',contentEnd='';
+const ASSORTMENT_LIMITS=[['minSearches','Buscas mínimas'],['minSearchesPerOffer','Buscas por oferta mínimas (se ofertas > 0)'],['maxResearchAgeDays','Idade máxima da pesquisa (dias)'],['maxCatalogAgeDays','Idade máxima da revisão do catálogo (dias)'],['maxRows','Máximo de linhas']];
+let assortmentAccount='',assortmentOffset=0;
+async function viewAssortment(){
+ const accountId=state.accountId;if(!accountId)return card('Lacunas de sortimento','<p>Selecione uma loja.</p>');
+ if(assortmentAccount!==accountId){assortmentAccount=accountId;assortmentOffset=0;}
+ const cfg=await api('growth.assortment.get',{accountId}),p=cfg.policy,e=cfg.evidence;
+ const config=card('Sortimento — política','<div id="assortment-config" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision||'')+'"><label><input id="assortment-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar</label><div class="form-grid">'+ASSORTMENT_LIMITS.map(([k,t])=>'<label>'+esc(t)+'<input id="assortment-'+k+'" type="number" step="any" min="0" value="'+esc(p[k])+'"></label>').join('')+'</div><button class="btn" data-act="assortment-save">Salvar</button></div>');
+ if(!p.enabled)return config;
+ const r=await api('growth.assortment.report',{accountId,offset:assortmentOffset,limit:50});
+ const sample={marketplace:'mercado_livre',method:'mesma metodologia da pesquisa',from:'2025-01-01',to:'2025-02-01',catalogReference:'ERP catálogo revisado',catalogCompleteConfirmed:true,mappings:[{researchId:'ID-DA-PESQUISA',category:'Capacetes',attributes:[{key:'cor',value:'azul'}]}]};
+ const mapping=card('Mapeamento e evidências','<p>Use os IDs de pesquisa abaixo, da mesma plataforma, método e período UTC (fim exclusivo). Mapeie cada tema para a categoria exata do cadastro local e atributos que devem existir no mesmo SKU. Atributos vazios significam categoria inteira. Revise a completude do catálogo antes de confirmar; alterações posteriores exigem nova revisão. Não envie dados pessoais.</p><div id="assortment-mapping" data-account="'+esc(accountId)+'" data-revision="'+esc(e.revision||'')+'"><textarea id="assortment-json" rows="12">'+esc(JSON.stringify(e.mapping||sample,null,2))+'</textarea><label>Motivo<input id="assortment-reason"></label><button class="btn" data-act="assortment-map">Registrar/reconfirmar</button> <button class="btn" data-act="assortment-revoke" '+(!e.mapping?'disabled':'')+'>Revogar</button><p>Última revisão: '+esc(e.updatedAt||'—')+' · '+esc(e.updatedBy||'—')+'</p></div>'+table(['ID','Tema','Canal','Método','Janela','Evidência'],cfg.research.map(x=>'<tr><td>'+esc(x.id)+'</td><td>'+esc(x.topic)+'</td><td>'+esc(x.marketplace)+'</td><td>'+esc(x.method)+'</td><td>'+esc(x.period_start+' / '+x.period_end)+'</td><td>'+esc(x.evidence_ref)+'</td></tr>'),'Sem pesquisas registradas. Cadastre em Pesquisa de mercado.'));
+ const labels={ALREADY_COVERED:'Já coberto',CATALOG_REVIEW_REQUIRED:'Revisar catálogo',CATALOG_INCOMPLETE:'Cadastro incompleto',INSUFFICIENT_DEMAND_EVIDENCE:'Demanda sem evidência suficiente',BELOW_THRESHOLD:'Abaixo dos limites',ASSORTMENT_RESEARCH_CANDIDATE:'Candidato a pesquisa',RESEARCH_REVOKED_OR_MISSING:'Pesquisa ausente/revogada',RESEARCH_STALE:'Pesquisa vencida'};
+ const f=v=>typeof v==='number'&&Number.isFinite(v)?num(v,2):'—';
+ return config+mapping+card('Oportunidades de sortimento','<p>'+num(r.eligibleRows)+' candidatos / '+num(r.totalRows)+' alvos. '+(r.catalogVerified?'Revisão declarada vigente.':'Catálogo sem revisão válida.')+' Ausência no cadastro não comprova ausência de oferta real; demanda declarada não garante vendas.</p><button class="btn" data-act="assortment-prev" '+(assortmentOffset===0?'disabled':'')+'>Anterior</button> <button class="btn" data-act="assortment-next" '+(assortmentOffset+50>=r.availableRows?'disabled':'')+'>Próximo</button>'+table(['Categoria / atributos','Tema / evidência','Buscas','Ofertas','Buscas/oferta','Correspondências / desconhecidos','Situação'],r.rows.map(x=>'<tr><td>'+esc(x.target.category)+'<br>'+esc(x.target.attributes.map(a=>a.key+': '+a.value).join('; '))+'</td><td>'+esc(x.evidence?.topic||'—')+'<br>'+esc(x.evidence?.evidenceRef||'')+'<br>'+esc(x.target.researchId)+'</td><td>'+f(x.searches)+'</td><td>'+f(x.offers)+'</td><td>'+f(x.searchesPerOffer)+'</td><td>'+num(x.matches)+' / '+num(x.unknown)+'</td><td>'+esc(labels[x.status]||x.status)+'</td></tr>'),'Sem alvos analisados.'));
+}
 const KIT_LIMITS=[['minOrders','Pedidos mínimos'],['minPairOrders','Compras conjuntas mínimas'],['minSupportPct','Suporte mínimo (%)'],['minConfidencePct','Confiança mínima em pelo menos uma direção (%)'],['minLift','Lift mínimo'],['maxPairs','Máximo de pares'],['minMarginPct','Margem mínima do cenário (%)']];
 let kitAccount='',kitOffset=0;
 async function viewKitAffinity(){
@@ -1696,6 +1711,7 @@ const VIEWS = {
   adsIntelligence:{label:'Inteligência Ads',icon:'↗',render:viewAdsIntelligence},
   contentIntelligence:{label:'Inteligência de conteúdo',icon:'◎',render:viewContentIntelligence},
   portfolioMatrix:{label:'Matriz de portfólio',icon:'▦',render:viewPortfolioMatrix},
+  assortment:{label:'Lacunas de sortimento',icon:'▦',render:viewAssortment},
   kitAffinity:{label:'Kits inteligentes',icon:'▦',render:viewKitAffinity},
   stockCapital:{label:'Capital em estoque',icon:'▦',render:viewStockCapital},
   skuForecast:{label:'Previsão por SKU',icon:'↗',render:viewSkuForecast},
@@ -1864,6 +1880,23 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'assortment-save':async()=>{
+    const e=$('#assortment-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
+    const policy={enabled:$('#assortment-enabled').checked};for(const [k] of ASSORTMENT_LIMITS){const v=$('#assortment-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}
+    if(!confirm('Salvar política?'))return;await api('growth.assortment.set',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,policy,confirmed:true});assortmentOffset=0;await renderView();
+  },
+  'assortment-map':async()=>{
+    const e=$('#assortment-mapping');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
+    const mapping=JSON.parse($('#assortment-json').value);if(!confirm('Confirma a revisão de completude do catálogo local e o mapeamento exato dos temas?'))return;
+    await api('growth.assortment.mapping',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,mapping,reason:$('#assortment-reason').value,confirmed:true});assortmentOffset=0;await renderView();
+  },
+  'assortment-revoke':async()=>{
+    const e=$('#assortment-mapping');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
+    if(!confirm('Revogar mapeamento?'))return;await api('growth.assortment.mapping',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,mapping:null,reason:$('#assortment-reason').value,confirmed:true});assortmentOffset=0;await renderView();
+  },
+  'assortment-prev':async()=>{assortmentOffset=Math.max(0,assortmentOffset-50);await renderView();},
+  'assortment-next':async()=>{assortmentOffset+=50;await renderView();},
+
   'kit-save':async()=>{
     const e=$('#kit-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
     const policy={enabled:$('#kit-enabled').checked};for(const [k] of KIT_LIMITS){const v=$('#kit-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}

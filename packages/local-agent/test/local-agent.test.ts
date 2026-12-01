@@ -3529,3 +3529,33 @@ describe('Growth E28 — kits e afinidade',()=>{
  expect(db.row("SELECT actor_user_id FROM audit_log WHERE account_id=? AND action='GROWTH_KIT_DATASET'",accountId)).toMatchObject({actor_user_id:expect.any(String)});
  });
 });
+
+describe('Growth E29 — lacunas de sortimento',()=>{
+ it('cruza pesquisa e catálogo, exige revisão atual e isola conta',async()=>{
+ const accountId='assortment-a',other='assortment-b';seedImportAccount(accountId);seedImportAccount(other);
+ const from=new Date(Date.now()-8*86400000).toISOString().slice(0,10),to=new Date(Date.now()-86400000).toISOString().slice(0,10);
+ const policy={enabled:true,minSearches:100,minSearchesPerOffer:10,maxResearchAgeDays:90,maxCatalogAgeDays:30,maxRows:100};
+ expect((await call('growth.assortment.report',{accountId})).result).toMatchObject({status:'DISABLED'});
+ expect((await call('growth.assortment.set',{accountId,expectedRevision:null,policy,confirmed:true})).ok).toBe(true);
+ const method='mesmo método declarado',id='00000000-0000-4000-8000-000000000051',foreign='00000000-0000-4000-8000-000000000052';
+ const insert=db.db.prepare('INSERT INTO growth_market_research(id,account_id,topic,topic_key,marketplace,method,period_start,period_end,evidence_ref,metrics_json,created_at,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)');
+ const actor=db.row<{id:string}>('SELECT id FROM users ORDER BY id LIMIT 1')!.id;
+ for(const [rid,account] of [[id,accountId],[foreign,other]] as const)insert.run(rid,account,'capacete azul','capacete azul','mercado_livre',method,from,to,'relatório de pesquisa',JSON.stringify({searches:1000,activeOffers:20,reviewsSample:null,complaintReviews:null,themes:[]}),new Date().toISOString(),actor);
+ const product=(await call('catalog.product.upsert',{accountId,name:'Capacete',category:'Capacetes'})).result as {id:string};
+ const sku=(await call('catalog.sku.upsert',{accountId,productId:product.id,sku:'SORT-A',attributes:{cor:'preto'}})).result as {id:string};
+ const mapping={marketplace:'mercado_livre',method,from,to,catalogReference:'ERP revisado',catalogCompleteConfirmed:true,mappings:[{researchId:id,category:'Capacetes',attributes:[{key:'cor',value:'azul'}]}]};
+ const save=(m:unknown,expectedRevision:string|null=null)=>call('growth.assortment.mapping',{accountId,expectedRevision,mapping:m,reason:'teste',confirmed:true});
+ expect((await save({...mapping,mappings:[{...mapping.mappings[0],researchId:foreign}]})).ok).toBe(false);
+ expect((await save({...mapping,method:'outro método'})).ok).toBe(false);
+ const saved=await save(mapping);expect(saved.ok).toBe(true);
+ expect((await call('growth.assortment.report',{accountId})).result).toMatchObject({catalogVerified:true,eligibleRows:1,rows:[{status:'ASSORTMENT_RESEARCH_CANDIDATE',searches:1000,offers:20}]});
+ expect((await save(mapping)).ok).toBe(false);
+ expect((await call('catalog.sku.upsert',{id:sku.id,accountId,productId:product.id,sku:'SORT-A',attributes:{cor:'azul'}})).ok).toBe(true);
+ expect((await call('growth.assortment.report',{accountId})).result).toMatchObject({catalogVerified:false,eligibleRows:0,rows:[{status:'ALREADY_COVERED'}]});
+ const renewed=await save(mapping,(saved.result as {revision:string}).revision);expect(renewed.ok).toBe(true);
+ db.db.prepare('UPDATE growth_market_research SET revoked_at=? WHERE id=?').run(new Date().toISOString(),id);
+ expect((await call('growth.assortment.report',{accountId})).result).toMatchObject({eligibleRows:0,rows:[{status:'RESEARCH_REVOKED_OR_MISSING'}]});
+ expect((await call('growth.assortment.report',{accountId:other})).result).toMatchObject({status:'DISABLED'});
+ expect(db.row("SELECT actor_user_id FROM audit_log WHERE account_id=? AND action='GROWTH_ASSORTMENT_MAPPING'",accountId)).toMatchObject({actor_user_id:expect.any(String)});
+ });
+});
