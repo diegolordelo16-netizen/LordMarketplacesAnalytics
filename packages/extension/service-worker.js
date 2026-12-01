@@ -1333,24 +1333,116 @@ function visualLayoutGeometry(){
   }
   return out;
 }
-async function visualContext(tabId){
+async function visualContext(tabId, requireActive=true){
   const tab=await chrome.tabs.get(tabId),ctx=await navigationPage(tabId);
-  if(!tab.active||!['seller_dashboard','seller_listings','seller_ads','seller_inventory'].includes(ctx.pageKind))throw Error('área comercial de leitura na aba ativa necessária');
+  if((requireActive&&!tab.active)||!['seller_dashboard','seller_listings','seller_ads','seller_inventory'].includes(ctx.pageKind))throw Error('área comercial de leitura na aba ativa necessária');
   const result=await chrome.scripting.executeScript({target:{tabId},func:visualLayoutGeometry});
   const layout=result[0]?.result;
   if(!Array.isArray(layout)||!layout.length)throw Error('nenhuma estrutura visual reconhecida');
   const after=await navigationPage(tabId),current=await chrome.tabs.get(tabId);
-  if(!current.active||current.url!==tab.url||JSON.stringify(after)!==JSON.stringify(ctx))throw Error('aba mudou durante diagnóstico');
+  if((requireActive&&!current.active)||current.url!==tab.url||JSON.stringify(after)!==JSON.stringify(ctx))throw Error('aba mudou durante diagnóstico');
   const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([ctx.route,layout]))))].map(v=>v.toString(16).padStart(2,'0')).join('');
   return {tabId,windowId:tab.windowId,accountId:ctx.accountId,origin:ctx.origin,pageKind:ctx.pageKind,layoutHash:hash,layout};
 }
-async function prepareVisualFallback(tabId){
+async function prepareVisualFallback(tabId, requireActive=true){
   try{
-    const ctx=await visualContext(tabId),payload={accountId:ctx.accountId,origin:ctx.origin,pageKind:ctx.pageKind,layoutHash:ctx.layoutHash};
+    const ctx=await visualContext(tabId,requireActive),payload={accountId:ctx.accountId,origin:ctx.origin,pageKind:ctx.pageKind,layoutHash:ctx.layoutHash};
     const cfg=await callService('capture.vision.lookup',payload);
     if(!cfg?.ok||!cfg.result?.enabled)return null;
-    return {...ctx,diagnosis:cfg.result.diagnosis};
+    return {...ctx,diagnosis:cfg.result.diagnosis,automatic:cfg.result.automatic===true};
   }catch{return null;}
+}
+// Only our newly opened Gemini tab, never an existing conversation. No account data,
+// arbitrary HTML, cookies, raw screenshots, or selectors from Gemini are shared.
+const GEMINI_VISION_URL='https://gemini.google.com/app';
+const VISION_CATEGORIES=['TABLE_LAYOUT_CHANGED','LABELS_CHANGED','CHART_ONLY','EMPTY_OR_LOADING','UNSUPPORTED_LAYOUT'];
+let visionRunning=false;
+async function geminiLayoutPng(layout){
+ const canvas=new OffscreenCanvas(640,360),g=canvas.getContext('2d');
+ g.fillStyle='#fff';g.fillRect(0,0,640,360);
+ const colors={TABLE:'#475569',ROW:'#94a3b8',HEADING:'#0f766e',CHART:'#7c3aed',PANEL:'#2563eb',TAB:'#b45309'};
+ for(const b of layout){if(!Object.hasOwn(colors,b.kind))continue;g.strokeStyle=colors[b.kind];g.lineWidth=2;g.strokeRect(b.x*6.4,b.y*3.6,b.w*6.4,b.h*3.6);g.fillStyle=colors[b.kind];g.font='10px sans-serif';g.fillText(b.kind,b.x*6.4+2,b.y*3.6+11);}
+ const blob=await canvas.convertToBlob({type:'image/png'});
+ return [...new Uint8Array(await blob.arrayBuffer())];
+}
+function parseGeminiVisionAnswer(value){
+ const v=String(value??'').trim();
+ return VISION_CATEGORIES.includes(v)?v:null;
+}
+async function geminiWebPrepare(bytes){
+ if(location.origin!=='https://gemini.google.com'||location.pathname!=='/app')return {ok:false};
+ const visible=e=>e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
+ const unique=s=>{const a=[...document.querySelectorAll(s)].filter(visible);return a.length===1?a[0]:null;};
+ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+ let editor=null;
+ for(let i=0;i<30;i++){if(location.origin!=='https://gemini.google.com'||location.pathname!=='/app')return {ok:false};editor=unique('rich-textarea [contenteditable="true"], .ql-editor[contenteditable="true"]');if(editor)break;await sleep(400);}
+ if(!editor||editor.innerText.trim()||document.querySelector('model-response, user-query'))return {ok:false};
+ const file=new File([new Uint8Array(bytes)],'mi-layout-structure.png',{type:'image/png'});
+ const data=new DataTransfer();data.items.add(file);
+ editor.focus();editor.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
+ const attached=()=>[...document.querySelectorAll('[title],[aria-label],img[alt]')].some(e=>visible(e)&&[e.title,e.getAttribute('aria-label'),e.getAttribute('alt')].some(v=>typeof v==='string'&&v.includes(file.name)));
+ for(let i=0;i<20&&!attached();i++)await sleep(300);
+ if(!attached()||!editor.isConnected||editor.innerText.trim())return {ok:false};
+ const prompt='Analise somente a imagem estrutural do extrator. Responda EXATAMENTE uma categoria: TABLE_LAYOUT_CHANGED, LABELS_CHANGED, CHART_ONLY, EMPTY_OR_LOADING ou UNSUPPORTED_LAYOUT. Não inclua outra informação.';
+ editor.focus();document.execCommand('insertText',false,prompt);
+ if(editor.innerText.trim()!==prompt||!attached())return {ok:false};
+ return {ok:true};
+}
+async function geminiWebSend(){
+ if(location.origin!=='https://gemini.google.com'||location.pathname!=='/app'||document.querySelector('model-response, user-query'))return {sent:false};
+ const visible=e=>e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
+ const attached=[...document.querySelectorAll('[title],[aria-label],img[alt]')].some(e=>visible(e)&&[e.title,e.getAttribute('aria-label'),e.getAttribute('alt')].some(v=>typeof v==='string'&&v.includes('mi-layout-structure.png')));
+ const editors=[...document.querySelectorAll('rich-textarea [contenteditable="true"], .ql-editor[contenteditable="true"]')].filter(visible);
+ if(!attached||editors.length!==1||editors[0].innerText.trim()!=='Analise somente a imagem estrutural do extrator. Responda EXATAMENTE uma categoria: TABLE_LAYOUT_CHANGED, LABELS_CHANGED, CHART_ONLY, EMPTY_OR_LOADING ou UNSUPPORTED_LAYOUT. Não inclua outra informação.')return {sent:false};
+ const buttons=[...document.querySelectorAll('button[aria-label]')].filter(e=>visible(e)&&!e.disabled&&e.getAttribute('aria-disabled')!=='true'&&/^(send message|enviar mensagem|enviar)$/i.test(e.getAttribute('aria-label').trim()));
+ if(buttons.length!==1)return {sent:false};
+ buttons[0].click();return {sent:true};
+}
+async function geminiWebRead(){
+ if(location.origin!=='https://gemini.google.com')return null;
+ const responses=[...document.querySelectorAll('model-response')];
+ if(responses.length!==1)return null;
+ const nodes=[...responses[0].querySelectorAll('message-content, .model-response-text')];
+ const text=nodes.length?nodes[nodes.length-1].innerText:responses[0].innerText;
+ if(document.querySelector('button[aria-label="Stop response"],button[aria-label="Parar resposta"]'))return null;
+ return typeof text==='string'?text.slice(0,200):null;
+}
+async function automaticVisualDiagnosis(ctx){
+ if(!ctx?.automatic||ctx.diagnosis||visionRunning)return ctx;
+ visionRunning=true;let tabId=null,sent=false;
+ const payload={accountId:ctx.accountId,origin:ctx.origin,pageKind:ctx.pageKind,layoutHash:ctx.layoutHash};
+ try{
+  if(!await chrome.permissions.contains({origins:['https://gemini.google.com/*']}))return {...ctx,automaticResult:'Permissão Gemini Web não concedida.'};
+  const key='mi.vision.auto.attempts',now=Date.now(),stored=await chrome.storage.local.get(key);
+  const recent=(Array.isArray(stored[key])?stored[key]:[]).filter(x=>Number.isSafeInteger(x)&&x<=now&&now-x<86400000);
+  if(recent.length>=5||recent.some(x=>now-x<600000))return {...ctx,automaticResult:'Limite de diagnóstico automático atingido.'};
+  await chrome.storage.local.set({[key]:[...recent,now]});
+  const bytes=await geminiLayoutPng(ctx.layout);
+  const tab=await chrome.tabs.create({url:GEMINI_VISION_URL,active:false});tabId=tab.id;
+  if(!tabId)throw Error('aba não criada');
+  await waitForTabComplete(tabId,GEMINI_VISION_URL,15000);
+  const prepared=(await chrome.scripting.executeScript({target:{tabId},func:geminiWebPrepare,args:[bytes]}))[0]?.result;
+  if(!prepared?.ok)throw Error('interface ou anexo não reconhecido');
+  const check=await callService('capture.vision.lookup',payload);
+  if(!check?.ok||!check.result?.enabled||!check.result.automatic||check.result.diagnosis||!await chrome.permissions.contains({origins:['https://gemini.google.com/*']}))throw Error('autorização alterada');
+  // Mark uncertain submission before executing: never re-submit on timeout.
+  sent=true;
+  const submit=(await chrome.scripting.executeScript({target:{tabId},func:geminiWebSend}))[0]?.result;
+  if(submit?.sent===false){sent=false;throw Error('botão de envio não reconhecido');}
+  if(submit?.sent!==true)throw Error('envio não confirmado');
+  for(let i=0;i<35;i++){
+   await new Promise(r=>setTimeout(r,1000));
+   const answer=(await chrome.scripting.executeScript({target:{tabId},func:geminiWebRead}))[0]?.result;
+   const diagnosis=parseGeminiVisionAnswer(answer);
+   if(!diagnosis)continue;
+   const saved=await callService('capture.vision.remember',{...payload,diagnosis,confirmed:false,source:'GEMINI_WEB'});
+   if(!saved?.ok)throw Error('memória recusada');
+   await chrome.tabs.remove(tabId).catch(()=>{});tabId=null;
+   return {...ctx,diagnosis,automaticResult:'Diagnóstico Gemini Web memorizado: '+diagnosis};
+  }
+  throw Error('resposta não reconhecida no prazo');
+ }catch(e){return {...ctx,automaticResult:(sent?'Envio possivelmente realizado; não repetir automaticamente. ':'Gemini Web indisponível. ')+String(e?.message||e).slice(0,160)};}
+ finally{if(tabId&&!sent)await chrome.tabs.remove(tabId).catch(()=>{});visionRunning=false;}
 }
 async function learnCapturedRoute(tabId, snapshot) {
   if (!snapshot || !AUTHORIZED_AREA_KINDS.has(snapshot.pageKind)) return null;
@@ -1693,7 +1785,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         if (!tab?.id) throw new Error('nenhuma aba ativa');
         const captured = await captureTab(tab.id);
         if (captured.ok) captured.learning = await learnCapturedRoute(tab.id, captured.snapshot);
-        else if(captured.error==='nenhum dado visível para capturar nesta página')captured.visual=await prepareVisualFallback(tab.id);
+        else if(captured.error==='nenhum dado visível para capturar nesta página')captured.visual=await automaticVisualDiagnosis(await prepareVisualFallback(tab.id));
         sendResponse(captured);
         return;
       }
