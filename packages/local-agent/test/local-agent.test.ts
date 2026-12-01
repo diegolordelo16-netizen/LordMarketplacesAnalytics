@@ -810,6 +810,17 @@ describe('capacidades adicionais 3.10.3', () => {
     expect(claim.ok).toBe(true);
     const grant=claim.result as any;
     expect(grant).toMatchObject({beforeCents:1000,targetCents:1200,accountId,campaignRef});
+    const click={kind:'CAMPAIGN',id:grant.id,token:grant.token};
+    expect((await call('control.browser.preflight',{...click,token:'22222222-2222-4222-8222-222222222222'})).ok).toBe(false);
+    const stopped=await call('control.emergency.set',{paused:true,expectedRevision:null,confirmed:true});
+    expect(stopped.ok).toBe(true);
+    expect((await call('control.browser.preflight',click)).error?.code).toBe('BLOCKED_BY_GUARD');
+    expect((await call('control.emergency.set',{paused:false,expectedRevision:(stopped.result as {revision:string}).revision,confirmed:true})).ok).toBe(true);
+    expect((await call('control.browser.preflight',click)).result).toMatchObject({allowed:true,executionId:grant.id});
+    expect((await call('control.browser.preflight',click)).ok).toBe(false);
+    expect(db.row('SELECT COUNT(*) n FROM control_browser_clicks WHERE execution_id=?',grant.id)).toMatchObject({n:1});
+    expect(db.row("SELECT actor_user_id FROM audit_log WHERE action='CONTROL_BROWSER_CLICK' AND entity_id=?",grant.id)).toMatchObject({actor_user_id:expect.any(String)});
+
     expect((await call('campaign.budget.claim',{...ctx,confirmed:true})).ok).toBe(false);
     expect((await call('campaign.budget.result',{id:grant.id,token:'22222222-2222-4222-8222-222222222222',outcome:'NEEDS_VERIFICATION',message:'Teste'})).ok).toBe(false);
     expect((await call('campaign.budget.result',{id:grant.id,token:grant.token,outcome:'NEEDS_VERIFICATION',message:'Teste'})).ok).toBe(true);
@@ -882,6 +893,11 @@ describe('capacidades adicionais 3.10.3', () => {
       documentNonce:'11111111-1111-4111-8111-111111111111',budgetCents:1000,roasTargetHundredths:500,confirmed:true};
     expect((await call('campaign.budget.claim',{...ctx,roasTargetHundredths:501})).ok).toBe(false);
     const grant=(await call('campaign.budget.claim',ctx)).result as {id:string;token:string};
+    const changed=await call('control.scope.set',{scope:{kind:'ACCOUNT',ref:accountId,accountId},rule:{...emptyScopeRule(),denied:['CAMPAIGN']},expectedRevision:null,confirmed:true});
+    expect(changed.ok).toBe(true);
+    expect((await call('control.browser.preflight',{kind:'CAMPAIGN',id:grant.id,token:grant.token})).ok).toBe(false);
+    expect(db.row('SELECT execution_id FROM control_browser_clicks WHERE execution_id=?',grant.id)).toBeNull();
+
     expect(grant).toMatchObject({beforeRoas:500,targetRoas:650,beforeCents:1000,targetCents:1000});
     expect((await call('campaign.budget.result',{id:grant.id,token:grant.token,outcome:'NEEDS_VERIFICATION',message:'Clique autorizado'})).ok).toBe(true);
     const {confirmed,...verified}=ctx;
