@@ -3669,3 +3669,33 @@ describe('Growth E35 — memória de estratégias',()=>{
  expect((await call('growth.strategy.history',{accountId:other})).result).toMatchObject({rows:[]});
  });
 });
+
+describe('Growth E40 — inteligência de lançamentos',()=>{
+ it('compara janelas de mesma idade, concilia lucro, isola conta e preserva ausência',async()=>{
+ const accountId='launch-intel-a',other='launch-intel-b',listingId='launch-intel-l1',at='2025-01-01T00:00:00.000Z';seedImportAccount(accountId);seedImportAccount(other);
+ db.db.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(listingId,accountId,'mercado_livre',listingId,'Anúncio','ACTIVE',at,at);
+ const snap=db.db.prepare('INSERT INTO listing_snapshots(id,listing_id,account_id,captured_at,reference_at,metrics_json,source_class,evidence_json) VALUES(?,?,?,?,?,?,?,?)');
+ for(const [id,from,to,captured,units,net,cost] of [['first','2025-01-01','2025-01-07','2025-01-08T12:00:00.000Z',25,90000,70000],['second','2025-01-08','2025-01-14','2025-01-15T12:00:00.000Z',30,100000,70000]] as const){
+  snap.run('launch-intel-'+id,listingId,accountId,captured,at,JSON.stringify({gmv:1200,netRevenue:net/100,orders:20,visits:100,units}),'A_PRIMARY_UI',JSON.stringify({filtersAndPeriod:'start_date='+from+'|end_date='+to+'|status=all'}));
+  expect((await call('finance.realized.upsert',{accountId,listingId,periodStart:from+'T00:00:00.000Z',periodEnd:to+'T23:59:59.999Z',netRevenueCents:net,productCostCents:cost,packagingCents:0,shippingCents:0,marketplaceFeesCents:0,taxesCents:0,adSpendCents:0,refundsCents:0,returnLogisticsCents:0,cancellationLossCents:0,otherCostsCents:0,sourceClass:'F_USER_INPUT',evidence:{reference:'Relatório fixture'}})).ok).toBe(true);
+ }
+ expect((await call('growth.launchIntel.report',{accountId})).result).toMatchObject({status:'DISABLED'});
+ const policy={enabled:true,windowDays:7,maxListings:10,minOrders:10,minMarginBps:1500,minGrowthPct:10,minCohortListings:2};
+ const saved=await call('growth.launchIntel.set',{accountId,expectedRevision:null,policy,confirmed:true});expect(saved.ok).toBe(true);
+ const launch={listingId,date:'2025-01-01',reference:'registro de publicação',scopeConfirmed:true};
+ const args={accountId,expectedRevision:(saved.result as {revision:string}).revision,launchId:null,launch,reason:'criar lançamento',confirmed:true};
+ const created=await call('growth.launchIntel.change',args);expect(created.ok).toBe(true);
+ const rec=created.result as {revision:string;launches:Array<{id:string}>};
+ expect((await call('growth.launchIntel.change',{...args,expectedRevision:rec.revision})).ok).toBe(false);
+ const report=()=>call('growth.launchIntel.report',{accountId});
+ expect((await report()).result).toMatchObject({rows:[{status:'GROWTH_AND_MARGIN_SIGNAL',unitGrowthPct:20,profitDeltaCents:10000,first:{units:25,conversionPct:20},second:{units:30}}],cohorts:[{listingCount:1,status:'INSUFFICIENT_COHORT',medianSecondUnits:null}]});
+ expect((await call('growth.launchIntel.report',{accountId:other})).result).toMatchObject({status:'DISABLED'});
+ const otherCfg=await call('growth.launchIntel.set',{accountId:other,expectedRevision:null,policy,confirmed:true});expect(otherCfg.ok).toBe(true);
+ expect((await call('growth.launchIntel.change',{...args,accountId:other,expectedRevision:(otherCfg.result as {revision:string}).revision})).ok).toBe(false);
+ db.db.prepare('DELETE FROM realized_profit_snapshots WHERE account_id=? AND period_start=?').run(accountId,'2025-01-08T00:00:00.000Z');
+ expect((await report()).result).toMatchObject({rows:[{status:'PROFIT_NOT_RECONCILED',profitDeltaCents:null}],cohorts:[]});
+ expect((await call('growth.launchIntel.change',{...args,expectedRevision:rec.revision,launchId:rec.launches[0]!.id,launch:null,reason:'revogar lançamento'})).ok).toBe(true);
+ expect((await report()).result).toMatchObject({rows:[]});
+ expect(db.row("SELECT actor_user_id FROM audit_log WHERE account_id=? AND action='GROWTH_LAUNCH_INTEL_CHANGE'",accountId)).toMatchObject({actor_user_id:expect.any(String)});
+ });
+});
