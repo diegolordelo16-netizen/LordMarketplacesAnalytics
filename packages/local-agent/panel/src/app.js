@@ -1500,6 +1500,29 @@ async function viewRevenueRadar() {
   return card('Radar de vendas perdidas — diagnóstico histórico',summary+details+'<p class="muted small">A decomposição usa GMV = visitas × pedidos/visitas × GMV/pedidos e a média das seis ordens de substituição. Contribuições positivas compensam negativas; não há inferência causal. Sem denominadores positivos, somente a queda total é exibida.</p><button class="btn" data-act="nav" data-view="compare">Comparar outros períodos</button>');
 }
 
+const MARKET_FEATURES=[['hunter','Product Hunter'],['underserved','Oferta e demanda'],['trends','Tendências'],['crossChannel','Comparação entre canais'],['newCompetitors','Concorrentes recém-observados'],['complaints','Reclamações de concorrentes']];
+const MARKET_LIMITS=[['days','Dias por janela'],['minSearches','Buscas mínimas'],['minOffers','Ofertas mínimas para comparação'],['minSearchesPerOffer','Buscas por oferta (limiar)'],['trendIncreasePct','Crescimento de buscas mínimo (%)'],['minReviewSample','Amostra mínima de avaliações'],['minComplaintPct','Reclamações mínimas (%)'],['minSearchRuns','Coletas mínimas por janela']];
+const MARKET_METRICS=[['searches','Buscas no período'],['activeOffers','Ofertas ativas no fim do período'],['reviewsSample','Avaliações de concorrentes examinadas'],['complaintReviews','Avaliações com reclamações']];
+const MARKET_CHANNELS=['mercado_livre','shopee','amazon'];
+let marketResearchEnd='',marketResearchOffset=0,marketResearchAccount='';
+async function viewMarketResearch(){
+ const accountId=state.accountId;
+ if(!accountId)return card('Inteligência comercial','<p>Selecione uma loja.</p>');
+ if(marketResearchAccount!==accountId){marketResearchAccount=accountId;marketResearchEnd='';marketResearchOffset=0;}
+ const end=marketResearchEnd||new Date().toISOString().slice(0,10);
+ const config=await api('growth.market.get',{accountId});
+ const p=config.policy,report=await api('growth.market.report',{accountId,end,offset:marketResearchOffset,limit:100}),w=report.windows;
+ const format=n=>n==null?'—':num(n,2);
+ const feature=k=>MARKET_FEATURES.find(x=>x[0]===k)?.[1]||k;
+ const settings=card('Pesquisa comercial — configuração','<div id="market-config" data-account="'+esc(accountId)+'" data-revision="'+esc(config.revision||'')+'"><label><input id="market-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar inteligência comercial</label>'+MARKET_FEATURES.map(([k,t])=>'<label><input type="checkbox" data-market-feature="'+k+'" '+(p.features.includes(k)?'checked':'')+'> '+esc(t)+'</label>').join('')+'<div class="form-grid">'+MARKET_LIMITS.map(([k,t])=>'<label>'+esc(t)+'<input type="number" step="any" min="0" id="market-limit-'+k+'" value="'+esc(p[k])+'"></label>').join('')+'</div><button class="btn" data-act="market-save">Salvar configuração</button></div>');
+ if(!p.enabled)return settings+card('Módulo desativado','<p>Ative individualmente as funções desejadas. Nenhuma consulta externa tarifada ou operação remota é executada.</p>');
+ const form=card('Registrar evidência comercial declarada','<p>Informe números de relatório observado, não projeções. Use a mesma descrição de metodologia nas duas janelas e nos canais comparáveis. As evidências são declaradas pelo usuário, não homologadas pelo provedor. As datas estão em UTC; fim exclusivo.</p><div id="market-entry" data-account="'+esc(accountId)+'" class="form-grid"><label>Produto ou termo<input id="market-topic" maxlength="160"></label><label>Canal<select id="market-channel">'+MARKET_CHANNELS.map(k=>'<option>'+k+'</option>').join('')+'</select></label><label>Metodologia, região e filtros<input id="market-method" maxlength="240" placeholder="Mesma unidade, país e filtros"></label><label>Referência do relatório<input id="market-evidence" maxlength="400" placeholder="Nome e referência, sem dados pessoais"></label><label>Início UTC<input type="date" id="market-start" value="'+esc(w.currentStart)+'"></label><label>Fim exclusivo UTC<input type="date" id="market-end" value="'+esc(w.end)+'"></label>'+MARKET_METRICS.map(([k,t])=>'<label>'+esc(t)+'<input id="market-metric-'+k+'" type="number" step="1" min="0" placeholder="Não informado"></label>').join('')+'<label>Temas de reclamação (um por linha, tema:quantidade)<textarea id="market-themes" rows="3"></textarea></label></div><button class="btn" data-act="market-record">Registrar observação</button>');
+ const filter=card('Janelas comerciais','<div class="form-row"><label>Fim exclusivo UTC<input type="date" id="market-report-end" value="'+esc(end)+'" max="'+new Date().toISOString().slice(0,10)+'"></label><button class="btn" data-act="market-filter">Consultar</button></div><p>Anterior: '+esc(w.previousStart)+' até '+esc(w.currentStart)+' · Atual: '+esc(w.currentStart)+' até '+esc(w.end)+'</p><p>Observações: '+num(report.totalRecords)+' · Sinais: '+num(report.totalSignals)+' · Deslocamento: '+num(marketResearchOffset)+'</p><button class="btn" data-act="market-prev" '+(marketResearchOffset===0?'disabled':'')+'>Anterior</button> <button class="btn" data-act="market-next" '+(marketResearchOffset+100>=Math.max(report.totalRecords,report.totalSignals)?'disabled':'')+'>Próximo</button>');
+ const signals=card('Sinais comerciais — sem previsão garantida',table(['Função','Produto / termo','Canal','Classificação','Valor','Evidência / ressalva'],report.signals.map(s=>'<tr><td>'+esc(feature(s.feature))+'</td><td>'+esc(s.topic)+'</td><td>'+esc(s.marketplace)+'</td><td>'+esc(s.status)+'</td><td>'+format(s.value)+' '+esc(s.unit)+'</td><td>'+esc(s.detail)+'<br><small>'+esc(s.evidenceIds.join(', '))+'</small></td></tr>'),'Sem observações elegíveis.'));
+ const competitors=p.features.includes('newCompetitors')?card('Novos concorrentes na amostra coletada','<p>Cartões observados apenas na janela atual, não encontrados nas coletas da janela anterior. Não comprova que o vendedor ou anúncio seja novo no mercado. '+(report.competitorsTruncated?'Resultado limitado a 1000 cartões.':'')+'</p>'+table(['Produto próprio (ID)','Canal','Anúncio','Primeira observação atual','Coletas anterior / atual'],report.newCompetitors.map(x=>'<tr><td>'+esc(x.ownProductId)+'</td><td>'+esc(x.marketplace)+'</td><td>'+esc(x.title)+' ('+esc(x.externalId)+')</td><td>'+dt(x.firstCurrent)+'</td><td>'+num(x.baselineRuns)+' / '+num(x.currentRuns)+'</td></tr>'),'Sem novos cartões com amostra mínima.')):'';
+ const evidence=card('Evidências registradas',table(['ID / termo','Canal','Janela','Metodologia','Referência','Métricas','Ação'],report.records.map(x=>'<tr><td>'+esc(x.topic)+'<br><small>'+esc(x.id)+'</small></td><td>'+esc(x.marketplace)+'</td><td>'+esc(x.periodStart)+' / '+esc(x.periodEnd)+'</td><td>'+esc(x.method)+'</td><td>'+esc(x.evidenceRef)+'</td><td><pre>'+esc(JSON.stringify(x.metrics,null,2))+'</pre></td><td><button class="btn" data-act="market-revoke" data-account="'+esc(accountId)+'" data-id="'+esc(x.id)+'">Revogar</button></td></tr>'),'Sem registros nesta janela.'));
+ return settings+filter+form+signals+competitors+evidence;
+}
 async function viewGrowthOpportunities() {
   const accountId = state.accountId;
   if (!accountId) return card('Oportunidades de crescimento', '<p>Selecione uma loja para analisar seus anúncios.</p>');
@@ -1552,6 +1575,7 @@ const VIEWS = {
   controlCenter: { label:'Lord Control Center', icon:'⚙', render:viewControlCenter },
   systemHealth: { label:'Saúde do sistema', icon:'✓', render:viewSystemHealth },
   growthOpportunities: { label: 'Oportunidades de crescimento', icon: '↗', render: viewGrowthOpportunities },
+  marketResearch:{label:'Inteligência comercial',icon:'◎',render:viewMarketResearch},
   revenueRadar: { label: 'Radar de vendas perdidas', icon: '◎', render: viewRevenueRadar },
   exec: { label: 'Visão executiva', icon: '◧', render: viewExec },
   prestart: { label: 'Pré-Start & Diagnóstico', icon: '✓', render: viewPrestart },
@@ -1717,6 +1741,33 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'market-save':async()=>{
+    const e=$('#market-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
+    const policy={enabled:$('#market-enabled').checked,features:[...e.querySelectorAll('[data-market-feature]:checked')].map(x=>x.dataset.marketFeature)};
+    for(const [k] of MARKET_LIMITS){const raw=$('#market-limit-'+k).value.trim();if(!raw)throw Error('Preencha os limites');policy[k]=Number(raw);}
+    if(!confirm('Salvar política de inteligência comercial?'))return;
+    await api('growth.market.set',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,policy,confirmed:true});
+    marketResearchOffset=0;toast('Configuração registrada.');if(e.isConnected)await renderView();
+  },
+  'market-filter':async()=>{marketResearchEnd=$('#market-report-end').value;marketResearchOffset=0;await renderView();},
+  'market-prev':async()=>{marketResearchOffset=Math.max(0,marketResearchOffset-100);await renderView();},
+  'market-next':async()=>{marketResearchOffset+=100;await renderView();},
+  'market-record':async()=>{
+    const e=$('#market-entry');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
+    const metrics={themes:[]};
+    for(const [k] of MARKET_METRICS){const raw=$('#market-metric-'+k).value.trim();metrics[k]=raw===''?null:Number(raw);}
+    for(const line of $('#market-themes').value.split(/\n/).map(x=>x.trim()).filter(Boolean)){const i=line.lastIndexOf(':');if(i<1||!line.slice(i+1).trim())throw Error('Tema inválido; use tema:quantidade');metrics.themes.push({label:line.slice(0,i).trim(),count:Number(line.slice(i+1).trim())});}
+    const record={topic:$('#market-topic').value,marketplace:$('#market-channel').value,method:$('#market-method').value,periodStart:$('#market-start').value,periodEnd:$('#market-end').value,evidenceRef:$('#market-evidence').value,metrics};
+    if(!confirm('Confirma a origem e o escopo dos números declarados?'))return;
+    await api('growth.market.record',{accountId:e.dataset.account,record,confirmed:true});
+    toast('Observação registrada.');if(e.isConnected)await renderView();
+  },
+  'market-revoke':async d=>{
+    if(d.account!==state.accountId)throw Error('Loja mudou');
+    const reason=prompt('Motivo da revogação (mínimo 5 caracteres):');if(!reason)return;
+    await api('growth.market.revoke',{accountId:d.account,id:d.id,reason,confirmed:true});
+    toast('Observação revogada; histórico preservado.');await renderView();
+  },
   'learning-save':async()=>{
     const e=$('#learning-editor');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
     const policy={enabled:$('#learning-enabled').checked,sources:[...e.querySelectorAll('[data-learning-source]:checked')].map(x=>x.dataset.learningSource)};
