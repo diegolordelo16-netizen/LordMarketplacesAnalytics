@@ -41,8 +41,8 @@ export function effectiveScope(records:ScopeRecord[],context:OperationScope){
  return {matched:matched.map(r=>({scope:r.scope,revision:r.revision})),rule:{denied:[...new Set(matched.flatMap(r=>r.rule.denied))],maxDailyBudgetIncreaseCents:min('maxDailyBudgetIncreaseCents'),maxWeeklyBudgetIncreaseCents:min('maxWeeklyBudgetIncreaseCents'),maxMonthlyBudgetIncreaseCents:min('maxMonthlyBudgetIncreaseCents'),maxActions24h:min('maxActions24h')}};
 }
 /** Reservations are counted conservatively, including failed/uncertain actions. These are not actual ad spend. */
-export function reserveScopedAction(db:LocalDatabase,records:ScopeRecord[],context:OperationScope,action:typeof actionKinds[number],increaseCents:number,executionId:string,actorId:string,correlationId:string|null,now:string){
- if(!Number.isSafeInteger(increaseCents)||increaseCents<0)throw Error('reserva inválida');
+export function reserveScopedAction(db:LocalDatabase,records:ScopeRecord[],context:OperationScope,action:typeof actionKinds[number],increaseCents:number,executionId:string,actorId:string|null,correlationId:string|null,now:string){
+ if(!Number.isSafeInteger(increaseCents)||increaseCents<0||!Number.isFinite(Date.parse(now)))throw Error('reserva inválida');
  if(records.length>10000)throw Error('limite de políticas excedido');
  const matching=records.filter(r=>matchesScope(r.scope,context));
  for(const {scope,rule} of matching){
@@ -55,7 +55,7 @@ export function reserveScopedAction(db:LocalDatabase,records:ScopeRecord[],conte
    const field=paths[scope.kind];
    const used=db.row<{n:number}>('SELECT '+(key==='maxActions24h'?'COUNT(*)':'COALESCE(SUM(increase_cents),0)')+' n FROM control_action_reservations WHERE at>? AND at<=? AND (? IS NULL OR account_id=?)'+(field?' AND '+field+'=?':''),from,now,scope.accountId,scope.accountId,...(field?[scope.ref]:[]))?.n??0;
    const amount=key==='maxActions24h'?1:increaseCents;
-   if(!Number.isSafeInteger(used)||used+amount>cap)throw Error('limite acumulado '+key+' atingido em '+scope.kind);
+   if(!Number.isSafeInteger(used)||(amount>0&&used+amount>cap))throw Error('limite acumulado '+key+' atingido em '+scope.kind);
   }
  }
  db.db.prepare('INSERT INTO control_action_reservations(execution_id,at,actor_user_id,correlation_id,action,account_id,marketplace,listing_id,product_id,sku_id,category,campaign_ref,agent_key,increase_cents,policy_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(executionId,now,actorId,correlationId,action,context.accountId,context.marketplace,context.listingId??null,context.productId??null,context.skuId??null,context.category??null,context.campaignRef??null,context.agentKey??null,increaseCents,JSON.stringify(matching.map(r=>({scope:r.scope,revision:r.revision,rule:r.rule}))));
