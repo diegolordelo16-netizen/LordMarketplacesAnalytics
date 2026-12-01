@@ -166,6 +166,21 @@ describe('Growth E12 — inteligência comercial',()=>{
     expect((await call('growth.market.report',{accountId,end})).result).toMatchObject({totalRecords:2});
     expect(db.row('SELECT created_by,revoked_by,revoke_reason FROM growth_market_research WHERE id=?',id)).toMatchObject({created_by:expect.any(String),revoked_by:expect.any(String),revoke_reason:'Relatório corrigido'});
   });
+  it('detecta cartões novos na amostra, sem contar reenvio idêntico como nova coleta',async()=>{
+    seedImportAccount(accountId);
+    const own=(await call('competitor.ownProduct.upsert',{accountId,marketplace:'mercado_livre',title:'Vestido teste'})).result as {id:string};
+    const capture={accountId,ownProductId:own.id,marketplace:'amazon',sourceUrl:'https://www.amazon.com.br/s?k=vestido',observedAt:new Date().toISOString(),candidates:[{externalId:'B012345678',title:'Vestido A',url:'https://www.amazon.com.br/dp/B012345678',priceCents:10000,sponsored:null,observedOrder:1}]};
+    expect((await call('competitor.capturePublicSearch',capture)).ok).toBe(true);
+    expect((await call('competitor.capturePublicSearch',capture)).ok).toBe(true);
+    db.db.prepare('UPDATE competitor_public_search_observations SET observed_at=? WHERE account_id=?').run(previous+'T12:00:00.000Z',accountId);
+    expect((await call('competitor.capturePublicSearch',{...capture,candidates:[...capture.candidates,{externalId:'B012345679',title:'Vestido B',url:'https://www.amazon.com.br/dp/B012345679',priceCents:12000,sponsored:false,observedOrder:2}]})).ok).toBe(true);
+    db.db.prepare('UPDATE competitor_public_search_observations SET observed_at=? WHERE account_id=? AND observed_at>?').run(current+'T12:00:00.000Z',accountId,previous+'T12:00:00.000Z');
+    const saved=await call('growth.market.set',{accountId,expectedRevision:null,policy,confirmed:true});
+    expect(saved.ok).toBe(true);
+    expect((await call('growth.market.report',{accountId,end})).result).toMatchObject({newCompetitors:[{externalId:'B012345679',title:'Vestido B',baselineRuns:1,currentRuns:1}]});
+    expect((await call('growth.market.set',{accountId,expectedRevision:(saved.result as {revision:string}).revision,policy:{...policy,minSearchRuns:2},confirmed:true})).ok).toBe(true);
+    expect((await call('growth.market.report',{accountId,end})).result).toMatchObject({newCompetitors:[]});
+  });
   it('não fabrica dados nem aceita amostras inconsistentes ou períodos futuros',async()=>{
     seedImportAccount(accountId);
     expect((await call('growth.market.set',{accountId,expectedRevision:null,policy,confirmed:true})).ok).toBe(true);
@@ -2756,7 +2771,7 @@ describe('analytics, keyword intelligence and bundle simulation', () => {
     const terms=(response.result as {terms:Array<{term:string;top3PresencePct:number;ownVisibilitySharePct:number}>}).terms;
     expect(response.result).toMatchObject({snapshots:3,excludedSnapshots:2,terms:[{sampleSize:1}]});
     expect(terms[0]?.top3PresencePct).toBe(100);
-    expect(terms[0]?.ownVisibilitySharePct).toBeGreaterThan(0);
+    expect(terms[0]?.ownVisibilitySharePct).toBeCloseTo(100/(1+1/Math.log2(3)+1/Math.log2(4)),10);
     expect((response.result as {note:string}).note).toContain('não é market share');
   });
 
