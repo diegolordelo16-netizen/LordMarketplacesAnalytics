@@ -1514,6 +1514,27 @@ let adsAccount='',adsEnd='',adsOffset=0;
 const CONTENT_FEATURES=[['reverseEngineering','Referências de anúncios'],['coverAudit','Auditoria de capa'],['intent','Intenção de busca'],['attributeSales','Atributos e conversão']];
 const CONTENT_LIMITS=[['days','Dias por janela'],['maxItems','Máximo de itens'],['minReferenceSamples','Amostra mínima da referência'],['maxObservedOrder','Posição máxima observada'],['minImageWidth','Largura mínima (px)'],['minImageHeight','Altura mínima (px)'],['minAspect','Proporção mínima'],['maxAspect','Proporção máxima'],['minLuma','Luminosidade mínima'],['maxLuma','Luminosidade máxima'],['minContrast','Contraste mínimo'],['minListingsPerAttribute','Anúncios mínimos por grupo'],['minVisits','Visitas mínimas']];
 let contentAccount='',contentEnd='';
+const STRATEGY_LIMITS=[['maxStudies','Máximo de estudos'],['maxWindowDays','Máximo de dias por janela'],['maxWashoutDays','Máximo de dias de espera após ação'],['minOrders','Pedidos mínimos por janela'],['minProfitDeltaCents','Melhora mínima do lucro (centavos)'],['minAfterMarginBps','Margem posterior mínima (pontos-base; 100 = 1%)']];
+const STRATEGY_KINDS={PRICE:'Preço',ADS:'Publicidade',CONTENT:'Conteúdo',PROMOTION:'Promoção',ASSORTMENT:'Sortimento',OPERATIONS:'Operações',OTHER:'Outra'};
+const STRATEGY_STATUS={AWAITING_CLOSED_WINDOW:'Aguardando janela encerrada',INCOMPATIBLE_OR_MISSING_WINDOWS:'Recortes ausentes ou incompatíveis',INSUFFICIENT_ORDERS:'Pedidos insuficientes',PROFIT_NOT_RECONCILED:'Lucro não conciliado',VALUE_OUT_OF_RANGE:'Valor fora da faixa',OBSERVED_LOSS:'Prejuízo observado',OBSERVED_PROFIT_DECLINE:'Redução de lucro observada',OBSERVED_PROFIT_IMPROVEMENT:'Melhora de lucro observada',BELOW_IMPROVEMENT_THRESHOLDS:'Abaixo dos critérios de melhora'};
+let strategyAccount='',strategyOffset=0,strategyHistoryOffset=0;
+async function viewStrategyMemory(){
+ const accountId=state.accountId;if(!accountId)return card('Memória de estratégias','<p>Selecione uma loja.</p>');
+ if(strategyAccount!==accountId){strategyAccount=accountId;strategyOffset=0;strategyHistoryOffset=0;}
+ const cfg=await api('growth.strategy.get',{accountId}),p=cfg.policy;
+ const config=card('Memória de estratégias — política','<div id="strategy-config" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision||'')+'"><label><input id="strategy-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar</label><div class="form-grid">'+STRATEGY_LIMITS.map(([k,t])=>'<label>'+esc(t)+'<input id="strategy-'+k+'" type="number" step="1" min="0" value="'+esc(p[k])+'"></label>').join('')+'</div><button class="btn" data-act="strategy-save-policy">Salvar política</button></div>');
+ const h=await api('growth.strategy.history',{accountId,offset:strategyHistoryOffset,limit:20});
+ const history=card('Histórico auditado','<button class="btn" data-act="strategy-history-prev" '+(strategyHistoryOffset===0?'disabled':'')+'>Anterior</button> <button class="btn" data-act="strategy-history-next" '+(!h.hasMore?'disabled':'')+'>Próximo</button>'+table(['Data','Usuário','Operação','Evidência preservada'],h.rows.map(x=>'<tr><td>'+esc(x.at)+'</td><td>'+esc(x.actor_user_id)+'</td><td>'+esc(x.action)+'</td><td><details><summary>Ver registro</summary><pre>'+esc(JSON.stringify({before:x.before,after:x.after},null,2))+'</pre></details></td></tr>'),'Sem registros.'));
+ if(!p.enabled)return config+history;
+ const r=await api('growth.strategy.report',{accountId,offset:strategyOffset,limit:20});
+ const edit=card('Cadastrar estratégia','<div id="strategy-edit" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision)+'" data-id=""><p>Informe ação efetivamente realizada e seu anúncio interno. O dia da ação e os dias de espera ficam fora da comparação. Informe fatores externos conhecidos (por exemplo Black Friday, estoque, concorrência) e confirme que todos os custos da ação estão incluídos nos registros financeiros, sem duplicação. Não envie dados pessoais.</p><label>ID interno do anúncio<input id="strategy-listingId"></label><label>Tipo<select id="strategy-kind">'+Object.entries(STRATEGY_KINDS).map(([k,t])=>'<option value="'+esc(k)+'">'+esc(t)+'</option>').join('')+'</select></label><label>Nome<input id="strategy-label"></label><label>Descrição<textarea id="strategy-description"></textarea></label><label>Referência da ação<input id="strategy-actionReference"></label><label>Data UTC da ação<input id="strategy-actionDate" type="date"></label><label>Dias de cada janela<input id="strategy-windowDays" type="number" value="7" min="1" step="1"></label><label>Dias adicionais de espera<input id="strategy-washoutDays" type="number" value="0" min="0" step="1"></label><label>Fatores externos / limitações<textarea id="strategy-confounders"></textarea></label><label>Motivo da alteração<input id="strategy-reason"></label><label><input id="strategy-scope" type="checkbox"> Confirmei mesmo escopo e método</label><label><input id="strategy-costs" type="checkbox"> Confirmei inclusão dos custos da ação</label><button class="btn" data-act="strategy-save">Salvar estudo</button> <button class="btn" data-act="strategy-clear">Novo estudo</button></div>');
+ const money=v=>v===null||v===undefined?'—':(v/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'}),pct=v=>v===null||v===undefined?'—':num(v,2)+'%';
+ const report=card('Resultados observados','<p>Resultados por anúncio, janelas iguais, sem sobreposição e filtros idênticos. Lucro exige conciliação de todos os custos e receita líquida. Melhora observada não prova causalidade nem recomenda executar novamente a estratégia. Estudos não são aditivos. Registrar avaliação preserva as evidências e a política daquele momento.</p><button class="btn" data-act="strategy-prev" '+(strategyOffset===0?'disabled':'')+'>Anterior</button> <button class="btn" data-act="strategy-next" '+(strategyOffset+20>=r.totalStudies?'disabled':'')+'>Próximo</button>'+table(['Estratégia / anúncio','Antes / depois','Lucro antes / depois','Diferença','Margem antes / depois','Situação / evidências','Ações'],r.rows.map(x=>{
+ const s=x.study,attrs=' data-account="'+esc(accountId)+'" data-revision="'+esc(r.revision)+'" data-id="'+esc(x.id)+'"';
+ return '<tr><td>'+esc(s.label)+'<br>'+esc(STRATEGY_KINDS[s.kind])+' · '+esc(s.listingId)+'<br><small>'+esc(s.confounders)+'</small></td><td>'+esc(x.before.from+' / '+x.before.to)+'<br>'+esc(x.after.from+' / '+x.after.to)+'</td><td>'+money(x.beforeOutcome?.profitCents)+' / '+money(x.afterOutcome?.profitCents)+'</td><td>'+money(x.profitDeltaCents)+'</td><td>'+pct(x.beforeMarginPct)+' / '+pct(x.afterMarginPct)+'</td><td>'+esc(STRATEGY_STATUS[x.status]||x.status)+'<details><summary>Evidências</summary><pre>'+esc(JSON.stringify({before:x.beforeOutcome,after:x.afterOutcome},null,2))+'</pre></details></td><td><button class="btn" data-act="strategy-edit"'+attrs+' data-study="'+esc(JSON.stringify(s))+'">Editar</button> <button class="btn" data-act="strategy-remove"'+attrs+'>Revogar</button> <button class="btn" data-act="strategy-evaluate"'+attrs+' '+(x.profitDeltaCents===null?'disabled':'')+'>Registrar avaliação</button></td></tr>';
+ }),'Sem estudos.'));
+ return config+edit+report+history;
+}
 const GOAL_LIMITS=[['maxGoals','Máximo de metas'],['maxPeriodDays','Duração máxima em dias'],['paceToleranceBps','Tolerância de atraso (pontos-base; 100 = 1%)']];
 const GOAL_METRICS={gmv:'Faturamento bruto (centavos)',netRevenue:'Receita líquida (centavos)',orders:'Pedidos',units:'Unidades',visits:'Visitas'};
 const GOAL_STATUS={NOT_STARTED:'Não iniciada',MISSING_EVIDENCE:'Sem evidência exata',BEHIND_PACE:'Abaixo do ritmo',ON_PACE:'Dentro do ritmo',REACHED_EARLY:'Meta atingida antecipadamente',MET:'Meta cumprida',MISSED:'Meta não cumprida'};
@@ -1755,6 +1776,7 @@ const VIEWS = {
   adsIntelligence:{label:'Inteligência Ads',icon:'↗',render:viewAdsIntelligence},
   contentIntelligence:{label:'Inteligência de conteúdo',icon:'◎',render:viewContentIntelligence},
   portfolioMatrix:{label:'Matriz de portfólio',icon:'▦',render:viewPortfolioMatrix},
+  strategyMemory:{label:'Memória de estratégias',icon:'↗',render:viewStrategyMemory},
   commercialGoals:{label:'Metas comerciais',icon:'↗',render:viewCommercialGoals},
   digitalSimulator:{label:'Simulador digital',icon:'↗',render:viewDigital},
   lifecycle:{label:'Ciclo de vida dos produtos',icon:'↗',render:viewLifecycle},
@@ -1927,6 +1949,35 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'strategy-save-policy':async()=>{
+    const e=$('#strategy-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
+    const policy={enabled:$('#strategy-enabled').checked};for(const [k] of STRATEGY_LIMITS){const v=$('#strategy-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}
+    if(!confirm('Salvar política?'))return;await api('growth.strategy.set',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,policy,confirmed:true});await renderView();
+  },
+  'strategy-prev':async()=>{strategyOffset=Math.max(0,strategyOffset-20);await renderView();},
+  'strategy-next':async()=>{strategyOffset+=20;await renderView();},
+  'strategy-history-prev':async()=>{strategyHistoryOffset=Math.max(0,strategyHistoryOffset-20);await renderView();},
+  'strategy-history-next':async()=>{strategyHistoryOffset+=20;await renderView();},
+  'strategy-clear':async()=>{const e=$('#strategy-edit');if(!e)return;e.dataset.id='';for(const k of ['listingId','label','description','actionReference','actionDate','confounders','reason'])$('#strategy-'+k).value='';$('#strategy-windowDays').value='7';$('#strategy-washoutDays').value='0';$('#strategy-scope').checked=false;$('#strategy-costs').checked=false;},
+  'strategy-edit':async d=>{
+    const e=$('#strategy-edit');if(!e||d.account!==state.accountId||d.revision!==e.dataset.revision)throw Error('Loja ou revisão mudou');const s=JSON.parse(d.study);e.dataset.id=d.id;
+    for(const k of ['listingId','kind','label','description','actionReference','actionDate','windowDays','washoutDays','confounders'])$('#strategy-'+k).value=s[k];$('#strategy-reason').value='';$('#strategy-scope').checked=false;$('#strategy-costs').checked=false;e.scrollIntoView({behavior:'smooth'});
+  },
+  'strategy-save':async()=>{
+    const e=$('#strategy-edit');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');const v=k=>$('#strategy-'+k).value.trim();
+    if(!v('windowDays')||!v('washoutDays')||!$('#strategy-scope').checked||!$('#strategy-costs').checked)throw Error('Preencha janelas e confirme escopo e custos');
+    const study={listingId:v('listingId'),kind:v('kind'),label:v('label'),description:v('description'),actionReference:v('actionReference'),actionDate:v('actionDate'),windowDays:Number(v('windowDays')),washoutDays:Number(v('washoutDays')),confounders:v('confounders'),sameScopeConfirmed:true,allActionCostsIncluded:true};
+    if(!confirm('Registrar estratégia e autoria?'))return;await api('growth.strategy.change',{accountId:e.dataset.account,expectedRevision:e.dataset.revision,studyId:e.dataset.id||null,study,reason:v('reason'),confirmed:true});strategyOffset=0;strategyHistoryOffset=0;await renderView();
+  },
+  'strategy-remove':async d=>{
+    if(d.account!==state.accountId)throw Error('Loja mudou');const reason=prompt('Motivo da revogação');if(reason===null||!confirm('Revogar estudo? Avaliações anteriores permanecem no histórico.'))return;
+    await api('growth.strategy.change',{accountId:d.account,expectedRevision:d.revision,studyId:d.id,study:null,reason,confirmed:true});strategyOffset=0;strategyHistoryOffset=0;await renderView();
+  },
+  'strategy-evaluate':async d=>{
+    if(d.account!==state.accountId)throw Error('Loja mudou');const reason=prompt('Motivo / nota da avaliação');if(reason===null||!confirm('Registrar resultado financeiro observacional e evidências atuais?'))return;
+    await api('growth.strategy.evaluate',{accountId:d.account,expectedRevision:d.revision,studyId:d.id,reason,confirmed:true});strategyHistoryOffset=0;await renderView();
+  },
+
   'goals-save-policy':async()=>{
     const e=$('#goals-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
     const policy={enabled:$('#goals-enabled').checked};for(const [k] of GOAL_LIMITS){const v=$('#goals-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}
