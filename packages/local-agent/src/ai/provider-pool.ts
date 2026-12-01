@@ -3,7 +3,8 @@ import {z} from 'zod';
 import type {LocalDatabase} from '../db/database';
 import type {SecretStore} from '../security/secrets';
 import type {GeminiTransport} from './gemini-client';
-import {reliability,defaultScoring,scoringSchema,type Sample} from './reliability';
+import {reliability,defaultScoring,scoringSchema,type Sample,benchmarkSchema,type Benchmark} from './reliability';
+import {adaptiveOpsSchema,defaultAdaptiveOps,degradation,quotaProjection,chooseEconomical} from './adaptive-operations';
 import {discoverModels,modelInfoSchema,type ModelInfo} from './model-catalog';
 
 export const providerSchema=z.enum(['gemini','openrouter','mistral','huggingface','cloudflare']);
@@ -34,6 +35,8 @@ export const routingPolicySchema=z.object({adaptive:z.boolean(),minimumSamples:z
 const ROUTING='lord_control:ai_routing_policy';
 const MONITOR='lord_control:ai_monitor_policy';
 const SCORING='lord_control:ai_scoring_policy';
+const ADAPTIVE_OPS='lord_control:ai_adaptive_ops';
+export type BenchmarkSchedule={id:string;credential_id:string;credential_revision:string;model:string;task:Benchmark;interval_minutes:number;owner_id:string;enabled:number;next_at:string;last_at:string|null;last_status:string|null};
 export const monitorPolicySchema=z.object({enabled:z.boolean(),intervalMinutes:z.number().int().min(5).max(1440),ownerId:z.string().min(1).max(256)}).strict();
 const PREFIX='ai.provider.';
 const QUOTA='lord_control:ai_quota:';
@@ -73,6 +76,52 @@ export class ProviderPool{
  reliabilityOverview(limit:number){
   const policy=this.scoringPolicy(),minimum=this.policy().minimumSamples;
   return this.all().flatMap(x=>this.db.rows<Sample&{task:string;modality:string;model:string}>("SELECT task,modality,model,COUNT(*) samples,COALESCE(SUM(status='OK'),0) successes,COALESCE(SUM(quality='VALID'),0) valid,COALESCE(SUM(quality='INVALID'),0) invalid,AVG(CASE WHEN status='OK' THEN latency_ms END) latency,AVG(cost_usd) cost FROM ai_provider_attempts WHERE credential_id=? AND credential_revision=? AND status<>'PENDING' AND started_at>=? GROUP BY task,modality,model ORDER BY samples DESC LIMIT ?",x.id,this.revision(x),new Date(Date.now()-30*86400000).toISOString(),limit).map(s=>({...s,credentialId:x.id,provider:x.provider,score:reliability(s,minimum,policy)}))).sort((a,b)=>b.samples-a.samples).slice(0,limit);
+ }
+ adaptiveOps(){const row=this.db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?',ADAPTIVE_OPS);return row?adaptiveOpsSchema.parse(JSON.parse(row.value_json)):defaultAdaptiveOps;}
+ setAdaptiveOps(input:unknown){const p=adaptiveOpsSchema.parse(input);this.db.db.prepare('INSERT INTO settings(key,value_json,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at').run(ADAPTIVE_OPS,JSON.stringify(p),new Date().toISOString());return p;}
+ setBenchmarkSchedule(id:string,task:Benchmark,legacyModel:string|undefined,interval:number,ownerId:string){
+  const entry=this.all().find(x=>x.id===id&&x.enabled&&(task==='vision'?x.vision:x.text));
+  if(!entry||id!=='legacy'&&legacyModel)throw Error('credencial e modalidade incompatíveis');
+  benchmarkSchema.parse(task);
+  const model=entry.model||legacyModel||'gemini-2.5-flash-lite';
+  const revision=this.revision(entry),next=new Date(Date.now()+interval*60000).toISOString();
+  const old=this.db.row<{id:string}>('SELECT id FROM ai_benchmark_schedules WHERE credential_id=? AND credential_revision=? AND model=? AND task=?',id,revision,model,task);
+  if(!old&&(this.db.row<{n:number}>('SELECT COUNT(*) n FROM ai_benchmark_schedules')?.n??0)>=200)throw Error('limite de 200 agendamentos');
+  const scheduleId=old?.id??randomUUID();
+  this.db.db.prepare('INSERT INTO ai_benchmark_schedules(id,credential_id,credential_revision,model,task,interval_minutes,owner_id,enabled,next_at) VALUES(?,?,?,?,?,?,?,1,?) ON CONFLICT(id) DO UPDATE SET interval_minutes=excluded.interval_minutes,owner_id=excluded.owner_id,enabled=1,next_at=excluded.next_at').run(scheduleId,id,revision,model,task,interval,ownerId,next);
+  return scheduleId;
+ }
+ benchmarkSchedules(){return this.db.rows('SELECT id,credential_id,model,task,interval_minutes,owner_id,enabled,next_at,last_at,last_status FROM ai_benchmark_schedules ORDER BY next_at,id LIMIT 200');}
+ removeBenchmarkSchedule(id:string){return this.db.db.prepare('DELETE FROM ai_benchmark_schedules WHERE id=?').run(id).changes>0;}
+ dueBenchmark(now=new Date().toISOString()){return this.db.row<BenchmarkSchedule>('SELECT * FROM ai_benchmark_schedules WHERE enabled=1 AND next_at<=? ORDER BY next_at,id LIMIT 1',now)??undefined;}
+ claimBenchmark(s:BenchmarkSchedule,now=Date.now()){return this.db.db.prepare("UPDATE ai_benchmark_schedules SET next_at=?,last_at=?,last_status='STARTED' WHERE id=? AND enabled=1 AND next_at=?").run(new Date(now+s.interval_minutes*60000).toISOString(),new Date(now).toISOString(),s.id,s.next_at).changes===1;}
+ finishBenchmark(id:string,status:string,disable=false){this.db.db.prepare('UPDATE ai_benchmark_schedules SET last_status=?,enabled=CASE WHEN ? THEN 0 ELSE enabled END WHERE id=?').run(status,disable?1:0,id);}
+ taskPeriod(x:Credential,task:string,modality:string,model:string,from:number,to:number):Sample{
+  return this.db.row<Sample>("SELECT COUNT(*) samples,COALESCE(SUM(status='OK'),0) successes,COALESCE(SUM(quality='VALID'),0) valid,COALESCE(SUM(quality='INVALID'),0) invalid,AVG(CASE WHEN status='OK' THEN latency_ms END) latency,AVG(cost_usd) cost FROM ai_provider_attempts WHERE credential_id=? AND credential_revision=? AND task=? AND modality=? AND model=? AND status<>'PENDING' AND started_at>=? AND started_at<?",x.id,this.revision(x),task,modality,model,new Date(from).toISOString(),new Date(to).toISOString())!;
+ }
+ degradationOverview(limit:number){
+  const now=Date.now(),cut=now-7*86400000,p=this.adaptiveOps(),entries=this.all();
+  return this.reliabilityOverview(limit).flatMap(r=>{const x=entries.find(e=>e.id===r.credentialId);if(!x)return [];return [{credentialId:r.credentialId,model:r.model,task:r.task,modality:r.modality,...degradation(this.taskPeriod(x,r.task,r.modality,r.model,cut,now+1),this.taskPeriod(x,r.task,r.modality,r.model,now-30*86400000,cut),p)}];});
+ }
+ rankings(limit:number){
+  const entries=this.all(),r=this.reliabilityOverview(200).filter(s=>entries.some(e=>e.id===s.credentialId&&e.enabled));
+  const sorted=r.sort((a,b)=>a.task.localeCompare(b.task)||a.modality.localeCompare(b.modality)||(b.score??-1)-(a.score??-1)||a.credentialId.localeCompare(b.credentialId));
+  const counts=new Map<string,number>();
+  return sorted.map(s=>{const key=s.task+'|'+s.modality,n=(counts.get(key)??0)+1;if(s.score!==null)counts.set(key,n);return {...s,rank:s.score===null?null:n};}).slice(0,limit);
+ }
+ quotaForecast(){
+  return this.all().map(x=>{const u=this.usage(x.id),h=this.db.row<{requests:number;tokens:number;cost:number}>('SELECT COUNT(*) requests,COALESCE(SUM(tokens_in+tokens_out),0) tokens,COALESCE(SUM(cost_usd),0) cost FROM ai_provider_attempts WHERE credential_id=? AND started_at>=?',x.id,new Date(Date.now()-7*86400000).toISOString())!;
+  return {credentialId:x.id,requests:quotaProjection(x.dailyRequests,u.requests,h.requests),tokens:quotaProjection(x.dailyTokens,u.tokensIn+u.tokensOut,h.tokens),usd:quotaProjection(x.dailyUsd,u.costUsd,h.cost)};});
+ }
+ optimize(entries:Credential[],task:string,modality:string,model:string){
+  if(task==='system.key_test'||task.startsWith('benchmark.'))return entries;
+  const p=this.adaptiveOps();return chooseEconomical(entries,x=>this.taskSample(x,task,modality,x.model||model),x=>x.priority,p);
+ }
+ recoveryFailure(x:Credential){
+  if(!this.adaptiveOps().recovery)return;
+  const recent=this.db.rows<{status:string}>("SELECT status FROM ai_provider_attempts WHERE credential_id=? AND credential_revision=? AND started_at>=? ORDER BY started_at DESC,rowid DESC LIMIT 8",x.id,this.revision(x),new Date(Date.now()-86400000).toISOString());
+  let n=0;for(const r of recent){if(!['NETWORK','HTTP_ERROR','EMPTY_RESPONSE'].includes(r.status))break;n++;}
+  if(n>=2)this.pause(x,false,Math.min(60*60000,60000*2**(n-1)));
  }
  monitorPolicy(){
   const r=this.db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?',MONITOR);

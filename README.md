@@ -91,3 +91,12 @@ Administração > Saúde de conexão e descoberta automática de modelos. O oper
 - Feedback detalhado: nota local redigida e referências numéricas confirmadas contra snapshot da sessão. Somente referências ainda válidas nos snapshots atuais e categorias fixas influenciam prompts posteriores. Não envia nota livre nem retreina pesos de modelos.
 - Roteamento ponderado opt-in: qualidade 60%, custo 20%, velocidade 20%; pesos editáveis somam 100. Mantém prioridades explícitas e permissões. Janela de 30 dias por credencial/revisão, tarefa, modalidade e modelo; mínimo de avaliações configurado. Pontuação heurística, não probabilidade calibrada; custos estimados.
 - Homologação de APIs e fluxos comerciais reais permanece necessária.
+
+### 4.0.6 — Operação adaptativa e conexão local
+
+- Pré-Start recupera sessão same-origin vigente, atualiza armazenamento e tenta uma vez após HTTP 401. Heartbeat da extensão autenticado, sem token no corpo; atualize o aplicativo e a extensão juntos. Handshake usa sessão e porta do serviço.
+- Benchmark periódico opcional por credencial/revisão/modelo/tarefa, 15–10080 minutos, uma inferência por ciclo, com limites, autorização e registro do responsável. Sem recuperação de execução perdida ou repetição de cobrança incerta.
+- Degradação: taxa de respostas avaliadas dos últimos 7 dias vs 23 dias anteriores, amostra e limiar configuráveis; ranking por tarefa/modalidade e pontuação existente. Projeção linear de consumo local por ritmo de 7 dias, não saldo do provedor.
+- Otimização opcional reordena somente credenciais de mesma prioridade qualificadas pela taxa observada de respostas válidas e sucesso; não altera preços, limites ou modelos. Recuperação adaptativa amplia cooldown após falhas transitórias, não reenvia requisição de custo incerto.
+- Consenso numérico usa evidência local, não maioria. Feedback comercial por usuário/loja, último resultado por recomendação, recência, amostras mínimas e fontes da política de aprendizado. Agregados históricos não causais podem contextualizar prompts se a política estiver habilitada. Não retreina modelos nem prova aumento de vendas.
+- Testes com credenciais e ambiente do usuário continuam necessários.

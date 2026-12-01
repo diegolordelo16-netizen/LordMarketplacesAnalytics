@@ -32,7 +32,6 @@ import {
   noteExtensionAlive,
   noteExtensionHandshake,
   extensionDiagnosis,
-  extensionSessionToken,
   tailLog,
 } from './server/prestart';
 
@@ -145,7 +144,7 @@ export function bootstrap(options: BootstrapOptions = {}): Bootstrap {
     knowledge,
     autoUpgrade,
     capture,
-    version: options.version ?? process.env.MI_VERSION ?? '4.0.5',
+    version: options.version ?? process.env.MI_VERSION ?? '4.0.6',
   });
 
   // Token de sessão do painel: gerado a cada início, nunca persistido em disco.
@@ -155,7 +154,7 @@ export function bootstrap(options: BootstrapOptions = {}): Bootstrap {
     db,
     service,
     gemini,
-    version: options.version ?? process.env.MI_VERSION ?? '4.0.5',
+    version: options.version ?? process.env.MI_VERSION ?? '4.0.6',
     token,
     dataDir,
     close: async () => {
@@ -346,7 +345,7 @@ export async function start(options: BootstrapOptions = {}): Promise<StartedApp>
         // A extensão chama aqui para dizer que está carregada.
         path: '/api/prestart/ping',
         methods: ['POST'],
-        requiresToken: false,
+        requiresToken: true,
         handler: ({ body }) => {
           const info = (body ?? {}) as {
             version?: string;
@@ -354,7 +353,7 @@ export async function start(options: BootstrapOptions = {}): Promise<StartedApp>
             tabTitle?: string;
             diagnosis?: unknown;
           };
-          noteExtensionAlive(info);
+          noteExtensionAlive({version:info.version,marketplace:info.marketplace,tabTitle:info.tabTitle,diagnosis:info.diagnosis});
           return { ok: true, receivedAt: new Date().toISOString() };
         },
       },
@@ -388,9 +387,8 @@ export async function start(options: BootstrapOptions = {}): Promise<StartedApp>
         // o token da sessão e a porta real do serviço.
         path: '/api/prestart/handshake',
         methods: ['POST'],
-        handler: ({ body }) => {
-          const data = (body ?? {}) as { token?: string; port?: number };
-          noteExtensionHandshake({ token: data.token, port: data.port });
+        handler: () => {
+          noteExtensionHandshake({ token: app.token, port: panel.port });
           const status = extensionStatus();
           return { extensionConnected: status.connected, port: panel.port };
         },
@@ -404,7 +402,7 @@ export async function start(options: BootstrapOptions = {}): Promise<StartedApp>
           ...extensionStatus(),
           diagnosis: extensionDiagnosis(),
           port: panel.port,
-          sessionToken: extensionSessionToken(),
+          sessionToken: app.token,
         }),
       },
       {
