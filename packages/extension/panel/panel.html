@@ -34,8 +34,9 @@
 
     <section class="card">
       <h2>Gemini — diagnóstico visual</h2>
-      <p class="hint">Prioridade Gemini web. Ative para a loja confirmada. Falha sem dados prepara imagem estrutural. Screenshot original exige revisão; nenhuma imagem é enviada automaticamente.</p>
+      <p class="hint">Prioridade Gemini web. Ative para a loja confirmada. Falha sem dados prepara imagem estrutural. No modo automático experimental, somente mapas geométricos sem textos são enviados; screenshot original continua exigindo revisão.</p>
       <button id="vision-enable">Ativar / desativar nesta loja</button>
+      <button id="vision-auto">Ativar / desativar consulta automática (experimental)</button>
       <div id="vision-work" hidden>
         <p id="vision-status" role="status"></p>
         <canvas id="vision-map" width="640" height="360" style="width:100%;height:auto"></canvas>
