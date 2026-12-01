@@ -3997,3 +3997,21 @@ describe('Growth E48 — inteligência de expansão',()=>{
  expect((await call('growth.expansion.run',args)).ok).toBe(false);
  });
 });
+
+describe('Growth E49 — inteligência regional',()=>{
+ it('reconcilia totais, isola conta, respeita revisão e audita autoria',async()=>{
+ const accountId='regional-a',other='regional-b',listingId='regional-l1',at='2025-01-01T00:00:00.000Z';seedImportAccount(accountId);seedImportAccount(other);
+ db.db.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(listingId,accountId,'mercado_livre',listingId,'Anúncio','ACTIVE',at,at);
+ const cfg=(await call('growth.regional.get',{accountId})).result as {policy:Record<string,unknown>};
+ const policy={...cfg.policy,enabled:true};const saved=await call('growth.regional.set',{accountId,expectedRevision:null,policy,confirmed:true});expect(saved.ok).toBe(true);
+ const groups=[{region:'SE',orders:40,visits:600,netRevenueCents:400000,totalCostsCents:300000},{region:'NE',orders:60,visits:400,netRevenueCents:600000,totalCostsCents:450000},...['N','CO','S','UNKNOWN'].map(region=>({region,orders:0,visits:0,netRevenueCents:0,totalCostsCents:0}))];
+ const input={listingId,from:'2025-01-01',to:'2025-02-01',scope:'mesmo anúncio',method:'mesma atribuição',reference:'relatório agregado',total:{orders:100,visits:1000,netRevenueCents:1000000,totalCostsCents:750000},groups,comparableConfirmed:true,completeCostsConfirmed:true,distinctRegionsConfirmed:true,attributableVisitsConfirmed:true};
+ const args={accountId,expectedRevision:(saved.result as {revision:string}).revision,input,confirmed:true};
+ expect((await call('growth.regional.run',args)).result).toMatchObject({comparable:true,reviewCandidates:1});
+ const otherCfg=await call('growth.regional.set',{accountId:other,expectedRevision:null,policy,confirmed:true});expect(otherCfg.ok).toBe(true);
+ expect((await call('growth.regional.run',{...args,accountId:other,expectedRevision:(otherCfg.result as {revision:string}).revision})).ok).toBe(false);
+ expect((await call('growth.regional.history',{accountId})).result).toMatchObject({rows:[{action:'GROWTH_REGIONAL_RUN',actor_user_id:expect.any(String)},{action:'GROWTH_REGIONAL_POLICY'}]});
+ expect((await call('growth.regional.set',{accountId,expectedRevision:args.expectedRevision,policy:{...policy,enabled:false},confirmed:true})).ok).toBe(true);
+ expect((await call('growth.regional.run',args)).ok).toBe(false);
+ });
+});
