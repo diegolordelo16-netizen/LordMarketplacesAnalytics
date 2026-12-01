@@ -3590,3 +3590,22 @@ describe('Growth E30 — ciclo de vida',()=>{
  expect(db.row("SELECT actor_user_id FROM audit_log WHERE account_id=? AND action='GROWTH_LIFECYCLE_LAUNCH'",accountId)).toMatchObject({actor_user_id:expect.any(String)});
  });
 });
+
+describe('Growth E31 — simulador digital',()=>{
+ it('exige política, revisão, limites e registra premissas com autoria',async()=>{
+ const accountId='digital-a',other='digital-b';seedImportAccount(accountId);seedImportAccount(other);
+ const policy={enabled:true,maxVisits:10000,maxStockUnits:1000,maxPriceCents:10000,maxAdSpendCents:100000,maxRevenueCents:10000000,minMarginBps:1500,sensitivityPct:10};
+ const s={visits:1000,conversionBps:500,unitsPerOrder:2,stockUnits:60,priceCents:1000,unitCostCents:300,otherPerOrderCents:100,feeBps:1000,taxBps:500,adSpendCents:2000,fixedCostsCents:1000,allCostsConfirmed:true};
+ const input={days:30,baseline:s,proposal:{...s,priceCents:1100},reference:'premissas de teste'};
+ expect((await call('growth.digital.get',{accountId})).result).toMatchObject({policy:{enabled:false},revision:null});
+ const saved=await call('growth.digital.set',{accountId,expectedRevision:null,policy,confirmed:true});expect(saved.ok).toBe(true);
+ const args={accountId,expectedRevision:(saved.result as {revision:string}).revision,input,confirmed:true};
+ const r=await call('growth.digital.simulate',args);expect(r.ok).toBe(true);expect(r.result).toMatchObject({baseline:{profitCents:27000},delta:{profitCents:5100},remoteWritesEnabled:false});
+ expect((await call('growth.digital.simulate',{...args,accountId:other})).ok).toBe(false);
+ expect((await call('growth.digital.simulate',{...args,input:{...input,proposal:{...s,visits:10001}}})).ok).toBe(false);
+ expect((await call('growth.digital.set',{accountId,expectedRevision:null,policy,confirmed:true})).ok).toBe(false);
+ expect(db.row("SELECT actor_user_id FROM audit_log WHERE account_id=? AND action='GROWTH_DIGITAL_SIMULATION'",accountId)).toMatchObject({actor_user_id:expect.any(String)});
+ expect((await call('growth.digital.set',{accountId,expectedRevision:args.expectedRevision,policy:{...policy,enabled:false},confirmed:true})).ok).toBe(true);
+ expect((await call('growth.digital.simulate',args)).ok).toBe(false);
+ });
+});

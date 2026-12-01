@@ -1514,6 +1514,16 @@ let adsAccount='',adsEnd='',adsOffset=0;
 const CONTENT_FEATURES=[['reverseEngineering','Referências de anúncios'],['coverAudit','Auditoria de capa'],['intent','Intenção de busca'],['attributeSales','Atributos e conversão']];
 const CONTENT_LIMITS=[['days','Dias por janela'],['maxItems','Máximo de itens'],['minReferenceSamples','Amostra mínima da referência'],['maxObservedOrder','Posição máxima observada'],['minImageWidth','Largura mínima (px)'],['minImageHeight','Altura mínima (px)'],['minAspect','Proporção mínima'],['maxAspect','Proporção máxima'],['minLuma','Luminosidade mínima'],['maxLuma','Luminosidade máxima'],['minContrast','Contraste mínimo'],['minListingsPerAttribute','Anúncios mínimos por grupo'],['minVisits','Visitas mínimas']];
 let contentAccount='',contentEnd='';
+const DIGITAL_LIMITS=[['maxVisits','Máximo de visitas'],['maxStockUnits','Máximo de unidades em estoque'],['maxPriceCents','Preço máximo unitário (centavos)'],['maxAdSpendCents','Ads máximo (centavos)'],['maxRevenueCents','Receita máxima (centavos)'],['minMarginBps','Margem mínima (pontos-base)'],['sensitivityPct','Variação para sensibilidade (%)']];
+const DIGITAL_FIELDS=[['visits','Visitas'],['conversionBps','Conversão (pontos-base)'],['unitsPerOrder','Unidades por pedido'],['stockUnits','Estoque em unidades'],['priceCents','Preço unitário (centavos)'],['unitCostCents','Custo unitário (centavos)'],['otherPerOrderCents','Outros custos por pedido (centavos)'],['feeBps','Taxas sobre receita (pontos-base)'],['taxBps','Tributos sobre receita (pontos-base)'],['adSpendCents','Ads total (centavos)'],['fixedCostsCents','Custos fixos do período (centavos)']];
+async function viewDigital(){
+ const accountId=state.accountId;if(!accountId)return card('Simulador digital','<p>Selecione uma loja.</p>');
+ const cfg=await api('growth.digital.get',{accountId}),p=cfg.policy;
+ const config=card('Simulador digital — política','<div id="digital-config" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision||'')+'"><label><input id="digital-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar</label><div class="form-grid">'+DIGITAL_LIMITS.map(([k,t])=>'<label>'+esc(t)+'<input id="digital-'+k+'" type="number" step="1" min="0" value="'+esc(p[k])+'"></label>').join('')+'</div><button class="btn" data-act="digital-save">Salvar política</button></div>');
+ if(!p.enabled)return config;
+ const scenario=(side,title)=>'<h3>'+esc(title)+'</h3><div class="form-grid">'+DIGITAL_FIELDS.map(([k,t])=>'<label>'+esc(t)+'<input id="digital-'+side+'-'+k+'" type="number" step="1" min="0"></label>').join('')+'</div><label><input type="checkbox" id="digital-'+side+'-confirmed"> Confirmei todos os custos, inclusive embalagem, frete, devoluções e descontos nos campos apropriados</label>';
+ return config+card('Comparação de cenários','<div id="digital-input" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision)+'"><p>Todos os valores são premissas declaradas para o mesmo período, não vendas realizadas nem previsão. 100 pontos-base = 1%. Estoque é a capacidade total de unidades do período, sem reposição implícita. Taxas e tributos incidem sobre a receita informada; inclua demais custos e não duplique valores. Conversão gera pedidos inteiros arredondados para baixo; estoque restringe pedidos inteiros.</p><label>Dias do período<input id="digital-days" type="number" min="1" max="365" value="30"></label><label>Referência / premissas<input id="digital-reference"></label>'+scenario('baseline','Cenário base')+scenario('proposal','Cenário proposto')+'<button class="btn" data-act="digital-copy">Copiar base para proposta</button> <button class="btn primary" data-act="digital-run">Simular e registrar</button></div>')+'<div id="digital-result"></div>';
+}
 const LIFE_LIMITS=[['blockWeeks','Semanas por bloco'],['launchMaxWeeks','Idade máxima de lançamento (semanas)'],['launchMinWeeks','Semanas completas após lançamento'],['minBlockUnits','Unidades mínimas'],['growthPct','Crescimento mínimo (%)'],['declinePct','Queda mínima (%)'],['stabilityPct','Faixa de estabilidade (%)'],['maxProducts','Máximo de produtos']];
 const LIFE_LABELS={LAUNCH_SIGNAL:'Lançamento',GROWTH_SIGNAL:'Crescimento',MATURITY_SIGNAL:'Maturidade (estabilidade)',DECLINE_SIGNAL:'Declínio',TRANSITION_OR_MIXED:'Transição / misto',INSUFFICIENT_EVIDENCE:'Evidência insuficiente',INSUFFICIENT_LAUNCH_EVIDENCE:'Histórico de lançamento insuficiente',INSUFFICIENT_POST_LAUNCH_HISTORY:'Histórico após lançamento insuficiente',LAUNCH_DATE_CONFLICT:'Data de lançamento conflitante'};
 let lifeAccount='',lifeEnd='',lifeProduct='',lifeOffset=0;
@@ -1724,6 +1734,7 @@ const VIEWS = {
   adsIntelligence:{label:'Inteligência Ads',icon:'↗',render:viewAdsIntelligence},
   contentIntelligence:{label:'Inteligência de conteúdo',icon:'◎',render:viewContentIntelligence},
   portfolioMatrix:{label:'Matriz de portfólio',icon:'▦',render:viewPortfolioMatrix},
+  digitalSimulator:{label:'Simulador digital',icon:'↗',render:viewDigital},
   lifecycle:{label:'Ciclo de vida dos produtos',icon:'↗',render:viewLifecycle},
   assortment:{label:'Lacunas de sortimento',icon:'▦',render:viewAssortment},
   kitAffinity:{label:'Kits inteligentes',icon:'▦',render:viewKitAffinity},
@@ -1894,6 +1905,25 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'digital-save':async()=>{
+    const e=$('#digital-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
+    const policy={enabled:$('#digital-enabled').checked};for(const [k] of DIGITAL_LIMITS){const v=$('#digital-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}
+    if(!confirm('Salvar política?'))return;await api('growth.digital.set',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,policy,confirmed:true});await renderView();
+  },
+  'digital-copy':async()=>{for(const [k] of DIGITAL_FIELDS)$('#digital-proposal-'+k).value=$('#digital-baseline-'+k).value;$('#digital-proposal-confirmed').checked=false;},
+  'digital-run':async()=>{
+    const e=$('#digital-input'),root=$('#digital-result');if(!e||!root||e.dataset.account!==state.accountId)throw Error('Loja mudou');
+    const read=id=>{const v=$(id).value.trim();if(!v)throw Error('Preencha todos os valores, inclusive zeros explícitos');return Number(v);};
+    const scenario=side=>{const s={allCostsConfirmed:$('#digital-'+side+'-confirmed').checked};for(const [k] of DIGITAL_FIELDS)s[k]=read('#digital-'+side+'-'+k);return s;};
+    const input={days:read('#digital-days'),reference:$('#digital-reference').value,baseline:scenario('baseline'),proposal:scenario('proposal')};
+    if(!confirm('Registrar comparação hipotética com autoria no histórico?'))return;
+    const r=await api('growth.digital.simulate',{accountId:e.dataset.account,expectedRevision:e.dataset.revision,input,confirmed:true});if(!root.isConnected||e.dataset.account!==state.accountId)return;
+    const money=v=>v===null?'—':(v/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+    const metrics=[['Pedidos','orders'],['Unidades','units'],['Pedidos não atendidos pelo estoque','unservedOrders'],['Estoque restante','remainingStock'],['Receita','revenueCents'],['Custo dos produtos','productCostCents'],['Outros custos por pedido (total)','otherCostCents'],['Taxas','feesCents'],['Tributos','taxesCents'],['Ads','adSpendCents'],['Custos fixos','fixedCostsCents'],['Custo total','totalCostCents'],['Lucro hipotético','profitCents'],['Margem %','marginPct']];
+    const fmt=(v,k)=>k.endsWith('Cents')?money(v):v===null?'—':num(v,2);
+    root.innerHTML=card('Resultado hipotético — '+num(r.days)+' dias','<p>Variação do lucro: '+esc(money(r.delta.profitCents))+' · '+(r.proposal.meetsMargin?'Proposta atinge margem mínima':'Proposta abaixo da margem mínima ou sem receita')+'. Nenhuma ação remota.</p>'+table(['Indicador','Base','Proposta'],metrics.map(([t,k])=>'<tr><td>'+esc(t)+'</td><td>'+esc(fmt(r.baseline[k],k))+'</td><td>'+esc(fmt(r.proposal[k],k))+'</td></tr>'))+table(['Sensibilidade isolada','Direção','Valor testado','Variação de lucro'],r.sensitivity.map(x=>'<tr><td>'+esc(DIGITAL_FIELDS.find(([k])=>k===x.field)?.[1]||x.field)+'</td><td>'+esc(x.direction>0?'+':'−')+'</td><td>'+esc(x.value)+'</td><td>'+esc(x.status==='AVAILABLE'?money(x.deltaProfitCents):'Fora dos limites')+'</td></tr>')));root.scrollIntoView({behavior:'smooth'});
+  },
+
   'life-save':async()=>{
     const e=$('#life-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
     const policy={enabled:$('#life-enabled').checked};for(const [k] of LIFE_LIMITS){const v=$('#life-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}
