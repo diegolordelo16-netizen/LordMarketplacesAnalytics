@@ -47,6 +47,8 @@ export interface GeminiCallInput {
   visionPng?: string;
   /** Internal selection for explicit credential tests only. */
   credentialId?:string;
+  /** Internal account/policy-scoped cache only for closed visual diagnoses. */
+  visionCacheScope?:string;
   accountId?: string;
   temperature?: number;
   budget?: Partial<GeminiBudget>;
@@ -70,6 +72,7 @@ export type GeminiCallResult =
       costUsd: number;
       model: string;
       latencyMs: number;
+      cached?:boolean;
     }
   | {
       ok: false;
@@ -165,6 +168,7 @@ export class GeminiClient {
       const deadline=Date.now()+(input.visionPng?20000:60000);
       let attempts=0,last:GeminiCallResult={ok:false,errorCode:'RATE_LIMIT',message:'Credenciais compatíveis em pausa de cota.',pauseExternal:true};
       for(const entry of eligible){
+        const cached=this.readVisionCache(input,entry);if(cached){this.providers.event(requestId,task,entry.id,'CACHE_HIT');return cached;}
         if(this.providers.pausedUntil(entry)>Date.now()){this.providers.event(requestId,task,entry.id,'SKIP_COOLDOWN');continue;}
         if(attempts>=5||deadline-Date.now()<500){this.providers.event(requestId,task,null,'STOP_ATTEMPT_OR_TIME_LIMIT');break;}
         const result=await this.callOnce(input,entry,deadline,requestId,attempts+1);
@@ -180,12 +184,37 @@ export class GeminiClient {
     }finally{this.busy=false;}
   }
 
+  private visionCacheKey(input:GeminiCallInput,entry:Credential):string|null{
+    if(input.agentKey!=='capture.vision'||!input.accountId||!input.visionPng||!input.visionCacheScope||input.credentialId||input.temperature!==0)return null;
+    return this.secrets.signAuditCheckpoint(JSON.stringify(['vision-cache-v1',input.accountId,input.visionCacheScope,entry.id,this.providers.revision(entry),entry.model||input.model,input.systemPrompt,input.userContent,input.visionPng,input.budget??{}]));
+  }
+  private readVisionCache(input:GeminiCallInput,entry:Credential):GeminiCallResult|null{
+    const key=this.visionCacheKey(input,entry);if(!key)return null;
+    const row=this.db.row<{diagnosis:string;tokens_in:number;tokens_out:number;cost_usd:number;model:string}>('SELECT diagnosis,tokens_in,tokens_out,cost_usd,model FROM ai_vision_response_cache WHERE cache_key=? AND account_id=? AND credential_id=? AND credential_revision=? AND created_at>=?',key,input.accountId,entry.id,this.providers.revision(entry),new Date(Date.now()-86400000).toISOString());
+    if(!row||!['TABLE_LAYOUT_CHANGED','LABELS_CHANGED','CHART_ONLY','EMPTY_OR_LOADING','UNSUPPORTED_LAYOUT'].includes(row.diagnosis))return null;
+    this.recordMemorySavings(input.accountId!,'EXACT_VISION',entry.id,row.tokens_in+row.tokens_out,row.cost_usd);
+    return {ok:true,text:row.diagnosis,tokensIn:0,tokensOut:0,costUsd:0,model:row.model,latencyMs:0,cached:true};
+  }
+  recordMemorySavings(accountId:string,kind:'EXACT_VISION'|'LAYOUT_MEMORY',credentialId:string|null=null,tokens:number|null=null,cost:number|null=null){
+    this.db.db.prepare('INSERT INTO ai_cache_savings(id,at,account_id,credential_id,kind,tokens_avoided,estimated_usd) VALUES(?,?,?,?,?,?,?)').run(randomUUID(),new Date().toISOString(),accountId,credentialId,kind,tokens,cost);
+  }
+  savings(){
+    return this.db.rows("SELECT kind,COUNT(*) hits,COALESCE(SUM(tokens_avoided),0) knownTokensAvoided,COALESCE(SUM(estimated_usd),0) estimatedUsdAvoided,COUNT(tokens_avoided) quantifiedHits FROM ai_cache_savings WHERE at>=? GROUP BY kind",new Date(Date.now()-30*86400000).toISOString());
+  }
+  private saveVisionCache(input:GeminiCallInput,entry:Credential,text:string,tokensIn:number,tokensOut:number,cost:number,model:string){
+    const key=this.visionCacheKey(input,entry);if(!key)return;
+    this.db.transaction(()=>{
+      this.db.db.prepare('DELETE FROM ai_vision_response_cache WHERE created_at<?').run(new Date(Date.now()-86400000).toISOString());
+      this.db.db.prepare('INSERT OR REPLACE INTO ai_vision_response_cache(cache_key,account_id,credential_id,credential_revision,model,diagnosis,tokens_in,tokens_out,cost_usd,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)').run(key,input.accountId,entry.id,this.providers.revision(entry),model,text.trim(),tokensIn,tokensOut,cost,new Date().toISOString());
+      this.db.db.exec('DELETE FROM ai_vision_response_cache WHERE cache_key IN (SELECT cache_key FROM ai_vision_response_cache ORDER BY created_at DESC,cache_key LIMIT -1 OFFSET 1000)');
+    });
+  }
   private async callOnce(input:GeminiCallInput,entry:Credential,deadline:number,requestId:string,attempt:number):Promise<GeminiCallResult>{
     const started = Date.now();
     const configured=effectiveAiLimits(this.db,input.accountId);
     if(!configured.enabled)return {ok:false,errorCode:'BUDGET_EXCEEDED',message:'IA externa desativada pela política.',pauseExternal:true};
     const requested={...DEFAULT_BUDGET,...input.budget};
-    const budget={maxInputTokens:Math.min(requested.maxInputTokens,configured.maxInputTokens),maxOutputTokens:Math.min(requested.maxOutputTokens,configured.maxOutputTokens),dailyCostLimitUsd:Math.min(requested.dailyCostLimitUsd,configured.dailyCostLimitUsd)};
+    const budget={maxInputTokens:Math.min(requested.maxInputTokens,configured.maxInputTokens),maxOutputTokens:Math.min(requested.maxOutputTokens,configured.maxOutputTokens,input.agentKey==='capture.vision'?64:4096),dailyCostLimitUsd:Math.min(requested.dailyCostLimitUsd,configured.dailyCostLimitUsd)};
     if(!Number.isSafeInteger(budget.maxInputTokens)||budget.maxInputTokens<1||!Number.isSafeInteger(budget.maxOutputTokens)||budget.maxOutputTokens<1)return {ok:false,errorCode:'BUDGET_EXCEEDED',message:'limites de tokens inválidos',pauseExternal:true};
     if(input.agentKey==='workspace.debate'&&configured.model)input={...input,model:configured.model};
 
@@ -239,9 +268,9 @@ export class GeminiClient {
       this.providers.event(requestId,input.agentKey,entry.id,attempt===1?'ATTEMPT':'FALLBACK_ATTEMPT');
       return row.lastInsertRowid;
     });
-    const record = (tokensIn:number,tokensOut:number,cost:number,status:string,error:string|undefined,attemptStatus:string,estimated:boolean) => this.db.transaction(()=>{
+    const record = (tokensIn:number,tokensOut:number,cost:number,status:string,error:string|undefined,attemptStatus:string,estimated:boolean,quality:'NOT_EVALUATED'|'VALID'|'INVALID'='NOT_EVALUATED') => this.db.transaction(()=>{
       this.db.db.prepare('UPDATE gemini_usage SET tokens_in=?,tokens_out=?,cost_usd=?,status=?,error=? WHERE rowid=?').run(tokensIn,tokensOut,cost,status,error??null,usageId);
-      this.db.db.prepare('UPDATE ai_provider_attempts SET finished_at=?,status=?,tokens_in=?,tokens_out=?,cost_usd=?,estimated=?,latency_ms=? WHERE id=?').run(new Date().toISOString(),attemptStatus,tokensIn,tokensOut,cost,estimated?1:0,Date.now()-started,attemptId);
+      this.db.db.prepare('UPDATE ai_provider_attempts SET finished_at=?,status=?,tokens_in=?,tokens_out=?,cost_usd=?,estimated=?,latency_ms=?,quality=? WHERE id=?').run(new Date().toISOString(),attemptStatus,tokensIn,tokensOut,cost,estimated?1:0,Date.now()-started,quality,attemptId);
     });
 
     let res: Awaited<ReturnType<GeminiTransport>>;
@@ -250,6 +279,7 @@ export class GeminiClient {
       res=entry.provider==='gemini'?await (input.transport??this.transport)(req):await this.alternateTransport(entry,req);
     } catch {
       record(estimatedIn,budget.maxOutputTokens,estimatedCost,'ERROR','NETWORK_COST_UNCERTAIN','NETWORK',true);
+      this.providers.recoverNetwork(entry);
       return {
         ok: false,
         errorCode: 'NETWORK',
@@ -292,7 +322,11 @@ export class GeminiClient {
     const tokensOut = validTokens(parsed?.usageMetadata?.candidatesTokenCount,estimateTokens(text));
     const cost = (tokensIn / 1_000_000) * price.input + (tokensOut / 1_000_000) * price.output;
     const actual=(v:unknown)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0;
-    record(tokensIn,tokensOut,cost,'OK',undefined,'OK',!actual(parsed?.usageMetadata?.promptTokenCount)||!actual(parsed?.usageMetadata?.candidatesTokenCount));
+    const quality=input.agentKey==='capture.vision'?(['TABLE_LAYOUT_CHANGED','LABELS_CHANGED','CHART_ONLY','EMPTY_OR_LOADING','UNSUPPORTED_LAYOUT'].includes(text.trim())?'VALID':'INVALID'):input.agentKey==='system.key_test'?(text.trim().toUpperCase()===(input.visionPng?'TABLE':'OK')?'VALID':'INVALID'):'NOT_EVALUATED';
+    const estimated=!actual(parsed?.usageMetadata?.promptTokenCount)||!actual(parsed?.usageMetadata?.candidatesTokenCount);
+    if(quality==='INVALID'){record(tokensIn,tokensOut,cost,'ERROR','INVALID_RESPONSE','EMPTY_RESPONSE',estimated,quality);return {ok:false,errorCode:'EMPTY_RESPONSE',message:'Resposta reprovada na validação local.',pauseExternal:false};}
+    record(tokensIn,tokensOut,cost,'OK',undefined,'OK',estimated,quality);
+    if(quality==='VALID'&&input.agentKey==='capture.vision')this.saveVisionCache(input,entry,text,tokensIn,tokensOut,cost,entry.provider==='gemini'?model:entry.provider+':'+model);
 
     return {
       ok: true,
