@@ -3976,3 +3976,24 @@ describe('Growth E46 — inteligência de fornecedores',()=>{
  expect((await call('growth.suppliers.run',args)).ok).toBe(false);
  });
 });
+
+describe('Growth E48 — inteligência de expansão',()=>{
+ it('usa custo vigente, aplica limites, isola conta e registra autoria',async()=>{
+ const accountId='expansion-a',other='expansion-b';seedImportAccount(accountId);seedImportAccount(other);
+ const sku=(await call('catalog.sku.upsert',{accountId,sku:'EXP-A'})).result as {id:string};
+ const cfg=(await call('growth.expansion.get',{accountId})).result as {policy:Record<string,unknown>};
+ const policy={...cfg.policy,enabled:true};
+ const saved=await call('growth.expansion.set',{accountId,expectedRevision:null,policy,confirmed:true});expect(saved.ok).toBe(true);
+ const base={monthlyUnits:100,netPriceCents:10000,commissionBps:1000,adsBps:500,taxBps:500,logisticsPerUnitCents:1000,otherPerUnitCents:500,monthlyFixedCents:10000};
+ const input={skuId:sku.id,channel:'Canal B',reference:'premissas documentadas',method:'estimativa de custos',horizonMonths:3,investmentCents:30000,scenarios:{conservative:{...base,monthlyUnits:50},base,optimistic:{...base,monthlyUnits:150}},allCostsConfirmed:true,assumptionsConfirmed:true};
+ const args={accountId,expectedRevision:(saved.result as {revision:string}).revision,input,confirmed:true};
+ expect((await call('growth.expansion.run',args)).result).toMatchObject({status:'MISSING_COST'});
+ expect((await call('finance.costs.upsert',{accountId,skuId:sku.id,unitCostCents:4000})).ok).toBe(true);
+ expect((await call('growth.expansion.run',args)).result).toMatchObject({eligibleForReview:true,unitCostCents:4000,rows:[{monthlyProfitCents:115000},{monthlyProfitCents:240000},{monthlyProfitCents:365000}]});
+ const otherCfg=await call('growth.expansion.set',{accountId:other,expectedRevision:null,policy,confirmed:true});expect(otherCfg.ok).toBe(true);
+ expect((await call('growth.expansion.run',{...args,accountId:other,expectedRevision:(otherCfg.result as {revision:string}).revision})).ok).toBe(false);
+ expect((await call('growth.expansion.history',{accountId})).result).toMatchObject({rows:[{action:'GROWTH_EXPANSION_RUN',actor_user_id:expect.any(String)},{action:'GROWTH_EXPANSION_RUN'},{action:'GROWTH_EXPANSION_POLICY'}]});
+ expect((await call('growth.expansion.set',{accountId,expectedRevision:args.expectedRevision,policy:{...policy,enabled:false},confirmed:true})).ok).toBe(true);
+ expect((await call('growth.expansion.run',args)).ok).toBe(false);
+ });
+});
