@@ -2111,6 +2111,7 @@ async function browserAgentExternalPlan(j,categories,controls){
     if(submit?.sent!==true)throw Error('envio incerto');
     for(let n=0;n<20;n++){
      await new Promise(r=>setTimeout(r,1000));
+     const current=await chrome.tabs.get(tabId);if(current.active||!current.url?.startsWith('https://gemini.google.com/app')||!await chrome.permissions.contains({origins:['https://gemini.google.com/*']}))return {source:'UNCERTAIN',category:null};
      const answer=(await chrome.scripting.executeScript({target:{tabId},func:geminiWebRead}))[0]?.result;
      const category=browserAgentParsePlan(answer,categories);
      if(category){const current=await chrome.tabs.get(tabId);if(!current.active)await chrome.tabs.remove(tabId).catch(()=>{});tabId=null;return {source:'WEB',category};}
@@ -2175,7 +2176,7 @@ async function browserAgentCommand(action,input={}){
    for(const u of seeds)if(!await browserAgentPermission(new URL(u).origin))throw Error('permissão do site revogada');
    const accountId=typeof input.accountId==='string'&&input.accountId.length<=200?input.accountId:null;
    if(accountId){const r=await callService('account.list',{});if(!r?.ok||!r.result?.some(a=>a.id===accountId&&a.is_active&&a.verified_by_user))throw Error('confirme uma conta ativa antes de coletar');}
-   const custom=typeof input.custom==='string'?input.custom.trim().slice(0,200):'';
+   const custom=input.goal==='CUSTOM'&&typeof input.custom==='string'?input.custom.trim().slice(0,200):'';
    if(input.goal==='CUSTOM'&&!browserAgentWords(custom).length)throw Error('descreva o objetivo personalizado');
    const maxAi=Number.isInteger(input.maxAi)&&input.maxAi>=0&&input.maxAi<=5?input.maxAi:0;
    if(maxAi&&(input.aiWeb===true||input.aiApi===true)&&input.confirmedExternal!==true)throw Error('confirme o planejamento externo');
@@ -2199,7 +2200,9 @@ async function browserAgentTick(){
   if(j.seen.length>=j.maxPages||(!j.current&&!j.queue.length)){try{await browserAgentEvent(j,'COMPLETE',undefined,j.seen.length);}catch{await finish('PAUSED','SESSION_BLOCKED');return;}await finish('COMPLETE','COMPLETE');return;}
   if(!j.current){j.current=j.queue.shift();j.attempts=0;await browserAgentSave(s);}
   const url=j.current,origin=new URL(url).origin;
-  if(j.planPending===url){j.planPending=null;browserAgentLog(s,'PLAN_UNKNOWN',origin);await browserAgentSave(s);}
+  const interruptedPlan=j.planPending===url;
+  if(interruptedPlan){j.planPending=null;browserAgentLog(s,'PLAN_UNKNOWN',origin);await browserAgentSave(s);}
+  if(j.captureStarted===url){await finish('PAUSED','CAPTURE_UNCERTAIN');return;}
   try{
    await browserAgentEvent(j,'CHECK',origin);
    if(!browserAgentUrl(url,s.sites,j.seeds.includes(url))||!await browserAgentPermission(origin)){await finish('PAUSED','PERMISSION_REVOKED');return;}
@@ -2213,7 +2216,7 @@ async function browserAgentTick(){
    const before=await chrome.tabs.get(tab.id);if(before.active||before.url!==url){await finish('PAUSED','TAB_CHANGED');return;}
    await browserAgentEvent(j,'INSPECT',origin);
    let inspected=(await chrome.scripting.executeScript({target:{tabId:tab.id},func:browserAgentInspect,args:[j.scroll,false,0]}))[0]?.result;
-   if(j.menus&&!inspected?.blocked){const current=await chrome.tabs.get(tab.id);if(current.active||current.url!==url||!await browserAgentPermission(origin)){await finish('PAUSED','CONTEXT_CHANGED');return;}await browserAgentEvent(j,'DISCLOSURE',origin);const expanded=(await chrome.scripting.executeScript({target:{tabId:tab.id},func:browserAgentInspect,args:[false,true,1]}))[0]?.result;if(expanded?.blocked)inspected=expanded;else if(expanded)inspected={...expanded,links:[...(inspected?.links??[]),...(expanded.links??[])]};}
+   if(j.menus&&!inspected?.blocked){const current=await chrome.tabs.get(tab.id);if(current.active||current.url!==url||!await browserAgentPermission(origin)){await finish('PAUSED','CONTEXT_CHANGED');return;}if(j.accountId&&marketplaceOf(url)){const identity=await readCapturePageInfo(tab.id);if(identity?.loginRequired||identity?.challenge||identity?.accountId!==j.accountId){await finish('PAUSED','ACCOUNT_UNVERIFIED');return;}}await browserAgentEvent(j,'DISCLOSURE',origin);const expanded=(await chrome.scripting.executeScript({target:{tabId:tab.id},func:browserAgentInspect,args:[false,true,1]}))[0]?.result;if(expanded?.blocked)inspected=expanded;else if(expanded)inspected={...expanded,links:[...(inspected?.links??[]),...(expanded.links??[])]};}
    if((j.scroll||j.menus)&&!inspected?.blocked){await new Promise(r=>setTimeout(r,500));const second=(await chrome.scripting.executeScript({target:{tabId:tab.id},func:browserAgentInspect,args:[false]}))[0]?.result;if(second?.blocked)inspected=second;else if(second){inspected={...second,links:[...(inspected?.links??[]),...(second.links??[])]};}}
    const after=await chrome.tabs.get(tab.id);
    if(!inspected||after.active||after.url!==url||!await browserAgentPermission(origin)){await finish('PAUSED','CONTEXT_CHANGED');return;}
@@ -2238,12 +2241,12 @@ async function browserAgentTick(){
    }
    const previous=s.memory.find(m=>m.url===url&&m.accountId===j.accountId);
    const controls=browserAgentControls(inspected.controls);
-   const choices=browserAgentPlan([...j.queue,...inspected.links],s.sites,[...j.seen,url],j.goal,s.memory,j.custom);
+   const choices=browserAgentPlan([...j.queue,...inspected.links],s.sites,[...j.seen,url],j.goal,s.memory.filter(m=>m.accountId===j.accountId),j.custom);
    const categories=BROWSER_PLAN_CATEGORIES.filter(cat=>choices.some(u=>browserAgentPriority(u,cat)>0));
    let plan={source:'LOCAL',category:null};
    const learned=previous?.hash===digest&&previous?.validatedCategory&&categories.includes(previous.validatedCategory)?previous.validatedCategory:null;
    if(learned)plan={source:'MEMORY',category:learned};
-   else if(categories.length>=2&&(j.aiWeb||j.aiApi)&&(j.aiUsed??0)<(j.maxAi??0)){
+   else if(!interruptedPlan&&categories.length>=2&&(j.aiWeb||j.aiApi)&&(j.aiUsed??0)<(j.maxAi??0)){
     // Reserve before asynchronous submission; never retry this attempt on restart.
     j.aiUsed=(j.aiUsed??0)+1;j.planPending=url;await browserAgentSave(s);
     plan=await browserAgentExternalPlan(j,categories,controls);
