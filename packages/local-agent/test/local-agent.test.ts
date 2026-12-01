@@ -6,7 +6,7 @@ import { LocalDatabase } from '../src/db/database';
 import { TaskScheduler } from '../src/scheduler/task-scheduler';
 import { SecretStore, hashPassword, loadMachineSecret } from '../src/security/secrets';
 import { GeminiClient } from '../src/ai/gemini-client';
-import {chatProviderTransport,type Credential} from '../src/ai/provider-pool';
+import {chatProviderTransport,retryAfterDelay,type Credential} from '../src/ai/provider-pool';
 import {renderVisionImage} from '../src/ai/vision-image';
 import { KnowledgeBase } from '../src/ai/knowledge-base';
 import { AutoUpgradeEngine, applyUnifiedDiff, extractTargetPaths, validatePatchSyntax } from '../src/ai/auto-upgrade';
@@ -4253,4 +4253,17 @@ it('text-only credential cannot receive vision; API fallback reaches compatible 
  c.providers.add({...poolInput('only-text-fixture-key-1234'),vision:false});
  c.providers.add({...poolInput('openrouter-fixture-key-1234'),provider:'openrouter',model:'test/model:free',inputPrice:0,outputPrice:0,text:false});
  expect(await c.call({agentKey:'capture.vision',model:'gemini-2.5-flash-lite',systemPrompt:'s',userContent:'u',visionPng:renderVisionImage([])})).toMatchObject({ok:true,model:'openrouter:test/model:free'});expect(sent).toBe(1);
+});
+
+
+it('legacy key test does not succeed through another credential and uncertain calls reserve budget',async()=>{
+ const secrets=new SecretStore(db,join(dir,'pool-test-isolation'));const calls:string[]=[];
+ const c=new GeminiClient(db,secrets,async(req)=>{calls.push(req.apiKey);if(req.apiKey==='legacy-isolation-fixture-key')throw Error('timeout');return {ok:true,status:200,json:{candidates:[{content:{parts:[{text:'OK'}]}}]}};});
+ c.providers.add(poolInput('alternate-isolation-fixture-key','b'));
+ expect(await c.testKey()).toMatchObject({ok:false,errorCode:'NO_KEY'});expect(calls).toEqual([]);
+ c.setKey('legacy-isolation-fixture-key');expect(await c.testKey()).toMatchObject({ok:false,errorCode:'NETWORK'});expect(calls).toEqual(['legacy-isolation-fixture-key']);
+ expect(db.rows('SELECT status,error,tokens_out FROM gemini_usage')).toContainEqual({status:'ERROR',error:'NETWORK_COST_UNCERTAIN',tokens_out:8});
+});
+it('Retry-After supports seconds and HTTP-date without infinite cooldown',()=>{
+ const now=Date.parse('2026-12-01T12:00:00Z');expect(retryAfterDelay('120',now)).toBe(120000);expect(retryAfterDelay('Tue, 01 Dec 2026 12:30:00 GMT',now)).toBe(1800000);expect(retryAfterDelay('invalid',now)).toBeUndefined();
 });
