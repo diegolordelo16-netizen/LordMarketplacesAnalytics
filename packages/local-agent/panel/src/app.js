@@ -1514,6 +1514,19 @@ let adsAccount='',adsEnd='',adsOffset=0;
 const CONTENT_FEATURES=[['reverseEngineering','Referências de anúncios'],['coverAudit','Auditoria de capa'],['intent','Intenção de busca'],['attributeSales','Atributos e conversão']];
 const CONTENT_LIMITS=[['days','Dias por janela'],['maxItems','Máximo de itens'],['minReferenceSamples','Amostra mínima da referência'],['maxObservedOrder','Posição máxima observada'],['minImageWidth','Largura mínima (px)'],['minImageHeight','Altura mínima (px)'],['minAspect','Proporção mínima'],['maxAspect','Proporção máxima'],['minLuma','Luminosidade mínima'],['maxLuma','Luminosidade máxima'],['minContrast','Contraste mínimo'],['minListingsPerAttribute','Anúncios mínimos por grupo'],['minVisits','Visitas mínimas']];
 let contentAccount='',contentEnd='';
+const REPEAT_LIMITS=[['maxHistoryDays','Histórico máximo (dias)'],['minLookbackDays','Histórico anterior mínimo (dias)'],['followupDays','Prazo de recompra (dias)'],['minEligibleCustomers','Compradores elegíveis mínimos'],['minRepeatPct','Meta interna de recompra (%)'],['maxOrders','Máximo de pedidos']];
+let repeatAccount='',repeatOffset=0;
+async function viewRepeatPurchase(){
+ const accountId=state.accountId;if(!accountId)return card('Recompra','<p>Selecione uma loja.</p>');
+ if(repeatAccount!==accountId){repeatAccount=accountId;repeatOffset=0;}
+ const cfg=await api('growth.repeatPurchase.get',{accountId}),p=cfg.policy;
+ const config=card('Recompra — política','<div id="repeat-config" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision||'')+'"><label><input id="repeat-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar</label><div class="form-grid">'+REPEAT_LIMITS.map(([k,t])=>'<label>'+esc(t)+'<input id="repeat-'+k+'" type="number" step="any" value="'+esc(p[k])+'"></label>').join('')+'</div><button class="btn" data-act="repeat-save">Salvar política</button></div>');
+ const h=await api('growth.repeatPurchase.history',{accountId,offset:repeatOffset,limit:20});
+ const history=card('Histórico agregado','<button class="btn" data-act="repeat-prev" '+(repeatOffset===0?'disabled':'')+'>Anterior</button> <button class="btn" data-act="repeat-next" '+(!h.hasMore?'disabled':'')+'>Próximo</button>'+table(['Data','Usuário','Operação','Registro'],h.rows.map(x=>'<tr><td>'+esc(x.at)+'</td><td>'+esc(x.actor_user_id)+'</td><td>'+esc(x.action)+'</td><td><details><summary>Ver registro</summary><pre>'+esc(JSON.stringify(x.after,null,2))+'</pre></details></td></tr>'),'Sem histórico.'));
+ if(!p.enabled)return config+history;
+ const example=[{orderToken:'a'.repeat(64),buyerToken:'b'.repeat(64),orderedOn:'2025-01-01'}];
+ return config+card('Analisar recompra observada','<div id="repeat-input" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision)+'"><p>Use somente tokens HMAC-SHA256 hexadecimais gerados externamente, com segredo privado por conta e namespaces distintos para pedido/comprador. Não envie segredo, CPF, e-mail, nome, endereço ou identificador original. Inclua todos os pedidos efetivos do histórico declarado, inclusive anteriores à entrada. Primeira compra observada, não necessariamente vitalícia. Recompra exige outro dia UTC dentro do prazo; compradores sem seguimento completo são excluídos. Histórico guarda agregados e digest, não os pedidos.</p><label>Histórico início<input id="repeat-from" type="date"></label><label>Histórico fim exclusivo<input id="repeat-to" type="date"></label><label>Entrada início<input id="repeat-entryFrom" type="date"></label><label>Entrada fim exclusivo<input id="repeat-entryTo" type="date"></label><label>Referência<input id="repeat-reference"></label><label>Método<input id="repeat-method"></label><label>Pedidos em JSON<textarea id="repeat-orders" rows="10" autocomplete="off" spellcheck="false" placeholder="'+esc(JSON.stringify(example,null,2))+'"></textarea></label><label><input id="repeat-complete" type="checkbox"> Confirmei histórico completo no recorte da conta</label><label><input id="repeat-stable" type="checkbox"> Confirmei tokens estáveis e pseudonimizados</label><label><input id="repeat-effective" type="checkbox"> Confirmei pedidos efetivos distintos, excluídos cancelamentos conforme método</label><button class="btn" data-act="repeat-run">Analisar e registrar agregados</button></div>')+'<div id="repeat-result"></div>'+history;
+}
 const HEALTH_LIMITS=[['backtestWeeks','Semanas de teste'],['minEvaluated','Amostra mínima'],['minAlerts','Alertas mínimos'],['minEvents','Eventos mínimos'],['minOrders','Pedidos mínimos'],['minVisits','Visitas mínimas'],['minCoverageBps','Cobertura mínima (p.b.)'],['riskThresholdPct','Limiar de risco (%)'],['minPrecisionPct','Precisão mínima (%)'],['minLiftPp','Ganho mínimo sobre taxa-base (p.p.)'],['outcomeDropPct','Queda alvo de pedidos (%)'],['ordersDropPct','Queda de pedidos (%)'],['conversionDropPp','Queda de conversão (p.p.)'],['returnRisePp','Aumento devoluções/pedidos (p.p.)']];
 const HEALTH_METRICS={orders:'Pedidos',conversion:'Conversão',returns:'Devoluções / pedidos'};
 let healthRiskAccount='',healthRiskOffset=0;
@@ -1935,6 +1948,7 @@ const VIEWS = {
   adsIntelligence:{label:'Inteligência Ads',icon:'↗',render:viewAdsIntelligence},
   contentIntelligence:{label:'Inteligência de conteúdo',icon:'◎',render:viewContentIntelligence},
   portfolioMatrix:{label:'Matriz de portfólio',icon:'▦',render:viewPortfolioMatrix},
+  repeatPurchase:{label:'Inteligência de recompra',icon:'↗',render:viewRepeatPurchase},
   predictiveHealth:{label:'Saúde comercial preditiva',icon:'↗',render:viewPredictiveHealth},
   immobilizedCapital:{label:'Capital imobilizado',icon:'↗',render:viewImmobilized},
   reputationIntelligence:{label:'Inteligência de reputação',icon:'↗',render:viewReputation},
@@ -2119,6 +2133,25 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'repeat-save':async()=>{
+    const e=$('#repeat-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');const policy={enabled:$('#repeat-enabled').checked};
+    for(const [k] of REPEAT_LIMITS){const v=$('#repeat-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}
+    if(!confirm('Salvar política?'))return;await api('growth.repeatPurchase.set',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,policy,confirmed:true});await renderView();
+  },
+  'repeat-prev':async()=>{repeatOffset=Math.max(0,repeatOffset-20);await renderView();},
+  'repeat-next':async()=>{repeatOffset+=20;await renderView();},
+  'repeat-run':async()=>{
+    const e=$('#repeat-input'),root=$('#repeat-result');if(!e||!root||e.dataset.account!==state.accountId)throw Error('Loja mudou');const v=k=>$('#repeat-'+k).value.trim();
+    if(!$('#repeat-complete').checked||!$('#repeat-stable').checked||!$('#repeat-effective').checked)throw Error('Confirme as premissas');
+    const input={from:v('from'),to:v('to'),entryFrom:v('entryFrom'),entryTo:v('entryTo'),reference:v('reference'),method:v('method'),orders:JSON.parse(v('orders')),completeConfirmed:true,stablePseudonymsConfirmed:true,effectiveOrdersConfirmed:true};
+    if(!confirm('Registrar apenas agregados e autoria?'))return;
+    const r=await api('growth.repeatPurchase.run',{accountId:e.dataset.account,expectedRevision:e.dataset.revision,input,confirmed:true});
+    if(!root.isConnected||e.dataset.account!==state.accountId)return;
+    $('#repeat-orders').value='';
+    const f=v=>v===null||v===undefined?'—':num(v,2);
+    const labels={INSUFFICIENT_ELIGIBLE_CUSTOMERS:'Amostra insuficiente',BELOW_INTERNAL_TARGET:'Abaixo da meta interna',WITHIN_INTERNAL_TARGET:'Dentro da meta interna'};
+    root.innerHTML=card('Resultado — '+esc(labels[r.status]||r.status),'<p>Taxa de recompra: '+f(r.repeatPct)+'% | elegíveis: '+num(r.eligibleCustomers)+' | censurados: '+num(r.censoredCustomers)+' | mediana até recompra (dias): '+f(r.medianDaysToRepeat)+'</p><p>Intervalo Wilson descritivo: '+f(r.wilson95?.lowPct)+'% a '+f(r.wilson95?.highPct)+'%. Não garante representatividade.</p><details><summary>Agregados, método e referência</summary><pre>'+esc(JSON.stringify(r,null,2))+'</pre></details>');
+  },
   'hr-save':async()=>{
     const e=$('#hr-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');const policy={enabled:$('#hr-enabled').checked,weights:{}};
     const read=id=>{const v=$(id).value.trim();if(!v)throw Error('Preencha os limites');return Number(v);};

@@ -3917,3 +3917,23 @@ describe('Growth E50 — saúde comercial preditiva',()=>{
  expect((await call('growth.predictiveHealth.run',args)).ok).toBe(false);
  });
 });
+
+describe('Growth E44 — inteligência de recompra',()=>{
+ it('calcula agregados, isola loja, exige revisão e não registra tokens no histórico',async()=>{
+ const accountId='repeat-a',other='repeat-b';seedImportAccount(accountId);seedImportAccount(other);
+ const cfg=(await call('growth.repeatPurchase.get',{accountId})).result as {policy:Record<string,unknown>};
+ const policy={...cfg.policy,enabled:true,minLookbackDays:5,followupDays:10,minEligibleCustomers:5};
+ const saved=await call('growth.repeatPurchase.set',{accountId,expectedRevision:null,policy,confirmed:true});expect(saved.ok).toBe(true);
+ const token=(n:number)=>n.toString(16).padStart(64,'0');
+ const orders=Array.from({length:5},(_,j)=>({buyerToken:token(j+100),orderToken:token(j+1),orderedOn:'2025-01-10'}));orders.push({buyerToken:token(100),orderToken:token(99),orderedOn:'2025-01-15'});
+ const input={from:'2025-01-01',to:'2025-02-01',entryFrom:'2025-01-06',entryTo:'2025-01-20',reference:'relatório de pedidos',method:'pagos efetivos',orders,completeConfirmed:true,stablePseudonymsConfirmed:true,effectiveOrdersConfirmed:true};
+ const args={accountId,expectedRevision:(saved.result as {revision:string}).revision,input,confirmed:true};
+ const study=await call('growth.repeatPurchase.run',args);expect(study.result).toMatchObject({eligibleCustomers:5,repeatCustomers:1,repeatPct:20});
+ expect(JSON.stringify(study.result)).not.toContain(token(100));
+ expect((await call('growth.repeatPurchase.run',{...args,accountId:other})).ok).toBe(false);
+ const h=await call('growth.repeatPurchase.history',{accountId});expect(h.result).toMatchObject({rows:[{action:'GROWTH_REPEAT_PURCHASE_RUN',actor_user_id:expect.any(String)},{action:'GROWTH_REPEAT_PURCHASE_POLICY'}]});
+ expect(JSON.stringify(h.result)).not.toContain(token(100));
+ expect((await call('growth.repeatPurchase.set',{accountId,expectedRevision:args.expectedRevision,policy:{...policy,enabled:false},confirmed:true})).ok).toBe(true);
+ expect((await call('growth.repeatPurchase.run',args)).ok).toBe(false);
+ });
+});
