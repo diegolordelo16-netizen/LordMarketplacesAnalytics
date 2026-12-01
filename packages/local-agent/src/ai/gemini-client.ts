@@ -41,6 +41,8 @@ export interface GeminiCallInput {
   model: GeminiModel;
   systemPrompt: string;
   userContent: string;
+  /** Internal, server-rendered 640x360 PNG only. */
+  visionPng?: string;
   accountId?: string;
   temperature?: number;
   budget?: Partial<GeminiBudget>;
@@ -164,7 +166,7 @@ export class GeminiClient {
       };
     }
 
-    const estimatedIn = estimateTokens(input.systemPrompt + input.userContent);
+    const estimatedIn = estimateTokens(input.systemPrompt + input.userContent) + (input.visionPng ? 2048 : 0);
     if (estimatedIn > budget.maxInputTokens) {
       return {
         ok: false,
@@ -193,7 +195,7 @@ export class GeminiClient {
 
     const body = {
       systemInstruction: { parts: [{ text: input.systemPrompt }] },
-      contents: [{ role: 'user', parts: [{ text: input.userContent }] }],
+      contents: [{ role: 'user', parts: [{ text: input.userContent }, ...(input.visionPng ? [{ inlineData: { mimeType: 'image/png', data: input.visionPng } }] : [])] }],
       generationConfig: {
         temperature: input.temperature ?? 0.3,
         maxOutputTokens: budget.maxOutputTokens,
@@ -202,7 +204,7 @@ export class GeminiClient {
 
     let res: { ok: boolean; status: number; json: unknown };
     try {
-      res = await this.transport({ model: input.model, apiKey, body });
+      res = await this.transport({ model: input.model, apiKey, body, ...(input.visionPng ? {signal:AbortSignal.timeout(20000)} : {}) });
     } catch (err) {
       return {
         ok: false,

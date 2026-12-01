@@ -1245,3 +1245,39 @@ it('não confunde identificadores de produtos ou números sem rótulo com ID da 
  Object.assign(ctx,{root:{querySelectorAll:()=>[{innerText:'ID do produto: 987654'},{innerText:'123456'}]}});
  expect(vm.runInContext('visibleOfficialSellerId(root,"shopee")',ctx)).toBeNull();
 });
+
+
+it('fallback API não repete uma submissão web incerta e recuperação está no caminho central',()=>{
+ const worker=readFileSync(join(ext,'service-worker.js'),'utf8');
+ expect(worker).toContain("if(!sent&&ctx.apiFallback)");expect(worker).toContain("callHttp('capture.vision.api'");expect(worker).toContain("async function captureTab(tabId,expected={})");expect(worker).toContain("capture.vision.learn");
+ expect(()=>new vm.Script(worker)).not.toThrow();
+});
+it('regra de tabela exige ID e preço explícitos e rejeita ambiguidades',()=>{
+ const worker=readFileSync(join(ext,'service-worker.js'),'utf8');
+ const context=vm.createContext({getComputedStyle:()=>({display:'block',visibility:'visible'})});
+ vm.runInContext(worker.slice(worker.indexOf('function explicitListingTable('),worker.indexOf('/** Espera uma navegação completa')),context);
+ const cell=(innerText:string)=>({innerText,getClientRects:()=>[{}]});
+ const header={getClientRects:()=>[{}],querySelectorAll:()=>[cell('ID do anúncio'),cell('Preço')]};
+ const row={getClientRects:()=>[{}],querySelectorAll:()=>[cell('MLB123456'),cell('R$ 1.234,50')]};
+ const table={getClientRects:()=>[{}],querySelector:()=>header,querySelectorAll:()=>[row]};
+ Object.assign(context,{document:{querySelector:()=>null,querySelectorAll:()=>[table]}});
+ expect(vm.runInContext('explicitListingTable("mercado_livre")',context)).toEqual([{listingId:'MLB123456',price:1234.5}]);
+ Object.assign(context,{document:{querySelector:()=>null,querySelectorAll:()=>[table,table]}});
+ expect(vm.runInContext('explicitListingTable("mercado_livre")',context)).toEqual([]);
+});
+
+
+it('orquestra Gemini Web antes da API e não reenvia consulta de resultado incerto',async()=>{
+ const worker=readFileSync(join(ext,'service-worker.js'),'utf8');
+ const code=worker.slice(worker.indexOf('async function automaticVisualDiagnosis('),worker.indexOf('async function learnCapturedRoute('));
+ const run=async(mode:string)=>{
+  const calls:string[]=[];
+  const context=vm.createContext({visionRunning:false,GEMINI_VISION_URL:'https://gemini.google.com/app',geminiLayoutPng:async()=>[1,2,3],waitForTabComplete:async()=>{},geminiWebPrepare:function prepare(){},geminiWebSend:function send(){},geminiWebRead:function read(){},parseGeminiVisionAnswer:(v:unknown)=>v==='TABLE_LAYOUT_CHANGED'?v:null,setTimeout:(fn:()=>void)=>fn(),
+  chrome:{permissions:{contains:async()=>true},storage:{local:{get:async()=>({}),set:async()=>{}}},tabs:{create:async()=>({id:9}),remove:async()=>{}},scripting:{executeScript:async({func}:{func:Function})=>{calls.push(func.name);if(func.name==='prepare')return [{result:{ok:mode!=='preflight-fail'}}];if(func.name==='send')return [{result:{sent:true}}];return [{result:mode==='uncertain'?null:'TABLE_LAYOUT_CHANGED'}];}}},
+  callService:async(method:string)=>{calls.push(method);return {ok:true,result:{enabled:true,automatic:true}};},callHttp:async()=>{calls.push('API');return {ok:true,result:{ok:true,diagnosis:'TABLE_LAYOUT_CHANGED'}};},ctx:{accountId:'a',origin:'https://seller.shopee.com.br',pageKind:'seller_listings',layoutHash:'a'.repeat(64),layout:[],automatic:true,apiFallback:true}});
+  vm.runInContext(code,context);const result=await vm.runInContext('automaticVisualDiagnosis(ctx)',context);return {result,calls};
+ };
+ const web=await run('ok');expect(web.result.diagnosis).toBe('TABLE_LAYOUT_CHANGED');expect(web.calls).toContain('capture.vision.remember');expect(web.calls).not.toContain('API');
+ const fallback=await run('preflight-fail');expect(fallback.result.diagnosis).toBe('TABLE_LAYOUT_CHANGED');expect(fallback.calls).toContain('API');expect(fallback.calls).not.toContain('send');
+ const uncertain=await run('uncertain');expect(uncertain.result.diagnosis).toBeUndefined();expect(uncertain.calls).not.toContain('API');
+});

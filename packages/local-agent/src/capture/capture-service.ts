@@ -15,6 +15,7 @@ import type { LocalDatabase } from '../db/database';
 
 export interface IngestResult {
   ok: boolean;
+  runId?: string;
   listingsIngested: number;
   accountSnapshotsIngested: number;
   detailRowsIngested: number;
@@ -43,6 +44,7 @@ export class CaptureService {
     const data = parsed.data;
     const issues: DataQualityIssue[] = [];
     let written = 0;
+    let completedRunId: string|undefined;
     let accountSnapshotsWritten = 0;
     let detailRowsWritten=0,chartPointsWritten=0;
 
@@ -82,6 +84,7 @@ export class CaptureService {
         );
 
       const runId = randomUUID();
+      completedRunId=runId;
       this.db.db
         .prepare(
           `INSERT INTO data_source_runs (id, data_source_id, account_id, started_at, finished_at, status, records_read, records_written, method)
@@ -305,6 +308,7 @@ export class CaptureService {
     const quality = buildQualityReport(issues, data.listings.length + accountSnapshotsWritten+detailRowsWritten+chartPointsWritten);
     return {
       ok: quality.criticalCount === 0,
+      ...(completedRunId ? {runId:completedRunId} : {}),
       listingsIngested: written,
       accountSnapshotsIngested: accountSnapshotsWritten,
       detailRowsIngested:detailRowsWritten,

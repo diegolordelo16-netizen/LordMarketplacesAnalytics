@@ -288,7 +288,7 @@ async function learnPort(port) {
 }
 
 /** Fallback: painel HTTP local, autenticado por token guardado no storage local. */
-async function callHttp(method, payload) {
+async function callHttp(method, payload, timeoutMs=8000) {
   const stored = await chrome.storage.local.get(SESSION_KEY);
   const token = stored[SESSION_KEY]?.token;
   // Porta real descoberta, não a constante: o serviço pode ter subido em outra.
@@ -302,7 +302,7 @@ async function callHttp(method, payload) {
         headers: { 'content-type': 'application/json', authorization: `Bearer ${bearer}` },
         body: JSON.stringify({ id: nextId(), method, token: bearer, protocolVersion: PROTOCOL_VERSION, payload }),
       },
-      8000,
+      timeoutMs,
     );
   let res = await send(token);
   if (res.status === 401) {
@@ -409,12 +409,22 @@ async function ensureAccount(marketplace, accountId, snapshot) {
 }
 
 /** Pede o snapshot ao content script da aba e envia ao serviço. */
-async function captureTab(tabId, expected = {}) {
+async function captureTabCore(tabId, expected = {}, recovery=null) {
   const response = await chrome.tabs.sendMessage(tabId, { type: 'MI_CAPTURE_REQUEST', ...(expected.virtualized?{virtualized:true,accountId:expected.accountId,url:expected.url,filterSignature:expected.filterSignature,spaPage:expected.spaPage}:{}) }).catch(() => null);
   if (!response || !response.ok) {
     return { ok: false, error: response?.error ?? 'página sem captura disponível' };
   }
   const snapshot = response.snapshot;
+  if(recovery){
+    const {ctx,rule,listings}=recovery;
+    if(snapshot.accountId!==ctx.accountId||snapshot.pageKind!==ctx.pageKind||snapshot.url!==ctx.url||snapshot.filterSignature!==ctx.filterSignature)return {ok:false,error:'contexto da recuperação mudou'};
+    if(rule==='EXPLICIT_LISTING_TABLE'){
+      if(snapshot.listings?.length)return {ok:false,error:'extrator normal voltou a reconhecer; retome a captura normal'};
+      snapshot.listings=listings;
+      snapshot.coverageWarnings=[...new Set([...(snapshot.coverageWarnings??[]),'COBERTURA_VISUAL_PARCIAL'])];
+      snapshot.evidence={...snapshot.evidence,visionRule:rule,visionLayoutHash:ctx.layoutHash};
+    }
+  }
   if(expected.spaRecordIds!==undefined&&(JSON.stringify(spaRecordIds(snapshot))!==expected.spaRecordIds||snapshot.pageKind!==expected.pageKind))return {ok:false,error:'registros SPA mudaram antes da captura'};
   const listingFingerprint=JSON.stringify((snapshot.initialListingIds??(snapshot.listings??[]).map(row=>String(row.listingId))).sort());
   if(expected.excludedListingIds&&(snapshot.listings??[]).some(row=>expected.excludedListingIds.has(String(row.listingId))))return {ok:false,error:'anúncios já capturados nesta varredura'};
@@ -431,7 +441,7 @@ async function captureTab(tabId, expected = {}) {
     sourceClass: 'A_PRIMARY_UI',
     referenceAt: now,
     collectedAt: now,
-    method: 'content_script_dom',
+    method: recovery?['vision',recovery.rule,recovery.ctx.layoutHash].join(':'):'content_script_dom',
     ...(expected.captureKey ? { captureKey: expected.captureKey } : {}),
     ...(expected.spaFingerprint?{capturePageIdentity:expected.spaFingerprint}:{}),
     ...(expected.bindPageIdentity?{capturePageIdentity:[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([snapshot.spaPage??null,(snapshot.listings??[]).map(row=>String(row.listingId)).sort()]))))].map(v=>v.toString(16).padStart(2,'0')).join('')}:{}),
@@ -439,7 +449,7 @@ async function captureTab(tabId, expected = {}) {
     listings: snapshot.listings ?? [],
     details: Array.isArray(snapshot.details) ? snapshot.details.slice(0,100) : [],
     chartPoints: !expected.skipAreaTotals&&Array.isArray(snapshot.chartPoints) ? snapshot.chartPoints.slice(0,200) : [],
-    ...(!expected.skipAreaTotals&&snapshot.accountMetrics ? { accountMetrics: snapshot.accountMetrics } : {}),
+    ...(!expected.skipAreaTotals&&snapshot.accountMetrics&&Object.keys(snapshot.accountMetrics).length ? { accountMetrics: snapshot.accountMetrics } : {}),
     evidence: { ...(snapshot.evidence ?? {}), missing: (snapshot.missing ?? []).join(','), ...(snapshot.coverageWarnings?.length?{coverageWarnings:snapshot.coverageWarnings.join(',')}: {}) },
   };
 
@@ -480,6 +490,75 @@ async function captureTab(tabId, expected = {}) {
     catch (error) { return { ok: false, error: error.message, snapshot }; }
     return { ok: false, queued: true, error: err.message, snapshot };
   }
+}
+
+// Central wrapper: manual, scheduled, listing and multi-area scans share the same recovery.
+async function captureTab(tabId,expected={}){
+ const captured=await captureTabCore(tabId,expected);
+ if(captured.error==='nenhum dado visível para capturar nesta página'){
+  try{
+   const ctx=await prepareVisualFallback(tabId,false);
+   if(!ctx||ctx.accountId!==captured.snapshot?.accountId||ctx.url!==captured.snapshot?.url||ctx.filterSignature!==captured.snapshot?.filterSignature)return captured;
+   const visual=await automaticVisualDiagnosis(ctx);
+   captured.visual=visual;
+   if(!visual?.diagnosis||expected.virtualized||expected.spaRecordIds!==undefined||expected.listingFingerprint!==undefined||expected.excludedListingIds)return captured;
+   const rule=visual.rule??(visual.diagnosis==='EMPTY_OR_LOADING'?'RETRY_DOM':(['TABLE_LAYOUT_CHANGED','LABELS_CHANGED'].includes(visual.diagnosis)&&ctx.pageKind==='seller_listings'?'EXPLICIT_LISTING_TABLE':null));
+   if(!rule)return captured;
+   const check=await visualContext(tabId,false);
+   if(check.accountId!==ctx.accountId||check.url!==ctx.url||check.filterSignature!==ctx.filterSignature||check.layoutHash!==ctx.layoutHash)return captured;
+   let listings=null;
+   if(rule==='RETRY_DOM')await new Promise(r=>setTimeout(r,1200));
+   else{
+    const marketplace=marketplaceOf(ctx.url);
+    const read=async()=> (await chrome.scripting.executeScript({target:{tabId},func:explicitListingTable,args:[marketplace]}))[0]?.result;
+    const first=await read();await new Promise(r=>setTimeout(r,350));const second=await read();
+    if(!Array.isArray(first)||!first.length||JSON.stringify(first)!==JSON.stringify(second))return captured;
+    listings=first;
+   }
+   const after=await visualContext(tabId,false);
+   if(after.accountId!==ctx.accountId||after.url!==ctx.url||after.filterSignature!==ctx.filterSignature||after.layoutHash!==ctx.layoutHash)return captured;
+   const policy=await callService('capture.vision.lookup',{accountId:ctx.accountId,origin:ctx.origin,pageKind:ctx.pageKind,layoutHash:ctx.layoutHash});
+   if(!policy?.ok||!policy.result?.enabled||!policy.result.diagnosis)return captured;
+   const recovered=await captureTabCore(tabId,expected,{ctx,rule,listings});
+   if(!recovered.ok)return {...captured,visual};
+   const runId=recovered.res?.result?.runId;
+   if(runId){
+    const learned=await callService('capture.vision.learn',{accountId:ctx.accountId,origin:ctx.origin,pageKind:ctx.pageKind,layoutHash:ctx.layoutHash,rule,captureId:runId}).catch(()=>null);
+    recovered.visual={...visual,automaticResult:learned?.ok?'Captura recuperada; estratégia local validada e memorizada.':'Captura recuperada; memória não confirmada.'};
+   }
+   return recovered;
+  }catch{return captured;}
+ }
+ return captured;
+}
+function explicitListingTable(marketplace){
+ // Conservative parser: explicit ID and exact BRL price in a single visible table.
+ const visible=e=>!!e&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none';
+ if(document.querySelector('input[type="password"]'))return [];
+ const idLabels={mercado_livre:/^(id do anúncio|id da publicação|listing id)$/i,shopee:/^(id do produto|product id|item id)$/i,amazon:/^(sku|seller sku)$/i};
+ const idLabel=idLabels[marketplace];if(!idLabel)return [];
+ const candidates=[];
+ for(const table of [...document.querySelectorAll('table,[role="table"],[role="grid"]')].filter(visible).slice(0,20)){
+  const header=table.querySelector('thead tr,[role="row"]:has([role="columnheader"])');if(!visible(header))continue;
+  const headers=[...header.querySelectorAll('th,[role="columnheader"]')];
+  if(headers.some(e=>!visible(e)||(e.colSpan??1)!==1))continue;
+  const idCols=headers.map((e,i)=>idLabel.test(e.innerText.trim())?i:-1).filter(i=>i>=0),priceCols=headers.map((e,i)=>/^(preço|price)$/i.test(e.innerText.trim())?i:-1).filter(i=>i>=0);
+  if(idCols.length!==1||priceCols.length!==1)continue;
+  const rows=[...table.querySelectorAll('tbody tr,[role="row"]')].filter(e=>e!==header&&visible(e));
+  if(!rows.length||rows.length>100)continue;
+  const out=[],seen=new Set();let valid=true;
+  for(const row of rows){
+   const cells=[...row.querySelectorAll(':scope > td,:scope > [role="cell"],:scope > [role="gridcell"]')];
+   if(cells.length!==headers.length||cells.some(e=>!visible(e)||(e.colSpan??1)!==1||(e.rowSpan??1)!==1)){valid=false;break;}
+   const raw=cells[idCols[0]].innerText.trim(),money=cells[priceCols[0]].innerText.trim();
+   let id=marketplace==='mercado_livre'?(/^MLB-?[0-9]{5,14}$/i.test(raw)?raw.toUpperCase().replace('-',''):null):marketplace==='shopee'?(/^[0-9]{5,20}$/.test(raw)?raw:null):(/^[A-Za-z0-9_.-]{1,100}$/.test(raw)?'SKU:'+raw:null);
+   if(!id||seen.has(id)||!/^R\$\s*(?:[0-9]{1,3}(?:\.[0-9]{3})+|[0-9]+),[0-9]{2}$/.test(money)){valid=false;break;}
+   const price=Number(money.replace(/^R\$\s*/,'').replace(/\./g,'').replace(',','.'));if(!Number.isFinite(price)||price<0){valid=false;break;}
+   seen.add(id);out.push({listingId:id,price,...(marketplace==='amazon'?{sku:raw}:{})});
+  }
+  if(valid&&out.length)candidates.push(out);
+ }
+ return candidates.length===1?candidates[0]:[];
 }
 
 /** Espera uma navegação completa sem depender de endpoints privados. */
@@ -1404,21 +1483,21 @@ function visualLayoutGeometry(){
 }
 async function visualContext(tabId, requireActive=true){
   const tab=await chrome.tabs.get(tabId),ctx=await navigationPage(tabId);
-  if((requireActive&&!tab.active)||!['seller_dashboard','seller_listings','seller_ads','seller_inventory'].includes(ctx.pageKind))throw Error('área comercial de leitura na aba ativa necessária');
+  if((requireActive&&!tab.active)||!AUTHORIZED_AREA_KINDS.has(ctx.pageKind))throw Error('área comercial de leitura na aba ativa necessária');
   const result=await chrome.scripting.executeScript({target:{tabId},func:visualLayoutGeometry});
   const layout=result[0]?.result;
-  if(!Array.isArray(layout)||!layout.length)throw Error('nenhuma estrutura visual reconhecida');
+  if(!Array.isArray(layout))throw Error('estrutura visual indisponível');
   const after=await navigationPage(tabId),current=await chrome.tabs.get(tabId);
   if((requireActive&&!current.active)||current.url!==tab.url||JSON.stringify(after)!==JSON.stringify(ctx))throw Error('aba mudou durante diagnóstico');
   const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([ctx.route,layout]))))].map(v=>v.toString(16).padStart(2,'0')).join('');
-  return {tabId,windowId:tab.windowId,accountId:ctx.accountId,origin:ctx.origin,pageKind:ctx.pageKind,layoutHash:hash,layout};
+  return {tabId,windowId:tab.windowId,accountId:ctx.accountId,origin:ctx.origin,pageKind:ctx.pageKind,layoutHash:hash,layout,url:tab.url,filterSignature:ctx.filterSignature};
 }
 async function prepareVisualFallback(tabId, requireActive=true){
   try{
     const ctx=await visualContext(tabId,requireActive),payload={accountId:ctx.accountId,origin:ctx.origin,pageKind:ctx.pageKind,layoutHash:ctx.layoutHash};
     const cfg=await callService('capture.vision.lookup',payload);
     if(!cfg?.ok||!cfg.result?.enabled)return null;
-    return {...ctx,diagnosis:cfg.result.diagnosis,automatic:cfg.result.automatic===true};
+    return {...ctx,diagnosis:cfg.result.diagnosis,automatic:cfg.result.automatic===true,apiFallback:cfg.result.apiFallback===true,rule:cfg.result.rule??null};
   }catch{return null;}
 }
 // Only our newly opened Gemini tab, never an existing conversation. No account data,
@@ -1477,11 +1556,11 @@ async function geminiWebRead(){
  return typeof text==='string'?text.slice(0,200):null;
 }
 async function automaticVisualDiagnosis(ctx){
- if(!ctx?.automatic||ctx.diagnosis||visionRunning)return ctx;
+ if(!ctx||(!ctx.automatic&&!ctx.apiFallback)||ctx.diagnosis||visionRunning)return ctx;
  visionRunning=true;let tabId=null,sent=false;
  const payload={accountId:ctx.accountId,origin:ctx.origin,pageKind:ctx.pageKind,layoutHash:ctx.layoutHash};
  try{
-  if(!await chrome.permissions.contains({origins:['https://gemini.google.com/*']}))return {...ctx,automaticResult:'Permissão Gemini Web não concedida.'};
+  if(!ctx.automatic||!await chrome.permissions.contains({origins:['https://gemini.google.com/*']}))throw Error('Gemini Web indisponível ou não autorizado');
   const key='mi.vision.auto.attempts',now=Date.now(),stored=await chrome.storage.local.get(key);
   const recent=(Array.isArray(stored[key])?stored[key]:[]).filter(x=>Number.isSafeInteger(x)&&x<=now&&now-x<86400000);
   if(recent.length>=5||recent.some(x=>now-x<600000))return {...ctx,automaticResult:'Limite de diagnóstico automático atingido.'};
@@ -1510,7 +1589,12 @@ async function automaticVisualDiagnosis(ctx){
    return {...ctx,diagnosis,automaticResult:'Diagnóstico Gemini Web memorizado: '+diagnosis};
   }
   throw Error('resposta não reconhecida no prazo');
- }catch(e){return {...ctx,automaticResult:(sent?'Envio possivelmente realizado; não repetir automaticamente. ':'Gemini Web indisponível. ')+String(e?.message||e).slice(0,160)};}
+ }catch(e){
+  if(!sent&&ctx.apiFallback){
+   try{const result=await callHttp('capture.vision.api',{...payload,layout:ctx.layout},27000);const diagnosis=parseGeminiVisionAnswer(result?.result?.diagnosis);if(result?.ok&&result.result?.ok&&diagnosis)return {...ctx,diagnosis,automaticResult:'Diagnóstico Gemini API memorizado: '+diagnosis};return {...ctx,automaticResult:'Fallback API não concluído: '+String(result?.result?.error??result?.error?.message??'sem diagnóstico').slice(0,120)};}catch{return {...ctx,automaticResult:'Fallback API indisponível; nenhuma resposta simulada.'};}
+  }
+  return {...ctx,automaticResult:(sent?'Envio possivelmente realizado; não repetir automaticamente. ':'Gemini Web indisponível. ')+String(e?.message||e).slice(0,160)};
+ }
  finally{if(tabId&&!sent)await chrome.tabs.remove(tabId).catch(()=>{});visionRunning=false;}
 }
 async function learnCapturedRoute(tabId, snapshot) {
@@ -1837,7 +1921,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         if(!tab?.id)throw Error('abra a aba comercial');
         if(message.method==='vision.context'){
           const ctx=await navigationPage(tab.id);
-          if(!['seller_dashboard','seller_listings','seller_ads','seller_inventory'].includes(ctx.pageKind))throw Error('área comercial não suportada');
+          if(!AUTHORIZED_AREA_KINDS.has(ctx.pageKind))throw Error('área comercial não suportada');
           const config=await callService('capture.vision.get',{accountId:ctx.accountId,origin:ctx.origin});
           sendResponse(config?.ok?{ok:true,result:{accountId:ctx.accountId,origin:ctx.origin,config:config.result}}:config);return;
         }
@@ -1854,7 +1938,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         if (!tab?.id) throw new Error('nenhuma aba ativa');
         const captured = await captureTab(tab.id);
         if (captured.ok) captured.learning = await learnCapturedRoute(tab.id, captured.snapshot);
-        else if(captured.error==='nenhum dado visível para capturar nesta página')captured.visual=await automaticVisualDiagnosis(await prepareVisualFallback(tab.id));
+        // Visual fallback is handled centrally by captureTab for all callers.
         sendResponse(captured);
         return;
       }
