@@ -791,6 +791,16 @@ async function viewGrowth() {
 }
 
 // ------------------------------------------------------------------ AGENTES DE IA
+const LEARNING_FIELDS=[['days','Janela em dias'],['minObservations','Mínimo de recomendações medidas'],['minSampleSize','Amostra mínima por observação'],['warnBelowPct','Alerta até (%)'],['positiveAtPct','Padrão positivo a partir de (%)']];
+const LEARNING_SOURCES=['A_PRIMARY_UI','B_PLATFORM_EXPORT','F_USER_INPUT'];
+async function viewObservedLearning(){
+ const accountId=state.accountId;
+ if(!accountId)return card('Aprendizado observacional','<p>Selecione uma loja.</p>');
+ const config=await api('control.learning.get',{accountId});
+ const report=await api('control.learning.report',{accountId,limit:100});
+ const p=config.policy;
+ return card('Aprendizado observacional por loja','<p>Resultados informados e medidos; não demonstram causalidade nem autorizam alterações. Quando habilitado, o Director suspende a sugestão final se houver histórico desfavorável suficiente da mesma ação.</p><div id="learning-editor" data-account="'+esc(accountId)+'" data-revision="'+esc(config.revision||'')+'"><label><input id="learning-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar aprendizado observacional</label><div class="form-grid">'+LEARNING_FIELDS.map(([k,t])=>'<label>'+esc(t)+'<input type="number" id="learning-'+k+'" value="'+esc(p[k])+'"></label>').join('')+'</div>'+LEARNING_SOURCES.map(s=>'<label><input type="checkbox" data-learning-source="'+s+'" '+(p.sources.includes(s)?'checked':'')+'> '+esc(s)+'</label>').join('')+'<button class="btn" data-act="learning-save">Salvar política</button></div><p>Estado: '+esc(report.status)+' · Grupos: '+num(report.totalGroups)+' · Observações excluídas: '+num(report.excluded)+'</p>'+table(['Agente','Estratégia','Observações','Positivas','Desfavoráveis','% observado','Classificação'],report.groups.map(g=>'<tr><td>'+esc(g.agentKey)+'</td><td>'+esc(g.action)+'</td><td>'+num(g.observations)+'</td><td>'+num(g.successes)+'</td><td>'+num(g.failures)+'</td><td>'+num(g.observedSuccessPct,1)+'%</td><td>'+esc(g.status)+'</td></tr>'),'Sem observações elegíveis.')+'<p class="muted small">Até 100 grupos exibidos. Último feedback por recomendação; amostras não somadas. Taxa observada não é probabilidade de sucesso.</p>');
+}
 async function viewAgents() {
   const [runs, budget, memory, recommendations,debates] = await Promise.all([
     api('agent.runs', {accountId:state.accountId||undefined}).catch(() => []),
@@ -1559,6 +1569,7 @@ const VIEWS = {
   voc: { label: 'Voz do cliente', icon: '☰', render: viewVoc },
   growth: { label: 'Growth Lab', icon: '⟳', render: viewGrowth },
   agents: { label: 'Agentes de IA', icon: '✦', render: viewAgents },
+  observedLearning:{label:'Aprendizado dos agentes',icon:'◎',render:viewObservedLearning},
   tasks: { label: 'Tarefas', icon: '⧗', render: viewTasks },
   connectors: { label: 'Conectores', icon: '⇄', render: viewConnectors },
   accounts: { label: 'Contas & Catálogo', icon: '▣', render: viewAccounts },
@@ -1706,6 +1717,14 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'learning-save':async()=>{
+    const e=$('#learning-editor');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
+    const policy={enabled:$('#learning-enabled').checked,sources:[...e.querySelectorAll('[data-learning-source]:checked')].map(x=>x.dataset.learningSource)};
+    for(const [key] of LEARNING_FIELDS){const value=$('#learning-'+key).value.trim();if(!value)throw Error('Preencha os limites');policy[key]=Number(value);}
+    if(!confirm('Salvar aprendizado observacional para esta loja?'))return;
+    await api('control.learning.set',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,policy,confirmed:true});
+    toast('Política registrada.');if(e.isConnected)await renderView();
+  },
   'monitor-save':async()=>{
     const e=$('#monitor-editor');if(!e)return;
     const policy={enabled:$('#monitor-enabled').checked,intervalMinutes:Number($('#monitor-interval').value),retainRuns:Number($('#monitor-retain').value),verifyDatabase:$('#monitor-database').checked,verifyAudit:$('#monitor-audit').checked};
