@@ -3814,3 +3814,26 @@ describe('Growth E39 — benchmark competitivo',()=>{
  expect((await call('growth.benchmark.run',args)).ok).toBe(false);
  });
 });
+
+describe('Growth E41 — sazonalidade',()=>{
+ it('usa ciclos completos por anúncio, isola conta, revisa política e audita estudo',async()=>{
+ const accountId='season-a',other='season-b',listingId='season-l1',at='2025-01-01T00:00:00.000Z';seedImportAccount(accountId);seedImportAccount(other);
+ db.db.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(listingId,accountId,'mercado_livre',listingId,'Anúncio','ACTIVE',at,at);
+ const end='2025-02-12',t=Date.parse(end+'T00:00:00Z'),day=86400000;
+ for(let j=0;j<6;j++){
+  const from=new Date(t-(6-j)*7*day).toISOString().slice(0,10),to=new Date(t-(5-j)*7*day-day).toISOString().slice(0,10);
+  db.db.prepare('INSERT INTO listing_snapshots(id,listing_id,account_id,captured_at,reference_at,metrics_json,source_class,evidence_json) VALUES(?,?,?,?,?,?,?,?)').run('season-obs-'+j,listingId,accountId,'2025-02-12T12:00:00.000Z',at,JSON.stringify({units:j%2?30:10}),'A_PRIMARY_UI',JSON.stringify({filtersAndPeriod:'start_date='+from+'|end_date='+to+'|status=all'}));
+ }
+ const cfg=(await call('growth.seasonality.get',{accountId})).result as {policy:Record<string,unknown>};expect(cfg.policy.enabled).toBe(false);
+ const policy={...cfg.policy,enabled:true,cycleWeeks:2,trainingCycles:2,backtestCycles:1,minCycleUnits:1};
+ const saved=await call('growth.seasonality.set',{accountId,expectedRevision:null,policy,confirmed:true});expect(saved.ok).toBe(true);
+ const args={accountId,expectedRevision:(saved.result as {revision:string}).revision,input:{listingId,end},confirmed:true};
+ expect((await call('growth.seasonality.run',args)).result).toMatchObject({status:'SEASONAL_PATTERN_OBSERVED',wapePct:0,baselineWapePct:50,comparable:true});
+ expect((await call('growth.seasonality.run',{...args,input:{listingId,end:'2025-02-19'}})).result).toMatchObject({status:'INSUFFICIENT_EVIDENCE'});
+ const otherCfg=await call('growth.seasonality.set',{accountId:other,expectedRevision:null,policy,confirmed:true});expect(otherCfg.ok).toBe(true);
+ expect((await call('growth.seasonality.run',{...args,accountId:other,expectedRevision:(otherCfg.result as {revision:string}).revision})).ok).toBe(false);
+ expect((await call('growth.seasonality.history',{accountId})).result).toMatchObject({rows:[{action:'GROWTH_SEASONALITY_RUN',actor_user_id:expect.any(String)},{action:'GROWTH_SEASONALITY_RUN'},{action:'GROWTH_SEASONALITY_POLICY'}]});
+ expect((await call('growth.seasonality.set',{accountId,expectedRevision:args.expectedRevision,policy:{...policy,enabled:false},confirmed:true})).ok).toBe(true);
+ expect((await call('growth.seasonality.run',args)).ok).toBe(false);
+ });
+});

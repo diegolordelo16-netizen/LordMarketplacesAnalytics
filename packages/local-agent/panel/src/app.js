@@ -1514,6 +1514,18 @@ let adsAccount='',adsEnd='',adsOffset=0;
 const CONTENT_FEATURES=[['reverseEngineering','Referências de anúncios'],['coverAudit','Auditoria de capa'],['intent','Intenção de busca'],['attributeSales','Atributos e conversão']];
 const CONTENT_LIMITS=[['days','Dias por janela'],['maxItems','Máximo de itens'],['minReferenceSamples','Amostra mínima da referência'],['maxObservedOrder','Posição máxima observada'],['minImageWidth','Largura mínima (px)'],['minImageHeight','Altura mínima (px)'],['minAspect','Proporção mínima'],['maxAspect','Proporção máxima'],['minLuma','Luminosidade mínima'],['maxLuma','Luminosidade máxima'],['minContrast','Contraste mínimo'],['minListingsPerAttribute','Anúncios mínimos por grupo'],['minVisits','Visitas mínimas']];
 let contentAccount='',contentEnd='';
+const SEASON_LIMITS=[['cycleWeeks','Semanas por ciclo'],['trainingCycles','Ciclos de treino'],['backtestCycles','Ciclos de teste'],['minCycleUnits','Unidades mínimas por ciclo'],['maxWapePct','WAPE máximo (%)'],['minImprovementPp','Melhoria mínima (p.p.)'],['minPhaseDeviationPct','Desvio de fase mínimo (%)']];
+let seasonAccount='',seasonOffset=0;
+async function viewSeasonality(){
+ const accountId=state.accountId;if(!accountId)return card('Sazonalidade','<p>Selecione uma loja.</p>');
+ if(seasonAccount!==accountId){seasonAccount=accountId;seasonOffset=0;}
+ const cfg=await api('growth.seasonality.get',{accountId}),p=cfg.policy;
+ const config=card('Sazonalidade — política','<div id="season-config" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision||'')+'"><label><input id="season-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar</label><div class="form-grid">'+SEASON_LIMITS.map(([k,t])=>'<label>'+esc(t)+'<input id="season-'+k+'" type="number" step="any" min="0" value="'+esc(p[k])+'"></label>').join('')+'</div><button class="btn" data-act="season-save">Salvar política</button></div>');
+ const h=await api('growth.seasonality.history',{accountId,offset:seasonOffset,limit:20});
+ const history=card('Histórico de estudos','<button class="btn" data-act="season-prev" '+(seasonOffset===0?'disabled':'')+'>Anterior</button> <button class="btn" data-act="season-next" '+(!h.hasMore?'disabled':'')+'>Próximo</button>'+table(['Data','Usuário','Operação','Registro'],h.rows.map(x=>'<tr><td>'+esc(x.at)+'</td><td>'+esc(x.actor_user_id)+'</td><td>'+esc(x.action)+'</td><td><details><summary>Ver registro</summary><pre>'+esc(JSON.stringify(x.after,null,2))+'</pre></details></td></tr>'),'Sem histórico.'));
+ if(!p.enabled)return config+history;
+ return config+card('Analisar ciclos semanais','<div id="season-input" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision)+'"><p>Utiliza unidades vendidas por anúncio, semanas UTC completas e filtros idênticos. O ciclo é relativo à data final; 52 semanas não equivalem ao ano civil. Ausência não vira zero. Teste retrospectivo por ciclos completos contra média não sazonal, não previsão ou efeito de feriado.</p><label>ID interno do anúncio<input id="season-listing"></label><label>Fim UTC exclusivo<input id="season-end" type="date" value="'+esc(new Date().toISOString().slice(0,10))+'"></label><button class="btn" data-act="season-run">Analisar e registrar</button></div>')+'<div id="season-result"></div>'+history;
+}
 const BENCH_LIMITS=[['maxDays','Máximo de dias'],['minPeers','Pares mínimos'],['maxPeers','Pares máximos'],['minVisits','Visitas mínimas'],['minOrders','Pedidos mínimos'],['minNetRevenueCents','Receita líquida mínima (centavos)'],['minGapPp','Diferença relevante (p.p.)']];
 let benchAccount='',benchOffset=0;
 async function viewBenchmark(){
@@ -1868,6 +1880,7 @@ const VIEWS = {
   adsIntelligence:{label:'Inteligência Ads',icon:'↗',render:viewAdsIntelligence},
   contentIntelligence:{label:'Inteligência de conteúdo',icon:'◎',render:viewContentIntelligence},
   portfolioMatrix:{label:'Matriz de portfólio',icon:'▦',render:viewPortfolioMatrix},
+  seasonality:{label:'Inteligência de sazonalidade',icon:'↗',render:viewSeasonality},
   competitiveBenchmark:{label:'Benchmark competitivo',icon:'↗',render:viewBenchmark},
   commercialStrength:{label:'Índice de força comercial',icon:'↗',render:viewStrength},
   buyBox:{label:'Inteligência de Buy Box',icon:'↗',render:viewBuyBox},
@@ -2047,6 +2060,23 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'season-save':async()=>{
+    const e=$('#season-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');const policy={enabled:$('#season-enabled').checked};
+    for(const [k] of SEASON_LIMITS){const v=$('#season-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}
+    if(!confirm('Salvar política?'))return;await api('growth.seasonality.set',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,policy,confirmed:true});await renderView();
+  },
+  'season-prev':async()=>{seasonOffset=Math.max(0,seasonOffset-20);await renderView();},
+  'season-next':async()=>{seasonOffset+=20;await renderView();},
+  'season-run':async()=>{
+    const e=$('#season-input'),root=$('#season-result');if(!e||!root||e.dataset.account!==state.accountId)throw Error('Loja mudou');
+    const input={listingId:$('#season-listing').value.trim(),end:$('#season-end').value};
+    if(!confirm('Registrar estudo e autoria?'))return;
+    const r=await api('growth.seasonality.run',{accountId:e.dataset.account,expectedRevision:e.dataset.revision,input,confirmed:true});
+    if(!root.isConnected||e.dataset.account!==state.accountId)return;
+    const f=v=>v===null||v===undefined?'—':num(v,2);
+    const labels={INSUFFICIENT_EVIDENCE:'Evidência insuficiente',CYCLE_VOLUME_TOO_SMALL:'Volume insuficiente',ERROR_ABOVE_LIMIT:'Erro acima do limite',NO_SEASONAL_ADVANTAGE:'Sem vantagem sazonal',SEASONAL_PATTERN_OBSERVED:'Padrão sazonal observado'};
+    root.innerHTML=card('Resultado — '+esc(labels[r.status]||r.status),'<p>WAPE sazonal: '+f(r.wapePct)+'% | WAPE referência: '+f(r.baselineWapePct)+'% | melhoria: '+f(r.improvementPp)+' p.p.</p>'+table(['Fase','Índice (100=média)','Unidades médias','Sinal'],r.phases.map(x=>'<tr><td>'+esc(x.phase)+'</td><td>'+f(x.index)+'</td><td>'+f(x.meanUnits)+'</td><td>'+esc(({HIGH:'Alta',LOW:'Baixa',TYPICAL:'Típica'})[x.signal]||x.signal)+'</td></tr>'),'Sem padrão validado.')+'<details><summary>Série, teste e evidências</summary><pre>'+esc(JSON.stringify(r,null,2))+'</pre></details>');
+  },
   'bench-save':async()=>{
     const e=$('#bench-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');const policy={enabled:$('#bench-enabled').checked};
     for(const [k] of BENCH_LIMITS){const v=$('#bench-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}
