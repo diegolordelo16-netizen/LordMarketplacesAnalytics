@@ -50,6 +50,11 @@ export class ProviderPool{
  pause(x:Credential,group:boolean,ms:number){const key=this.cooldownKey(x,group),until=Math.max(this.until(key),Date.now()+ms);this.db.db.prepare('INSERT INTO settings(key,value_json,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at').run(key,JSON.stringify(until),new Date().toISOString());}
  publicList(){return this.entries().map(({apiKey,...x})=>({...x,hint:'••••'+apiKey.slice(-4),pausedUntil:this.pausedUntil({...x,apiKey})}));}
 }
+export function retryAfterDelay(raw:string|null,now=Date.now()):number|undefined{
+ if(!raw?.trim())return undefined;
+ const seconds=/^\d+$/.test(raw.trim())?Number(raw)*1000:Date.parse(raw)-now;
+ return Number.isFinite(seconds)&&seconds>0?Math.min(seconds,30*86400000):undefined;
+}
 /** Fixed provider origins only; never forward credentials to user-supplied URLs or redirects. */
 export async function chatProviderTransport(entry:Credential,req:Parameters<GeminiTransport>[0],fetcher:typeof fetch=fetch):ReturnType<GeminiTransport>{
  const endpoints={openrouter:'https://openrouter.ai/api/v1/chat/completions',mistral:'https://api.mistral.ai/v1/chat/completions',huggingface:'https://router.huggingface.co/v1/chat/completions',cloudflare:'https://api.cloudflare.com/client/v4/accounts/'+entry.cloudAccount+'/ai/v1/chat/completions'};
@@ -61,6 +66,6 @@ export async function chatProviderTransport(entry:Credential,req:Parameters<Gemi
  try{parsed=await response.json() as typeof parsed;}catch{}
  const p=parsed as {choices?:{message?:{content?:string};finish_reason?:string}[];usage?:{prompt_tokens?:number;completion_tokens?:number};error?:{code?:number}}|null;
  const code=p?.error?.code,status=response.ok&&typeof code==='number'&&code>=400&&code<=599?code:response.status;
- const retry=Number(response.headers.get('retry-after'));
- return {ok:response.ok&&!p?.error,status,retryAfterMs:Number.isFinite(retry)&&retry>0?retry*1000:undefined,json:{candidates:[{content:{parts:[{text:typeof p?.choices?.[0]?.message?.content==='string'?p.choices[0].message.content:''}]},finishReason:p?.choices?.[0]?.finish_reason}],usageMetadata:{promptTokenCount:p?.usage?.prompt_tokens,candidatesTokenCount:p?.usage?.completion_tokens}}};
+ const retry=retryAfterDelay(response.headers.get('retry-after'));
+ return {ok:response.ok&&!p?.error,status,retryAfterMs:retry,json:{candidates:[{content:{parts:[{text:typeof p?.choices?.[0]?.message?.content==='string'?p.choices[0].message.content:''}]},finishReason:p?.choices?.[0]?.finish_reason}],usageMetadata:{promptTokenCount:p?.usage?.prompt_tokens,candidatesTokenCount:p?.usage?.completion_tokens}}};
 }
