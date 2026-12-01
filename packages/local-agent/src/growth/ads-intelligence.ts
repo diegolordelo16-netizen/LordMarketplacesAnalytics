@@ -110,7 +110,7 @@ export function adsIntelligence(db:LocalDatabase,accountId:string,p:AdsPolicy,a:
   const {current}=selectWindows(raw,a,b,'listing');
   const finance=new Map<string,Data[]>();
   if(p.features.includes('scale'))for(const row of db.rows<Data>('SELECT * FROM realized_profit_snapshots WHERE account_id=? AND period_start<=? AND period_end>=?',accountId,endDay(a.to),startDay(a.from))){const k=String(row.listing_id),g=finance.get(k)??[];g.push(row);finance.set(k,g);}
-  listings=[...current.values()].map(o=>listingAdSignals(o,reconciledPriceProfit(finance.get(o.key)??[],o.metrics,{accountId,listingId:o.key,start:startDay(a.from),end:endDay(a.to)}),p,now));
+  listings=[...current.values()].map(o=>listingAdSignals(o,p,reconciledPriceProfit(finance.get(o.key)??[],o.metrics,{accountId,listingId:o.key,start:startDay(a.from),end:endDay(a.to)}),now));
  }
  return {campaigns:campaigns.slice(0,p.maxItems),listings:listings.slice(0,p.maxItems),totalCampaigns:campaigns.length,totalListings:listings.length,truncated:campaigns.length>p.maxItems||listings.length>p.maxItems,remoteWritesEnabled:false};
 }
