@@ -1517,8 +1517,9 @@ export class LocalService {
       if(i.rule==='EXPLICIT_LISTING_TABLE'&&i.pageKind!=='seller_listings')throw Error('regra incompatível');
       const key='vision_rule:'+visionMemoryKey(i);
       // The capture receipt is checked below against persisted source evidence.
-      const receipt=db.row<{account_id:string}>('SELECT account_id FROM capture_runs WHERE id=?',i.captureId);
-      if(!receipt||receipt.account_id!==i.accountId)throw Error('captura local não comprovada');
+      const receipt=db.row<{account_id:string;method:string;records_written:number;data_source_id:string}>('SELECT account_id,method,records_written,data_source_id FROM data_source_runs WHERE id=? AND status=?',i.captureId,'OK');
+      const account=navigationAccount(i);
+      if(!receipt||receipt.account_id!==i.accountId||receipt.data_source_id!=='ui:'+account.marketplace||receipt.records_written<1||receipt.method!==['vision',i.rule,i.layoutHash].join(':'))throw Error('captura local não comprovada');
       saveControlSetting(key,i.rule,auth.userId);
       controlRevision(auth,'CAPTURE_VISION_RULE_LEARNED','account',i.accountId,null,{rule:i.rule,layoutHash:i.layoutHash,captureId:i.captureId},i.accountId);
       return {ok:true,rule:i.rule};
