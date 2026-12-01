@@ -13,7 +13,7 @@ export const STOPPED_METHODS=new Set([
  'sync.createAll','sync.retryFailed','sync.claimBrowserRequest','sync.claimScheduled','sync.claimAccount','sync.schedule.create',
  'campaign.change.prepare','campaign.change.review','campaign.budget.claim','offer.variation.prepare','offer.variation.review','offer.variation.update','offer.variation.delete','listing.change.prepare','listing.change.review','listing.browser.claim',
  'variation.api.createUpOffer','variation.api.create','variation.api.remove','variation.api.editStock',
- 'analysis.run','analysis.schedule.create','report.schedule.create','agent.run','agent.debate','agent.workspace.ask','forecast.run','control.simulate',
+ 'analysis.run','analysis.schedule.create','report.schedule.create','agent.run','agent.debate','agent.workspace.ask','ai.providers.benchmark','forecast.run','control.simulate',
  'connector.sync','connector.test','seo.external.volume','seo.external.research','seo.watch.create','keyword.googleVolume','gemini.testKey','autoupgrade.propose','autoupgrade.apply','autoupgrade.rollback',
  'competitor.search','competitor.reanalyze','competitor.searchPlan',
 ]);
