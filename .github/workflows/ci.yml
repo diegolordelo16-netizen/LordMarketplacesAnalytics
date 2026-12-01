@@ -40,6 +40,11 @@ jobs:
         run: npm run ext:build
       - name: Test
         run: npm test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MarketplaceIntelligence-extension
+          path: dist/extension/
+          if-no-files-found: error
       - name: Regressões de coleta e dashboard
         run: node --test scripts/regression-3109.test.mjs
       - name: Auditoria estática
