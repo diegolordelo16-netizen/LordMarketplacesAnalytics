@@ -105,6 +105,8 @@ export const IPC_METHODS = [
   'ai.providers.update',
   'ai.providers.overview',
   'ai.providers.routing.set',
+  'ai.providers.catalog.refresh',
+  'ai.providers.catalog.useFree',
   'account.upsert',
   'account.list',
   'account.observeSellerId',
