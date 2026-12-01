@@ -3499,3 +3499,33 @@ describe('Growth E27 — capital em estoque',()=>{
   expect(db.row("SELECT actor_user_id FROM audit_log WHERE account_id=? AND action='GROWTH_STOCK_CAPITAL_POSITION'",accountId)).toMatchObject({actor_user_id:expect.any(String)});
  });
 });
+
+describe('Growth E28 — kits e afinidade',()=>{
+ it('valida cestas, isola conta, simula margem e exige revisões',async()=>{
+ const accountId='kit-affinity-a',other='kit-affinity-b';seedImportAccount(accountId);seedImportAccount(other);
+ const a=(await call('catalog.sku.upsert',{accountId,sku:'KIT-A'})).result as {id:string};
+ const b=(await call('catalog.sku.upsert',{accountId,sku:'KIT-B'})).result as {id:string};
+ const c=(await call('catalog.sku.upsert',{accountId,sku:'KIT-C'})).result as {id:string};
+ const f=(await call('catalog.sku.upsert',{accountId:other,sku:'KIT-F'})).result as {id:string};
+ const policy={enabled:true,minOrders:2,minPairOrders:1,minSupportPct:0,minConfidencePct:0,minLift:1,maxPairs:100,minMarginPct:15};
+ expect((await call('growth.kitAffinity.report',{accountId})).result).toMatchObject({status:'DISABLED'});
+ const config=await call('growth.kitAffinity.set',{accountId,expectedRevision:null,policy,confirmed:true});expect(config.ok).toBe(true);
+ for(const skuId of [a.id,b.id])expect((await call('finance.costs.upsert',{accountId,skuId,unitCostCents:200})).ok).toBe(true);
+ const dataset={from:'2025-01-01',to:'2025-02-01',reference:'ERP',method:'pagos não cancelados',completeConfirmed:true,baskets:[[a.id,b.id],[a.id,b.id],[c.id]].map((skuIds,i)=>({skuIds,orderToken:String(i).padStart(64,'0')}))};
+ const save=(d:unknown,expectedRevision:string|null=null)=>call('growth.kitAffinity.dataset',{accountId,expectedRevision,dataset:d,reason:'teste',confirmed:true});
+ expect((await save({...dataset,baskets:[{...dataset.baskets[0],skuIds:[f.id]}]})).ok).toBe(false);
+ expect((await save({...dataset,baskets:[dataset.baskets[0],dataset.baskets[0]]})).ok).toBe(false);
+ const recorded=await save(dataset);expect(recorded.ok).toBe(true);
+ expect((await save(dataset)).ok).toBe(false);
+ const report=await call('growth.kitAffinity.report',{accountId});expect(report.ok).toBe(true);
+ const r=report.result as {rows:Array<{a:string;b:string}>};expect(r.rows).toHaveLength(1);
+ expect(report.result).toMatchObject({orders:3,eligiblePairs:1,rows:[{count:2,lift:1.5}]});
+ const revisions={expectedRevision:(config.result as {revision:string}).revision,datasetRevision:(recorded.result as {revision:string}).revision};
+ const sim={accountId,a:r.rows[0]!.a,b:r.rows[0]!.b,...revisions,scenario:{priceCents:1000,otherCostsCents:200,allOtherCostsConfirmed:true}};
+ expect((await call('growth.kitAffinity.simulate',sim)).result).toMatchObject({profitCents:400,marginPct:40});
+ expect((await call('growth.kitAffinity.report',{accountId:other})).result).toMatchObject({status:'DISABLED'});
+ expect((await save(null,revisions.datasetRevision)).ok).toBe(true);
+ expect((await call('growth.kitAffinity.simulate',sim)).ok).toBe(false);
+ expect(db.row("SELECT actor_user_id FROM audit_log WHERE account_id=? AND action='GROWTH_KIT_DATASET'",accountId)).toMatchObject({actor_user_id:expect.any(String)});
+ });
+});
