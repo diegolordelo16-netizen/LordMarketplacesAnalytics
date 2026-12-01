@@ -789,7 +789,7 @@ export class LocalService {
     this.register('control.monitor.run',(payload,auth)=>{
       z.object({confirmed:z.literal(true)}).strict().parse(payload);
       if(auth?.role!=='super_admin')throw Error('super_admin necessário');
-      return runMonitor(db,secrets,'MANUAL',auth.userId);
+      return runMonitor(db,secrets,'MANUAL',auth.userId,new Date(),auth.correlationId??null);
     });
     this.register('control.monitor.history',payload=>{
       const i=z.object({limit:z.number().int().min(1).max(100).default(30),beforeId:z.number().int().positive().optional()}).strict().parse(payload??{});
