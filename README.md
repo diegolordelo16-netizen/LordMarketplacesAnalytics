@@ -1,4 +1,4 @@
-# Marketplace Intelligence & Autonomous Operations — 3.24.29 candidata
+# Marketplace Intelligence & Autonomous Operations — 4.0.0 candidata
 
 Plataforma Local First para inteligência e operação de marketplaces. A candidata 3.24.28 acrescenta inteligência regional com demanda observada, vendas, margem e cobertura reconciliada. Atualize a extensão junto com o serviço: a publicação assistida exige o novo protocolo de revalidação. Consulte [Growth](docs/LORD-GROWTH-ROADMAP.md) e [Control Center](docs/LORD-GROWTH-CONTROL-CENTER.md). A entrega A/B continua incremental.
 
@@ -59,3 +59,6 @@ Uma autorização explícita por loja e uma permissão opcional do navegador hab
 
 ### Descoberta de contas e varredura
 No painel da extensão, selecione todos os marketplaces com abas abertas ou um marketplace específico. Detectar lojas registra a identidade local visível sem ID digitado; Detectar e varrer cria lotes de leitura por conta. O modo específico abre o portal do vendedor se não houver aba correspondente. Duas observações concordantes, origem exata e ausência de login/desafio são exigidas. O identificador é o hash local já usado pelo extrator, não um ID oficial; colisões ou divergência de nome conhecido bloqueiam a coleta. Confirmação administrativa continua necessária para funções privilegiadas. Contas não são trocadas nem credenciais coletadas.
+
+### 4.0.0 — identificação de vendedor e painel
+ID de vendedor observado somente em rótulos explícitos e visíveis, sem substituir chaves locais. Associação conflitante é bloqueada; ausência de ID é exibida como não observado. Os seletores são conservadores e precisam de homologação em sessões reais. O build agora valida a sintaxe do JavaScript da extensão. Layout anterior preservado com resumo de contas e formulário manual recolhido.
