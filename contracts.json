@@ -1627,5 +1627,16 @@
     "id": "uuid",
     "model": "catalog model ID",
     "confirmed": true
+  },
+  "ai.providers.monitor.set": {
+    "enabled": "boolean",
+    "intervalMinutes": "integer 5..1440",
+    "confirmed": true
+  },
+  "agent.workspace.feedback": {
+    "sessionId": "uuid",
+    "accountId": "string",
+    "correction": "MISSING_EVIDENCE | WRONG_METRIC | EXCESS_HYPOTHESES",
+    "confirmed": true
   }
 }

@@ -4373,3 +4373,22 @@ it('network cooldown only affects subsequent calls and permits recovery after ex
  db.db.prepare("UPDATE settings SET value_json='0' WHERE key LIKE 'lord_control:ai_quota:%'").run();healthy=true;
  expect(await c.call(input)).toMatchObject({ok:true});expect(calls).toBe(3);
 });
+
+it('4.0.4 catalog monitoring is opt-in, bounded and revision-aware',async()=>{
+ const c=new GeminiClient(db,new SecretStore(db,join(dir,'monitor-404')));
+ expect(c.providers.monitorPolicy()).toMatchObject({enabled:false,intervalMinutes:60});
+ const id=c.providers.add({...poolInput('monitor-fixture-key-123456','monitor'),provider:'openrouter',model:'vendor/old:free',inputPrice:0,outputPrice:0});
+ expect(()=>c.providers.setMonitorPolicy({enabled:true,intervalMinutes:1,ownerId:'owner'})).toThrow();
+ c.providers.setMonitorPolicy({enabled:true,intervalMinutes:5,ownerId:'owner'});
+ expect(c.providers.dueCatalog(5)?.id).toBe(id);
+ const fetcher=vi.fn(async()=>new Response(JSON.stringify({data:[]}),{status:200}));
+ expect(await c.providers.refreshCatalog(id,fetcher as unknown as typeof fetch)).toMatchObject({status:'OK'});
+ expect(c.providers.dueCatalog(5)).toBeUndefined();
+ expect(c.providers.catalogHistory(5)).toMatchObject([{credential_id:id,status:'OK',model_count:0,free_count:0}]);
+ expect(c.providers.monitorSummary()).toMatchObject([{credential_id:id,checks:1,successes:1}]);
+ db.db.prepare("UPDATE ai_model_catalogs SET checked_at=? WHERE credential_id=?").run(new Date(Date.now()-6*60000).toISOString(),id);
+ expect(c.providers.dueCatalog(5)?.id).toBe(id);
+ c.providers.toggle(id,false);
+ expect(c.providers.dueCatalog(5)).toBeUndefined();
+ expect(JSON.stringify(c.providers.catalogHistory(5))).not.toContain('monitor-fixture-key');
+});

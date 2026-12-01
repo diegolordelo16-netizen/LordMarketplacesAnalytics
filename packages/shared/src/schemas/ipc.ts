@@ -228,6 +228,8 @@ export const PRIVILEGED_COMMANDS = new Set<string>([
   'ai.providers.overview',
   'ai.providers.routing.set',
   'ai.providers.catalog.refresh',
+  'ai.providers.monitor.set',
+  'agent.workspace.feedback',
   'ai.providers.catalog.useFree',
   'autoupgrade.apply',
   'autoupgrade.rollback',
