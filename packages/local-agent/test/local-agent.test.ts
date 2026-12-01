@@ -3747,3 +3747,28 @@ describe('Growth E36 — share of search',()=>{
  expect(db.row("SELECT actor_user_id FROM audit_log WHERE account_id=? AND action='GROWTH_SHARE_SEARCH_STUDY'",accountId)).toMatchObject({actor_user_id:expect.any(String)});
  });
 });
+
+describe('Growth E37 — Buy Box',()=>{
+ it('registra oferta explícita, compara janelas, isola conta e audita revogação',async()=>{
+ const accountId='buy-box-a',other='buy-box-b',listingId='buy-box-l1',at='2025-01-01T00:00:00.000Z';seedImportAccount(accountId);seedImportAccount(other);
+ db.db.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(listingId,accountId,'mercado_livre','ML-OWN','Anúncio','ACTIVE',at,at);
+ const policy={enabled:true,days:7,maxRecords:10,minSamples:1,minDistinctDays:1,minChangePp:10,minTotalGapCents:100};
+ expect((await call('growth.buyBox.get',{accountId})).result).toMatchObject({policy:{enabled:false},revision:null});
+ const saved=await call('growth.buyBox.set',{accountId,expectedRevision:null,policy,confirmed:true});expect(saved.ok).toBe(true);
+ const own={priceCents:70000,shippingCents:2000,stock:'AVAILABLE',deliveryDays:5},winner={priceCents:69000,shippingCents:1000,stock:'AVAILABLE',deliveryDays:2};
+ const observation={listingId,scope:'região de teste e desktop',method:'página de catálogo',capturedAt:'2025-01-03T12:00:00.000Z',reference:'captura de oferta',winnerId:'ML-OWN',own,winner:own,featuredConfirmed:true,sameContextConfirmed:true};
+ const args={accountId,expectedRevision:(saved.result as {revision:string}).revision,observation,confirmed:true};
+ const a=await call('growth.buyBox.record',args);expect(a.ok).toBe(true);
+ const rev=(a.result as {revision:string}).revision;
+ expect((await call('growth.buyBox.record',{...args,expectedRevision:rev})).ok).toBe(false);
+ const b=await call('growth.buyBox.record',{...args,expectedRevision:rev,observation:{...observation,capturedAt:'2025-01-10T12:00:00.000Z',winnerId:'RIVAL',winner}});expect(b.ok).toBe(true);
+ const rec=b.result as {revision:string;record:{id:string}};
+ const report=()=>call('growth.buyBox.report',{accountId,end:'2025-01-15'});
+ expect((await report()).result).toMatchObject({rows:[{previous:{ownSharePct:100},current:{ownSharePct:0,latest:{totalGapCents:2000,signals:expect.arrayContaining(['HIGHER_OBSERVED_TOTAL','LONGER_OBSERVED_DELIVERY'])}},deltaPp:-100,status:'OBSERVED_LOSS'}]});
+ const otherCfg=await call('growth.buyBox.set',{accountId:other,expectedRevision:null,policy,confirmed:true});expect(otherCfg.ok).toBe(true);
+ expect((await call('growth.buyBox.record',{...args,accountId:other,expectedRevision:(otherCfg.result as {revision:string}).revision})).ok).toBe(false);
+ expect((await call('growth.buyBox.revoke',{accountId,expectedRevision:rec.revision,id:rec.record.id,reason:'corrigir evidência',confirmed:true})).ok).toBe(true);
+ expect((await report()).result).toMatchObject({rows:[{deltaPp:null,status:'INSUFFICIENT_EVIDENCE'}]});
+ expect(db.row("SELECT actor_user_id FROM audit_log WHERE account_id=? AND action='GROWTH_BUY_BOX_REVOKE'",accountId)).toMatchObject({actor_user_id:expect.any(String)});
+ });
+});
