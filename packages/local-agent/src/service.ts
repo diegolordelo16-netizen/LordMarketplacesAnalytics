@@ -36,6 +36,7 @@ import type { TaskScheduler } from './scheduler/task-scheduler';
 import { firstOccurrence, nextOccurrence, retryDecision, type ScheduleCadence } from './scheduler/cadence';
 import { SecretStore, hashPassword, sha256, verifyPassword } from './security/secrets';
 import { DEFAULT_BUDGET, type GeminiClient } from './ai/gemini-client';
+import {renderVisionImage,visionLayoutSchema} from './ai/vision-image';
 import type { KnowledgeBase } from './ai/knowledge-base';
 import type { AutoUpgradeEngine } from './ai/auto-upgrade';
 import type { CaptureService } from './capture/capture-service';
@@ -183,6 +184,8 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'capture.vision.set': 'manage_accounts',
   'capture.vision.lookup': 'execute_task',
   'capture.vision.remember': 'execute_task',
+  'capture.vision.api': 'use_gemini_workspace',
+  'capture.vision.learn': 'execute_task',
   'navigation.observe': 'execute_task',
   'navigation.list': 'execute_task',
   'navigation.graph': 'execute_task',
@@ -1438,41 +1441,87 @@ export class LocalService {
     const visionPolicyKey=(accountId:string)=>'lord_control:vision_web:'+JSON.stringify(accountId);
     const visionPolicy=(accountId:string)=>{
       const row=db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?',visionPolicyKey(accountId));
-      return row?z.object({revision:z.string().uuid(),enabled:z.boolean(),automatic:z.boolean().default(false)}).strict().parse(JSON.parse(row.value_json)):{revision:null,enabled:false,automatic:false};
+      return row?z.object({revision:z.string().uuid(),enabled:z.boolean(),automatic:z.boolean().default(false),apiFallback:z.boolean().default(false)}).strict().parse(JSON.parse(row.value_json)):{revision:null,enabled:false,automatic:false,apiFallback:false};
     };
-    const visionContext=navigationContext.extend({layoutHash:z.string().regex(/^[a-f0-9]{64}$/),pageKind:z.enum(['seller_dashboard','seller_listings','seller_ads','seller_inventory'])});
+    const visionContext=navigationContext.extend({layoutHash:z.string().regex(/^[a-f0-9]{64}$/),pageKind:z.enum(['seller_dashboard','seller_listings','seller_ads','seller_inventory','seller_orders','seller_questions','seller_reputation','seller_returns','seller_complaints'])});
     const visionDiagnosis=z.enum(['TABLE_LAYOUT_CHANGED','LABELS_CHANGED','CHART_ONLY','EMPTY_OR_LOADING','UNSUPPORTED_LAYOUT']);
     const visionMemoryKey=(i:{accountId:string;origin:string;layoutHash:string;pageKind:string})=>'lord_control:vision_memory:'+JSON.stringify([i.accountId,i.origin,i.pageKind,i.layoutHash]);
     const visionPrefix=(accountId:string)=>'lord_control:vision_memory:'+JSON.stringify([accountId]).slice(0,-1)+',';
     this.register('capture.vision.get',payload=>{const i=navigationContext.strict().parse(payload);navigationAccount(i);return visionPolicy(i.accountId);});
     this.register('capture.vision.set',(payload,auth)=>db.transaction(()=>{
       if(auth?.role!=='super_admin')throw Error('super_admin necessário');
-      const i=navigationContext.extend({expectedRevision:z.string().uuid().nullable(),enabled:z.boolean(),automatic:z.boolean().optional(),confirmed:z.literal(true)}).strict().parse(payload);
+      const i=navigationContext.extend({expectedRevision:z.string().uuid().nullable(),enabled:z.boolean(),automatic:z.boolean().optional(),apiFallback:z.boolean().optional(),confirmed:z.literal(true)}).strict().parse(payload);
       navigationAccount(i);const before=visionPolicy(i.accountId);
       if(before.revision!==i.expectedRevision)throw Error('revisão alterada');
-      const after={revision:randomUUID(),enabled:i.enabled,automatic:i.enabled&&(i.automatic??false)};saveControlSetting(visionPolicyKey(i.accountId),after,auth.userId);
+      const after={revision:randomUUID(),enabled:i.enabled,automatic:i.enabled&&(i.automatic??false),apiFallback:i.enabled&&(i.apiFallback??before.apiFallback)};saveControlSetting(visionPolicyKey(i.accountId),after,auth.userId);
       controlRevision(auth,'CAPTURE_VISION_POLICY','account',i.accountId,before,after,i.accountId);return after;
     }));
     this.register('capture.vision.lookup',payload=>{
       const i=visionContext.strict().parse(payload);navigationAccount(i);
       if(!visionPolicy(i.accountId).enabled||this.readEmergency().paused)return {enabled:false,diagnosis:null};
       const row=db.row<{value_json:string;updated_at:string}>('SELECT value_json,updated_at FROM settings WHERE key=?',visionMemoryKey(i));
-      return {enabled:true,automatic:visionPolicy(i.accountId).automatic&&effectiveAiLimits(db,i.accountId).enabled,diagnosis:row&&Date.now()-Date.parse(row.updated_at)<=30*86400000?visionDiagnosis.parse(JSON.parse(row.value_json)):null};
+      const policy=visionPolicy(i.accountId),allowed=effectiveAiLimits(db,i.accountId).enabled;
+      const fresh=row&&Date.now()-Date.parse(row.updated_at)<=30*86400000;
+      const rule=db.row<{value_json:string;updated_at:string}>('SELECT value_json,updated_at FROM settings WHERE key=?','vision_rule:'+visionMemoryKey(i));
+      return {enabled:true,automatic:policy.automatic&&allowed,apiFallback:policy.apiFallback&&allowed,diagnosis:fresh?visionDiagnosis.parse(JSON.parse(row.value_json)):null,rule:fresh&&rule&&Date.now()-Date.parse(rule.updated_at)<=30*86400000?z.enum(['EXPLICIT_LISTING_TABLE','RETRY_DOM']).parse(JSON.parse(rule.value_json)):null};
     });
+    const rememberVisionDiagnosis=(i:z.infer<typeof visionContext>&{diagnosis:z.infer<typeof visionDiagnosis>;source:string},auth:AuthContext)=>{
+      const key=visionMemoryKey(i),prefix=visionPrefix(i.accountId);
+      const prior=db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?',key);
+      if(!prior&&(db.row<{n:number}>('SELECT COUNT(*) n FROM settings WHERE substr(key,1,?)=?',prefix.length,prefix)?.n??0)>=100){
+        const oldest=db.row<{key:string}>('SELECT key FROM settings WHERE substr(key,1,?)=? ORDER BY updated_at,key LIMIT 1',prefix.length,prefix);
+        if(oldest){db.db.prepare('DELETE FROM settings WHERE key=?').run(oldest.key);db.db.prepare('DELETE FROM settings WHERE key=?').run('vision_rule:'+oldest.key);}
+      }
+      saveControlSetting(key,i.diagnosis,auth.userId);
+      controlRevision(auth,'CAPTURE_VISION_REMEMBER','account',i.accountId,prior?JSON.parse(prior.value_json):null,{pageKind:i.pageKind,layoutHash:i.layoutHash,diagnosis:i.diagnosis,source:i.source},i.accountId);
+      return {ok:true,diagnosis:i.diagnosis};
+    };
     this.register('capture.vision.remember',(payload,auth)=>db.transaction(()=>{
       if(!auth)throw Error('usuário autenticado necessário');
       const i=visionContext.extend({diagnosis:visionDiagnosis,confirmed:z.boolean(),source:z.enum(['OPERATOR_CONFIRMED','GEMINI_WEB']).default('OPERATOR_CONFIRMED')}).strict().parse(payload);navigationAccount(i);
       if(i.source==='OPERATOR_CONFIRMED'?!i.confirmed:i.confirmed||!visionPolicy(i.accountId).automatic||!effectiveAiLimits(db,i.accountId).enabled)throw Error('autorização de diagnóstico inválida');
       if(!visionPolicy(i.accountId).enabled||this.readEmergency().paused)throw Error('diagnóstico visual desativado ou parada ativa');
-      const key=visionMemoryKey(i),prefix=visionPrefix(i.accountId);
-      const prior=db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?',key);
-      if(!prior&&(db.row<{n:number}>('SELECT COUNT(*) n FROM settings WHERE substr(key,1,?)=?',prefix.length,prefix)?.n??0)>=100){
-        const oldest=db.row<{key:string}>('SELECT key FROM settings WHERE substr(key,1,?)=? ORDER BY updated_at,key LIMIT 1',prefix.length,prefix);
-        if(oldest)db.db.prepare('DELETE FROM settings WHERE key=?').run(oldest.key);
-      }
-      saveControlSetting(key,i.diagnosis,auth.userId);
-      controlRevision(auth,'CAPTURE_VISION_REMEMBER','account',i.accountId,prior?JSON.parse(prior.value_json):null,{pageKind:i.pageKind,layoutHash:i.layoutHash,diagnosis:i.diagnosis,source:i.source},i.accountId);
-      return {ok:true,diagnosis:i.diagnosis};
+      return rememberVisionDiagnosis(i,auth);
+    }));
+    this.register('capture.vision.api',async(payload,auth)=>{
+      if(!auth)throw Error('usuário autenticado necessário');
+      const i=visionContext.extend({layout:visionLayoutSchema}).strict().parse(payload);navigationAccount(i);
+      const policy=visionPolicy(i.accountId);
+      if(!policy.enabled||!policy.apiFallback||this.readEmergency().paused||!effectiveAiLimits(db,i.accountId).enabled)throw Error('fallback API não autorizado');
+      const existing=db.row<{value_json:string;updated_at:string}>('SELECT value_json,updated_at FROM settings WHERE key=?',visionMemoryKey(i));
+      if(existing&&Date.now()-Date.parse(existing.updated_at)<=30*86400000)return {ok:true,diagnosis:visionDiagnosis.parse(JSON.parse(existing.value_json)),cached:true};
+      if(!gemini.hasKey())return {ok:false,error:'NO_KEY'};
+      // Reserve before network call; prevent duplicate or concurrent calls, including after restart.
+      db.transaction(()=>{
+        const key='lord_control:vision_api_attempts',row=db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?',key),now=Date.now();
+        const recent=z.array(z.number()).parse(row?JSON.parse(row.value_json):[]).filter(t=>t<=now&&now-t<86400000);
+        if(recent.length>=5||recent.some(t=>now-t<600000))throw Error('limite de diagnóstico API atingido');
+        saveControlSetting(key,[...recent,now],auth.userId);
+        this.audit(auth,'CAPTURE_VISION_API_ATTEMPT','account',i.accountId,'OK');
+      });
+      const answer=await gemini.call({agentKey:'capture.vision',model:'gemini-2.5-flash-lite',accountId:i.accountId,systemPrompt:'Classifique apenas a geometria da imagem. Não infira métricas, dados pessoais ou seletores. Responda exatamente TABLE_LAYOUT_CHANGED, LABELS_CHANGED, CHART_ONLY, EMPTY_OR_LOADING ou UNSUPPORTED_LAYOUT.',userContent:'Mapa estrutural sem textos: cinza escuro tabela, cinza claro linha, verde título, roxo gráfico, azul painel, laranja aba.',visionPng:renderVisionImage(i.layout),temperature:0,budget:{maxOutputTokens:128}});
+      const parsed=answer.ok?visionDiagnosis.safeParse(answer.text.trim()):null;
+      if(!parsed?.success){this.audit(auth,'CAPTURE_VISION_API_RESULT','account',i.accountId,'FAILED',answer.ok?'categoria inválida':answer.errorCode);return {ok:false,error:answer.ok?'INVALID_RESPONSE':answer.errorCode};}
+      return db.transaction(()=>{
+        navigationAccount(i);const after=visionPolicy(i.accountId);
+        if(after.revision!==policy.revision||!after.enabled||!after.apiFallback||this.readEmergency().paused||!effectiveAiLimits(db,i.accountId).enabled)throw Error('autorização revogada durante consulta');
+        return rememberVisionDiagnosis({...i,diagnosis:parsed.data,source:'GEMINI_API'},auth);
+      });
+    });
+    this.register('capture.vision.learn',(payload,auth)=>db.transaction(()=>{
+      if(!auth)throw Error('usuário autenticado necessário');
+      const i=visionContext.extend({rule:z.enum(['EXPLICIT_LISTING_TABLE','RETRY_DOM']),captureId:z.string().min(1).max(200)}).strict().parse(payload);navigationAccount(i);
+      if(!visionPolicy(i.accountId).enabled||this.readEmergency().paused)throw Error('aprendizado desativado');
+      const prior=db.row<{value_json:string;updated_at:string}>('SELECT value_json,updated_at FROM settings WHERE key=?',visionMemoryKey(i));
+      if(!prior||Date.now()-Date.parse(prior.updated_at)>30*86400000)throw Error('diagnóstico ausente ou expirado');
+      if(i.rule==='EXPLICIT_LISTING_TABLE'&&i.pageKind!=='seller_listings')throw Error('regra incompatível');
+      const key='vision_rule:'+visionMemoryKey(i);
+      // The capture receipt is checked below against persisted source evidence.
+      const receipt=db.row<{account_id:string}>('SELECT account_id FROM capture_runs WHERE id=?',i.captureId);
+      if(!receipt||receipt.account_id!==i.accountId)throw Error('captura local não comprovada');
+      saveControlSetting(key,i.rule,auth.userId);
+      controlRevision(auth,'CAPTURE_VISION_RULE_LEARNED','account',i.accountId,null,{rule:i.rule,layoutHash:i.layoutHash,captureId:i.captureId},i.accountId);
+      return {ok:true,rule:i.rule};
     }));
     this.register('navigation.observe',(payload,auth)=>{
       const i=navigationContext.extend({route:z.string().max(160).regex(/^\/(?:[a-z][a-z_-]{0,39}\/)*[a-z][a-z_-]{0,39}\/?$/i),pageKind:z.enum(['seller_dashboard','seller_orders','seller_listings','seller_ads','seller_questions','seller_reputation','seller_returns','seller_complaints','seller_inventory']) ,fromRoute:z.string().max(160).optional(),actionKind:z.enum(['SPA_NEXT','FILTER_CHANGE']).optional()}).strict().parse(payload);
