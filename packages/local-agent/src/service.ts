@@ -2248,7 +2248,7 @@ export class LocalService {
     });
 
     this.register('task.claimNextPublish', (payload,auth) => {
-      const i = z.object({ marketplace: z.enum(['mercado_livre','shopee']), accountId: z.string().min(1), externalListingId: z.string().min(1) }).parse(payload ?? {});
+      const i = z.object({ marketplace: z.enum(['mercado_livre','shopee']), accountId: z.string().min(1), externalListingId: z.string().min(1),preflightSupported:z.literal(true) }).parse(payload ?? {});
       return db.transaction(() => {
         const staleBefore = new Date(Date.now() - 2 * 60_000).toISOString();
         const stale = db.rows<{ id: string; item_id: string }>(`SELECT id,item_id FROM task_publish_approvals WHERE status='EXECUTING' AND execution_started_at<?`, staleBefore);
@@ -2307,6 +2307,7 @@ export class LocalService {
       if (!approval || approval.status !== 'EXECUTING') throw new Error('aprovação inexistente ou já consumida');
       if (i.externalListingId !== approval.external_listing_id) throw new Error('resultado não corresponde ao anúncio autorizado');
       if (i.outcome === 'PUBLISHED') {
+        if(!db.row("SELECT execution_id FROM control_browser_clicks WHERE execution_id=? AND kind='PUBLISH'",i.approvalId))throw Error('publicação sem revalidação final; registrar como incerta e reconciliar');
         if (!i.after || !i.successText || !i.saveButtonLabel || !i.sourceUrl) throw new Error('evidência de publicação incompleta; resultado não será marcado como publicado');
         const page = new URL(i.sourceUrl);
         const baselinePage = approval.baseline_source_url ? new URL(approval.baseline_source_url) : null;
@@ -3555,7 +3556,7 @@ export class LocalService {
       return url.origin+url.pathname;
     };
     this.register('campaign.budget.claim',(payload,auth)=>db.transaction(()=>{
-      const i=budgetContext.extend({proposalId:z.string().min(1),confirmed:z.literal(true)}).strict().parse(payload);
+      const i=budgetContext.extend({proposalId:z.string().min(1),confirmed:z.literal(true),preflightSupported:z.literal(true)}).strict().parse(payload);
       const account=operationAccount(i.accountId);
       if(auth?.role!=='super_admin'||account.marketplace!=='mercado_livre')throw Error('executor inicial restrito ao Mercado Livre e super_admin');
       const source=budgetSource(i.sourcePath);
@@ -3882,7 +3883,7 @@ export class LocalService {
       return db.rows('SELECT proposal_id,listing_id,item_id,variation_id,status,started_at,updated_at,action FROM listing_api_executions WHERE account_id=? ORDER BY started_at DESC LIMIT 200',accountId);
     });
     this.register('listing.browser.claim',(payload,auth)=>db.transaction(()=>{
-      const i=listingBrowserContext.extend({proposalId:z.string().min(1),confirmed:z.literal(true)}).strict().parse(payload);
+      const i=listingBrowserContext.extend({proposalId:z.string().min(1),confirmed:z.literal(true),preflightSupported:z.literal(true)}).strict().parse(payload);
       const account=operationAccount(i.accountId);
       if(auth?.role!=='super_admin'||account.marketplace!=='mercado_livre')throw Error('executor inicial restrito ao Mercado Livre e super_admin');
       const source=listingBrowserSource(i.sourcePath,i.action,i.externalListingId);
