@@ -6,7 +6,7 @@
 import type { LocalDatabase } from '../db/database';
 import type { SecretStore } from '../security/secrets';
 import { effectiveAiLimits,readAiLimits } from '../control/ai-limits';
-import {ProviderPool,chatProviderTransport,type Credential} from './provider-pool';
+import {ProviderPool,chatProviderTransport,retryAfterDelay,type Credential} from './provider-pool';
 
 export const GEMINI_MODELS = {
   fast: 'gemini-2.5-flash',
@@ -96,8 +96,7 @@ export const httpTransport: GeminiTransport = async ({ model, apiKey, body, sign
   } catch {
     json = null;
   }
-  const retry=Number(res.headers.get('retry-after'));
-  return { ok: res.ok, status: res.status, json, retryAfterMs:Number.isFinite(retry)&&retry>0?retry*1000:undefined };
+  return { ok: res.ok, status: res.status, json, retryAfterMs:retryAfterDelay(res.headers.get('retry-after')) };
 };
 
 function estimateTokens(text: string): number {
@@ -219,19 +218,6 @@ export class GeminiClient {
       },
     };
 
-    let res: Awaited<ReturnType<GeminiTransport>>;
-    try {
-      const req={model,apiKey,body,signal:AbortSignal.timeout(Math.max(1,deadline-Date.now()))};
-      res=entry.provider==='gemini'?await (input.transport??this.transport)(req):await this.alternateTransport(entry,req);
-    } catch (err) {
-      return {
-        ok: false,
-        errorCode: 'NETWORK',
-        message: 'Falha de rede ao chamar o Gemini; custo real não confirmado.',
-        pauseExternal: false,
-      };
-    }
-
     const record = (tokensIn: number, tokensOut: number, cost: number, status: string, error?: string) => {
       this.db.db
         .prepare(
@@ -241,13 +227,30 @@ export class GeminiClient {
         .run(input.accountId ?? null, new Date().toISOString(), input.agentKey, entry.provider==='gemini'?model:entry.provider+':'+model, tokensIn, tokensOut, cost, status, error ?? null);
     };
 
+
+    let res: Awaited<ReturnType<GeminiTransport>>;
+    try {
+      const req={model,apiKey,body,signal:AbortSignal.timeout(Math.max(1,deadline-Date.now()))};
+      res=entry.provider==='gemini'?await (input.transport??this.transport)(req):await this.alternateTransport(entry,req);
+    } catch {
+      record(estimatedIn,budget.maxOutputTokens,estimatedCost,'ERROR','NETWORK_COST_UNCERTAIN');
+      return {
+        ok: false,
+        errorCode: 'NETWORK',
+        message: 'Falha de rede no provedor; orçamento estimado reservado, custo real não confirmado.',
+        pauseExternal: false,
+      };
+    }
+
+
     if (!res.ok) {
       const status = res.status;
       if(status===429||status===402)this.providers.pause(entry,true,Math.max(15*60_000,res.retryAfterMs??0));
       if(status===401||status===403)this.providers.pause(entry,false,5*60_000);
       const errorCode: 'RATE_LIMIT' | 'NO_KEY' | 'HTTP_ERROR' | 'QUOTA' =
         status === 429 ? 'RATE_LIMIT' : status===402?'QUOTA':status === 403 || status === 401 ? 'NO_KEY' : 'HTTP_ERROR';
-      record(estimatedIn, 0, (estimatedIn / 1_000_000) * price.input, 'ERROR', `HTTP ${status}`);
+      const uncertain=status>=500||status===408;
+      record(estimatedIn, uncertain?budget.maxOutputTokens:0, uncertain?estimatedCost:(estimatedIn / 1_000_000) * price.input, 'ERROR', `HTTP ${status}${uncertain?' COST_UNCERTAIN':''}`);
       return {
         ok: false,
         errorCode,
@@ -261,10 +264,11 @@ export class GeminiClient {
       usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
     } | null;
 
-    const text = parsed?.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
+    const parts=Array.isArray(parsed?.candidates?.[0]?.content?.parts)?parsed.candidates[0]!.content!.parts!:[];
+    const text=parts.map(p=>typeof p?.text==='string'?p.text:'').join('');
     if (!text.trim()) {
-      record(estimatedIn, 0, (estimatedIn / 1_000_000) * price.input, 'EMPTY');
-      return { ok: false, errorCode: 'EMPTY_RESPONSE', message: 'Gemini devolveu resposta vazia', pauseExternal: false };
+      record(estimatedIn, budget.maxOutputTokens, estimatedCost, 'EMPTY','COST_UNCERTAIN');
+      return { ok: false, errorCode: 'EMPTY_RESPONSE', message: 'Provedor devolveu resposta vazia ou inválida', pauseExternal: false };
     }
 
     const validTokens=(v:unknown,fallback:number)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0?v:fallback;
@@ -285,12 +289,12 @@ export class GeminiClient {
   }
 
   /** Teste explícito de chave: devolve o resultado real, sem mascarar falha. */
-  async testKey(credentialId?:string,visionPng?:string): Promise<GeminiCallResult> {
+  async testKey(credentialId:string='legacy',visionPng?:string): Promise<GeminiCallResult> {
     return this.call({
       agentKey: 'system.key_test',
       model: GEMINI_MODELS.cheap,
-      systemPrompt: 'Responda apenas OK.',
-      userContent: 'ping',
+      systemPrompt: visionPng?'Identifique a figura da imagem e responda TABLE se houver uma tabela/retângulo.':'Responda apenas OK.',
+      userContent: visionPng?'Qual figura está na imagem?':'ping',
       ...(credentialId?{credentialId}:{}),...(visionPng?{visionPng}:{}),
       budget: { maxOutputTokens: 8 },
     });
