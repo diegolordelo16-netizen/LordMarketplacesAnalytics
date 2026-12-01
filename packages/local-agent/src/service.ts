@@ -178,6 +178,10 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'capture.accountSnapshots': 'view_reports',
   'capture.details':'view_reports',
   'capture.chartPoints':'view_reports',
+  'capture.vision.get': 'execute_task',
+  'capture.vision.set': 'manage_accounts',
+  'capture.vision.lookup': 'execute_task',
+  'capture.vision.remember': 'execute_task',
   'navigation.observe': 'execute_task',
   'navigation.list': 'execute_task',
   'navigation.graph': 'execute_task',
@@ -1417,6 +1421,44 @@ export class LocalService {
       if(!account?.is_active||!account.verified_by_user||url.protocol!=='https:'||url.origin!==i.origin||!hosts[account.marketplace]?.test(url.hostname)||url.port)throw new Error('conta ou origem de aprendizado não autorizada');
       return account;
     };
+    const visionPolicyKey=(accountId:string)=>'lord_control:vision_web:'+JSON.stringify(accountId);
+    const visionPolicy=(accountId:string)=>{
+      const row=db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?',visionPolicyKey(accountId));
+      return row?z.object({revision:z.string().uuid(),enabled:z.boolean()}).strict().parse(JSON.parse(row.value_json)):{revision:null,enabled:false};
+    };
+    const visionContext=navigationContext.extend({layoutHash:z.string().regex(/^[a-f0-9]{64}$/),pageKind:z.enum(['seller_dashboard','seller_listings','seller_ads','seller_inventory'])});
+    const visionDiagnosis=z.enum(['TABLE_LAYOUT_CHANGED','LABELS_CHANGED','CHART_ONLY','EMPTY_OR_LOADING','UNSUPPORTED_LAYOUT']);
+    const visionMemoryKey=(i:{accountId:string;origin:string;layoutHash:string;pageKind:string})=>'lord_control:vision_memory:'+JSON.stringify([i.accountId,i.origin,i.pageKind,i.layoutHash]);
+    const visionPrefix=(accountId:string)=>'lord_control:vision_memory:'+JSON.stringify([accountId]).slice(0,-1)+',';
+    this.register('capture.vision.get',payload=>{const i=navigationContext.strict().parse(payload);navigationAccount(i);return visionPolicy(i.accountId);});
+    this.register('capture.vision.set',(payload,auth)=>db.transaction(()=>{
+      if(auth?.role!=='super_admin')throw Error('super_admin necessário');
+      const i=navigationContext.extend({expectedRevision:z.string().uuid().nullable(),enabled:z.boolean(),confirmed:z.literal(true)}).strict().parse(payload);
+      navigationAccount(i);const before=visionPolicy(i.accountId);
+      if(before.revision!==i.expectedRevision)throw Error('revisão alterada');
+      const after={revision:randomUUID(),enabled:i.enabled};saveControlSetting(visionPolicyKey(i.accountId),after,auth.userId);
+      controlRevision(auth,'CAPTURE_VISION_POLICY','account',i.accountId,before,after,i.accountId);return after;
+    }));
+    this.register('capture.vision.lookup',payload=>{
+      const i=visionContext.strict().parse(payload);navigationAccount(i);
+      if(!visionPolicy(i.accountId).enabled||this.readEmergency().paused)return {enabled:false,diagnosis:null};
+      const row=db.row<{value_json:string;updated_at:string}>('SELECT value_json,updated_at FROM settings WHERE key=?',visionMemoryKey(i));
+      return {enabled:true,diagnosis:row&&Date.now()-Date.parse(row.updated_at)<=30*86400000?visionDiagnosis.parse(JSON.parse(row.value_json)):null};
+    });
+    this.register('capture.vision.remember',(payload,auth)=>db.transaction(()=>{
+      if(!auth)throw Error('usuário autenticado necessário');
+      const i=visionContext.extend({diagnosis:visionDiagnosis,confirmed:z.literal(true)}).strict().parse(payload);navigationAccount(i);
+      if(!visionPolicy(i.accountId).enabled||this.readEmergency().paused)throw Error('diagnóstico visual desativado ou parada ativa');
+      const key=visionMemoryKey(i),prefix=visionPrefix(i.accountId);
+      const prior=db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?',key);
+      if(!prior&&(db.row<{n:number}>('SELECT COUNT(*) n FROM settings WHERE substr(key,1,?)=?',prefix.length,prefix)?.n??0)>=100){
+        const oldest=db.row<{key:string}>('SELECT key FROM settings WHERE substr(key,1,?)=? ORDER BY updated_at,key LIMIT 1',prefix.length,prefix);
+        if(oldest)db.db.prepare('DELETE FROM settings WHERE key=?').run(oldest.key);
+      }
+      saveControlSetting(key,i.diagnosis,auth.userId);
+      controlRevision(auth,'CAPTURE_VISION_REMEMBER','account',i.accountId,prior?JSON.parse(prior.value_json):null,{pageKind:i.pageKind,layoutHash:i.layoutHash,diagnosis:i.diagnosis,source:'OPERATOR_CONFIRMED'},i.accountId);
+      return {ok:true,diagnosis:i.diagnosis};
+    }));
     this.register('navigation.observe',(payload,auth)=>{
       const i=navigationContext.extend({route:z.string().max(160).regex(/^\/(?:[a-z][a-z_-]{0,39}\/)*[a-z][a-z_-]{0,39}\/?$/i),pageKind:z.enum(['seller_dashboard','seller_orders','seller_listings','seller_ads','seller_questions','seller_reputation','seller_returns','seller_complaints','seller_inventory']) ,fromRoute:z.string().max(160).optional(),actionKind:z.enum(['SPA_NEXT','FILTER_CHANGE']).optional()}).strict().parse(payload);
       navigationAccount(i);

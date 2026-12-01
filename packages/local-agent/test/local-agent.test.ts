@@ -4101,3 +4101,20 @@ describe('Growth — importação de pedidos',()=>{
  expect(JSON.stringify(logs)).not.toContain(a);expect(JSON.stringify(logs)).not.toContain(b);
  });
 });
+
+describe('Capture vision — memória de diagnóstico',()=>{
+ it('exige conta confirmada, opt-in, autenticação e isola padrões por conta',async()=>{
+ const accountId='vision-test-a',other='vision-test-b',origin='https://www.mercadolivre.com.br';seedImportAccount(accountId);seedImportAccount(other);
+ db.db.prepare('UPDATE accounts SET verified_by_user=1 WHERE id IN (?,?)').run(accountId,other);
+ const ctx={accountId,origin,layoutHash:'a'.repeat(64),pageKind:'seller_listings'};
+ expect((await call('capture.vision.lookup',ctx)).result).toMatchObject({enabled:false,diagnosis:null});
+ const set=await call('capture.vision.set',{accountId,origin,expectedRevision:null,enabled:true,confirmed:true});expect(set.ok).toBe(true);
+ expect((await call('capture.vision.remember',{...ctx,diagnosis:'TABLE_LAYOUT_CHANGED',confirmed:true})).ok).toBe(true);
+ expect((await call('capture.vision.lookup',ctx)).result).toMatchObject({enabled:true,diagnosis:'TABLE_LAYOUT_CHANGED'});
+ expect((await call('capture.vision.lookup',{...ctx,accountId:other})).result).toMatchObject({enabled:false,diagnosis:null});
+ expect((await call('capture.vision.remember',{...ctx,diagnosis:'ARBITRARY_CODE',confirmed:true})).ok).toBe(false);
+ expect((await call('capture.vision.lookup',ctx,false)).ok).toBe(false);
+ expect((await call('capture.vision.lookup',{...ctx,origin:'https://example.com'})).ok).toBe(false);
+ expect(db.row("SELECT actor_user_id FROM audit_log WHERE action='CAPTURE_VISION_REMEMBER' AND account_id=?",accountId)).toMatchObject({actor_user_id:expect.any(String)});
+ });
+});

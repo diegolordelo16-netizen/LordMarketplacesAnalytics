@@ -33,6 +33,25 @@
     </section>
 
     <section class="card">
+      <h2>Gemini — diagnóstico visual</h2>
+      <p class="hint">Prioridade Gemini web. Ative para a loja confirmada. Falha sem dados prepara imagem estrutural. Screenshot original exige revisão; nenhuma imagem é enviada automaticamente.</p>
+      <button id="vision-enable">Ativar / desativar nesta loja</button>
+      <div id="vision-work" hidden>
+        <p id="vision-status" role="status"></p>
+        <canvas id="vision-map" width="640" height="360" style="width:100%;height:auto"></canvas>
+        <button id="vision-real">Preparar screenshot original (revisão)</button>
+        <img id="vision-image" hidden alt="Prévia local da captura; revise antes de compartilhar" style="width:100%;height:auto">
+        <button id="vision-copy">Copiar imagem revisada e abrir Gemini</button>
+        <button id="vision-prompt">Copiar instrução de diagnóstico</button>
+        <label for="vision-answer">Resultado revisado do Gemini</label>
+        <select id="vision-answer"><option value="">Selecione</option><option value="TABLE_LAYOUT_CHANGED">Estrutura da tabela mudou</option><option value="LABELS_CHANGED">Rótulos mudaram</option><option value="CHART_ONLY">Gráfico sem tabela legível</option><option value="EMPTY_OR_LOADING">Página vazia/carregando</option><option value="UNSUPPORTED_LAYOUT">Layout não suportado</option></select>
+        <button id="vision-remember">Confirmar e memorizar diagnóstico</button>
+        <button id="vision-clear">Descartar imagens locais</button>
+      </div>
+      <p id="vision-config-status" class="hint" role="status"></p>
+    </section>
+
+    <section class="card">
       <h2>Concorrentes — busca pública</h2>
       <p class="hint">Abra resultados públicos do Mercado Livre, Shopee ou Amazon. Selecione sua loja e produto, depois capture até 20 cartões reconhecidos. Não altera contas nem anúncios.</p>
       <label class="field-label" for="comp-account">Loja</label><select id="comp-account"></select>

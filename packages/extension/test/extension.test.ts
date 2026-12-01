@@ -1188,3 +1188,16 @@ describe('captura pública do conteúdo de anúncios',()=>{
     expect(vm.runInContext(fn,context)).toHaveProperty('error');
   });
 });
+
+describe('fallback visual assistido',()=>{
+ it('mantém a captura bruta local e o Gemini sem permissão de injeção',()=>{
+ const m=JSON.parse(readFileSync(join(ext,'manifest.json'),'utf8'));
+ const worker=readFileSync(join(ext,'service-worker.js'),'utf8'),panel=readFileSync(join(ext,'panel','panel.js'),'utf8');
+ expect(m.permissions).toContain('activeTab');expect(m.permissions).toContain('clipboardWrite');
+ expect(m.host_permissions.join(' ')).not.toContain('gemini.google.com');expect(m.host_permissions).not.toContain('<all_urls>');
+ expect(worker).toContain("captured.error==='nenhum dado visível para capturar nesta página'");
+ expect(worker).toContain("chrome.tabs.captureVisibleTab(tab.windowId,{format:'png'})");
+ expect(panel).toContain("https://gemini.google.com/app");expect(panel).toContain("navigator.clipboard.write");
+ expect(worker).toContain("capture.vision.lookup");expect(panel).toContain("capture.vision.remember");
+ });
+});
