@@ -71,7 +71,7 @@ export class ProviderPool{
  rank(entries:Credential[],task:string,modality:string,model:string){
   const policy=this.policy();if(!policy.adaptive||task==='system.key_test')return entries;
   const scores=new Map(entries.map(x=>[x.id,this.learn(x,task,modality,x.model||model)]));
-  // Only reorder equal-priority credentials with sufficient observations on this exact model/task.
+  // Preserve explicit priority; prefer sufficient task/modality/model evidence within each tier.
   return [...entries].sort((a,b)=>{const priority=a.priority-b.priority;if(priority)return priority;const l=scores.get(a.id)!,r=scores.get(b.id)!;const lKnown=l.samples>=policy.minimumSamples,rKnown=r.samples>=policy.minimumSamples;if(lKnown!==rKnown)return lKnown?-1:1;if(!lKnown)return a.id.localeCompare(b.id);return (r.successes/r.samples-l.successes/l.samples)||((l.latency??Infinity)-(r.latency??Infinity))||a.id.localeCompare(b.id);});
  }
  event(requestId:string,task:string,credentialId:string|null,reason:string){this.db.db.prepare('INSERT INTO ai_provider_routing_events(request_id,at,credential_id,task,reason) VALUES(?,?,?,?,?)').run(requestId,new Date().toISOString(),credentialId,task,reason);}
