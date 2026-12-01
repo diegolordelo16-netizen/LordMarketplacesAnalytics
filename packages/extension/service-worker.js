@@ -1319,6 +1319,23 @@ async function diagnose() {
 }
 
 // Learning is explicitly requested by the extension panel, never by a webpage.
+async function learnCapturedRoute(tabId, snapshot) {
+  if (!snapshot || !AUTHORIZED_AREA_KINDS.has(snapshot.pageKind)) return null;
+  try {
+    const url = new URL(snapshot.url);
+    const { accountId, origin, route, pageKind } = await navigationPage(tabId);
+    if (accountId !== snapshot.accountId || origin !== url.origin || route !== url.pathname || pageKind !== snapshot.pageKind) {
+      return { ok: false, message: 'A aba mudou durante a captura.' };
+    }
+    const saved = await callService('navigation.observe', { accountId, origin, route, pageKind });
+    return saved?.ok && saved.result?.ok
+      ? { ok: true }
+      : { ok: false, message: saved?.error?.message || 'O serviço não registrou a rota.' };
+  } catch (error) {
+    return { ok: false, message: error.message };
+  }
+}
+
 async function navigationPage(tabId){
   const tab=await chrome.tabs.get(tabId);
   const marketplace=marketplaceOf(tab.url||'');
@@ -1624,7 +1641,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (message.method === 'capture.activeTab') {
         const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
         if (!tab?.id) throw new Error('nenhuma aba ativa');
-        sendResponse(await captureTab(tab.id));
+        const captured = await captureTab(tab.id);
+        if (captured.ok) captured.learning = await learnCapturedRoute(tab.id, captured.snapshot);
+        sendResponse(captured);
         return;
       }
       if (message.method === 'capture.scanAuthorizedAreas') {

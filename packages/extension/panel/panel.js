@@ -116,7 +116,7 @@ async function capture() {
   button.textContent = 'Capturando…';
   const res = await call('capture.activeTab');
   button.disabled = false;
-  button.textContent = 'Capturar esta página';
+  button.textContent = 'Capturar e aprender';
 
   const hint = $('hint');
   if (!res?.snapshot) {
@@ -136,6 +136,13 @@ async function capture() {
     : res.queued
       ? 'Serviço fora do ar: captura guardada na fila local e será enviada depois.'
       : `Falha: ${res.error ?? 'desconhecida'}`;
+  if (res.ok && res.learning) {
+    const learning = res.learning;
+    hint.textContent += learning.ok ? ' Rota aprendida para as próximas coletas.'
+      : ' A rota ainda não foi aprendida. ' + (learning.message === 'conta ou origem de aprendizado não autorizada'
+        ? 'Para uma loja recém-detectada, confirme o cadastro em Contas & Catálogo e capture novamente.'
+        : learning.message);
+  }
 }
 
 async function capturePages() {

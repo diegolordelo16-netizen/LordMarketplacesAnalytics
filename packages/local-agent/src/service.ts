@@ -161,6 +161,7 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'account.upsert': 'manage_accounts',
   'account.list': 'view_reports',
   'account.setActive': 'manage_accounts',
+  'account.confirmDetected': 'manage_accounts',
   'user.list': 'manage_users',
   'user.upsert': 'manage_users',
   'user.setActive': 'manage_users',
@@ -1240,6 +1241,15 @@ export class LocalService {
         'SELECT id, marketplace, display_name, verified_by_user, detection_confidence, is_active FROM accounts ORDER BY marketplace, display_name',
       ),
     );
+
+    this.register('account.confirmDetected', (payload, auth) => {
+      const { accountId } = z.object({ accountId: z.string().min(1).max(256), confirmed: z.literal(true) }).strict().parse(payload);
+      const changed = db.db.prepare('UPDATE accounts SET verified_by_user = 1, updated_at = ? WHERE id = ? AND is_active = 1 AND verified_by_user = 0')
+        .run(nowIso(), accountId);
+      if (Number(changed.changes) !== 1) throw new Error('conta inativa, já confirmada ou inexistente');
+      this.audit(auth, 'ACCOUNT_CONFIRM_DETECTED', 'account', accountId, 'OK');
+      return { ok: true, accountId };
+    });
 
     this.register('account.setActive', (payload, auth) => {
       const i = z.object({ accountId: z.string().min(1), isActive: z.boolean() }).parse(payload);

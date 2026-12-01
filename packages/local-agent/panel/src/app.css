@@ -74,6 +74,38 @@ body {
 .brand-sub { font-size: 10.5px; color: #aebadc; }
 
 .nav { flex: 1; padding: 4px 11px 16px; overflow-y: auto; scrollbar-color: #435079 transparent; }
+.nav-search { position: relative; margin: 0 11px 12px; }
+.nav-search input {
+  min-height: 39px;
+  padding-inline: 34px 10px;
+  border-color: #60719c;
+  border-radius: 9px;
+  background: #1d2a4e;
+  color: #fff;
+  color-scheme: dark;
+}
+.nav-search input::placeholder { color: #bbc9eb; }
+.nav-search input:focus { border-color: #b2c4ff; box-shadow: 0 0 0 2px #b2c4ff40; }
+.nav-search-icon {
+  position: absolute;
+  inset: 12px auto auto 12px;
+  width: 12px;
+  height: 12px;
+  border: 1.5px solid #bbc9eb;
+  border-radius: 50%;
+  pointer-events: none;
+}
+.nav-search-icon::after {
+  content: '';
+  position: absolute;
+  width: 5px;
+  height: 1.5px;
+  right: -4px;
+  bottom: -2px;
+  background: #bbc9eb;
+  transform: rotate(45deg);
+}
+.nav-search-status { margin: 4px 10px 8px; font-size: 11px; color: #bbc9eb; }
 .nav-label { margin: 3px 10px 8px; color: #aab8df; font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
 .nav-label-modules { margin-top: 25px; }
 .nav-item, .nav-group summary {
@@ -605,7 +637,8 @@ tbody tr:hover { background: var(--surface-2); }
     font: inherit;
     cursor: pointer;
   }
-  .nav, .sidebar-foot { display: none; }
+  .nav, .nav-search, .sidebar-foot { display: none; }
+  .nav-toggle[aria-expanded="true"] ~ .nav-search { display: block; grid-column: 1 / -1; margin-top: 7px; }
   .nav-toggle[aria-expanded="true"] ~ .nav { display: block; grid-column: 1 / -1; max-height: 58vh; }
   .nav-toggle[aria-expanded="true"] ~ .sidebar-foot { display: block; grid-column: 1 / -1; padding-block: 9px; }
   .topbar { position: static; }
