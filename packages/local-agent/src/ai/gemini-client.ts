@@ -6,6 +6,7 @@
 import type { LocalDatabase } from '../db/database';
 import type { SecretStore } from '../security/secrets';
 import { effectiveAiLimits,readAiLimits } from '../control/ai-limits';
+import {ProviderPool,chatProviderTransport,type Credential} from './provider-pool';
 
 export const GEMINI_MODELS = {
   fast: 'gemini-2.5-flash',
@@ -43,6 +44,8 @@ export interface GeminiCallInput {
   userContent: string;
   /** Internal, server-rendered 640x360 PNG only. */
   visionPng?: string;
+  /** Internal selection for explicit credential tests only. */
+  credentialId?:string;
   accountId?: string;
   temperature?: number;
   budget?: Partial<GeminiBudget>;
@@ -55,7 +58,7 @@ export type GeminiTransport = (req: {
   apiKey: string;
   body: unknown;
   signal?: AbortSignal;
-}) => Promise<{ ok: boolean; status: number; json: unknown }>;
+}) => Promise<{ ok: boolean; status: number; json: unknown; retryAfterMs?:number }>;
 
 export type GeminiCallResult =
   | {
@@ -82,6 +85,7 @@ export const httpTransport: GeminiTransport = async ({ model, apiKey, body, sign
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   const res = await fetch(url, {
     method: 'POST',
+    redirect:'error',
     headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
     body: JSON.stringify(body),
     signal: signal ?? AbortSignal.timeout(60_000),
@@ -92,7 +96,8 @@ export const httpTransport: GeminiTransport = async ({ model, apiKey, body, sign
   } catch {
     json = null;
   }
-  return { ok: res.ok, status: res.status, json };
+  const retry=Number(res.headers.get('retry-after'));
+  return { ok: res.ok, status: res.status, json, retryAfterMs:Number.isFinite(retry)&&retry>0?retry*1000:undefined };
 };
 
 function estimateTokens(text: string): number {
@@ -102,25 +107,27 @@ function estimateTokens(text: string): number {
 
 export class GeminiClient {
   private busy=false;
-  private pausedUntil=0;
+  readonly providers:ProviderPool;
   constructor(
     private readonly db: LocalDatabase,
     private readonly secrets: SecretStore,
     private readonly transport: GeminiTransport = httpTransport,
-  ) {}
+    private readonly alternateTransport:typeof chatProviderTransport=chatProviderTransport,
+  ) {this.providers=new ProviderPool(db,secrets);}
 
   setKey(key: string): void {
+    if(this.busy)throw Error('chamada em andamento');
+    if(this.providers.entries().some(e=>e.provider==='gemini'&&e.apiKey===key))throw Error('chave já cadastrada');
     this.secrets.set(GEMINI_KEY_NAME, key);
-    this.pausedUntil=0;
   }
 
   clearKey(): void {
     if(this.busy)throw Error('aguarde o término da chamada Gemini em andamento');
-    this.secrets.delete(GEMINI_KEY_NAME);this.pausedUntil=0;
+    this.secrets.delete(GEMINI_KEY_NAME);
   }
 
   hasKey(): boolean {
-    return this.secrets.has(GEMINI_KEY_NAME);
+    return this.secrets.has(GEMINI_KEY_NAME)||this.providers.entries().some(e=>e.enabled);
   }
 
   keyHint(): string | null {
@@ -142,12 +149,29 @@ export class GeminiClient {
   /** Chamada com orçamento, registro de consumo e tratamento honesto de falhas. */
   async call(input: GeminiCallInput): Promise<GeminiCallResult> {
     if(this.busy)return {ok:false,errorCode:'RATE_LIMIT',message:'Já existe chamada externa em andamento; aguarde sua conclusão.',pauseExternal:false};
-    if(Date.now()<this.pausedUntil)return {ok:false,errorCode:'RATE_LIMIT',message:'Chamadas externas temporariamente pausadas após limite do provedor.',pauseExternal:true};
     this.busy=true;
-    try{return await this.callOnce(input);}finally{this.busy=false;}
+    try{
+      const legacy=this.secrets.get(GEMINI_KEY_NAME);
+      const entries:Credential[]=[...(legacy?[{id:'legacy',provider:'gemini' as const,label:'Gemini principal',apiKey:legacy,model:'',quotaGroup:'default',priority:0,text:true,vision:true,inputPrice:0,outputPrice:0,enabled:true}]:[]),...this.providers.entries()];
+      const eligible=entries.filter(e=>e.enabled&&(!input.credentialId||input.credentialId===e.id)&&(input.visionPng?e.vision:e.text));
+      if(!eligible.length)return {ok:false,errorCode:'NO_KEY',message:'Nenhuma credencial compatível configurada.',pauseExternal:true};
+      const deadline=Date.now()+(input.visionPng?20000:60000);
+      let attempts=0,last:GeminiCallResult={ok:false,errorCode:'RATE_LIMIT',message:'Credenciais compatíveis em pausa de cota.',pauseExternal:true};
+      for(const entry of eligible){
+        if(this.providers.pausedUntil(entry)>Date.now())continue;
+        if(attempts>=5||deadline-Date.now()<500)break;
+        attempts++;
+        const result=await this.callOnce(input,entry,deadline);
+        if(result.ok)return result;
+        last=result;
+        // Only definitive quota/auth rejection permits failover. Never repeat an uncertain charge or bypass local limits.
+        if(!result.pauseExternal||!['RATE_LIMIT','QUOTA','NO_KEY'].includes(result.errorCode))return result;
+      }
+      return last;
+    }finally{this.busy=false;}
   }
 
-  private async callOnce(input:GeminiCallInput):Promise<GeminiCallResult>{
+  private async callOnce(input:GeminiCallInput,entry:Credential,deadline:number):Promise<GeminiCallResult>{
     const started = Date.now();
     const configured=effectiveAiLimits(this.db,input.accountId);
     if(!configured.enabled)return {ok:false,errorCode:'BUDGET_EXCEEDED',message:'IA externa desativada pela política.',pauseExternal:true};
@@ -156,16 +180,8 @@ export class GeminiClient {
     if(!Number.isSafeInteger(budget.maxInputTokens)||budget.maxInputTokens<1||!Number.isSafeInteger(budget.maxOutputTokens)||budget.maxOutputTokens<1)return {ok:false,errorCode:'BUDGET_EXCEEDED',message:'limites de tokens inválidos',pauseExternal:true};
     if(input.agentKey==='workspace.debate'&&configured.model)input={...input,model:configured.model};
 
-    const apiKey = this.secrets.get(GEMINI_KEY_NAME);
-    if (!apiKey) {
-      return {
-        ok: false,
-        errorCode: 'NO_KEY',
-        message: 'chave da API Gemini não configurada pelo super_admin; funções locais continuam disponíveis',
-        pauseExternal: true,
-      };
-    }
-
+    const apiKey=entry.apiKey;
+    const model=entry.model||input.model;
     const estimatedIn = estimateTokens(input.systemPrompt + input.userContent) + (input.visionPng ? 2048 : 0);
     if (estimatedIn > budget.maxInputTokens) {
       return {
@@ -181,7 +197,7 @@ export class GeminiClient {
     const global=readAiLimits(this.db).limits;
     const reservedTokens=estimatedIn+budget.maxOutputTokens;
     if(tokens()+reservedTokens>global.dailyTokenLimit||(input.accountId&&tokens(input.accountId)+reservedTokens>configured.dailyTokenLimit))return {ok:false,errorCode:'BUDGET_EXCEEDED',message:'limite acumulado estimado de tokens atingido',pauseExternal:true};
-    const price = PRICE_TABLE[input.model] ?? PRICE_TABLE['gemini-2.5-flash']!;
+    const price = entry.id==='legacy' ? (PRICE_TABLE[input.model] ?? PRICE_TABLE['gemini-2.5-flash']!) : {input:entry.inputPrice,output:entry.outputPrice};
     const estimatedCost =
       (estimatedIn / 1_000_000) * price.input + (budget.maxOutputTokens / 1_000_000) * price.output;
     if (!Number.isFinite(budget.dailyCostLimitUsd)||budget.dailyCostLimitUsd<=0||this.spentTodayUsd() + estimatedCost > Math.min(requested.dailyCostLimitUsd,global.dailyCostLimitUsd)||this.spentTodayUsd(input.accountId)+estimatedCost>budget.dailyCostLimitUsd) {
@@ -202,9 +218,10 @@ export class GeminiClient {
       },
     };
 
-    let res: { ok: boolean; status: number; json: unknown };
+    let res: Awaited<ReturnType<GeminiTransport>>;
     try {
-      res = await this.transport({ model: input.model, apiKey, body, ...(input.visionPng ? {signal:AbortSignal.timeout(20000)} : {}) });
+      const req={model,apiKey,body,signal:AbortSignal.timeout(Math.max(1,deadline-Date.now()))};
+      res=entry.provider==='gemini'?await (input.transport??this.transport)(req):await this.alternateTransport(entry,req);
     } catch (err) {
       return {
         ok: false,
@@ -220,26 +237,21 @@ export class GeminiClient {
           `INSERT INTO gemini_usage (account_id, at, agent_key, model, tokens_in, tokens_out, cost_usd, status, error)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(input.accountId ?? null, new Date().toISOString(), input.agentKey, input.model, tokensIn, tokensOut, cost, status, error ?? null);
+        .run(input.accountId ?? null, new Date().toISOString(), input.agentKey, entry.provider==='gemini'?model:entry.provider+':'+model, tokensIn, tokensOut, cost, status, error ?? null);
     };
 
     if (!res.ok) {
       const status = res.status;
-      if(status===429)this.pausedUntil=Date.now()+15*60_000;
-      if(status===401||status===403)this.pausedUntil=Date.now()+5*60_000;
-      const errorCode: 'RATE_LIMIT' | 'NO_KEY' | 'HTTP_ERROR' =
-        status === 429 ? 'RATE_LIMIT' : status === 403 || status === 401 ? 'NO_KEY' : 'HTTP_ERROR';
+      if(status===429||status===402)this.providers.pause(entry,true,Math.max(15*60_000,res.retryAfterMs??0));
+      if(status===401||status===403)this.providers.pause(entry,false,5*60_000);
+      const errorCode: 'RATE_LIMIT' | 'NO_KEY' | 'HTTP_ERROR' | 'QUOTA' =
+        status === 429 ? 'RATE_LIMIT' : status===402?'QUOTA':status === 403 || status === 401 ? 'NO_KEY' : 'HTTP_ERROR';
       record(estimatedIn, 0, (estimatedIn / 1_000_000) * price.input, 'ERROR', `HTTP ${status}`);
       return {
         ok: false,
         errorCode,
-        message:
-          status === 429
-            ? 'limite de requisições do Gemini atingido; chamadas externas pausadas até a cota renovar'
-            : status === 403 || status === 401
-              ? 'chave da API Gemini inválida ou sem permissão'
-              : `erro HTTP ${status} na API Gemini`,
-        pauseExternal: status === 429 || status === 403 || status === 401,
+        message:status===429||status===402?'Cota ou limite do provedor atingido.':status===401||status===403?'Credencial inválida ou sem permissão.':`erro HTTP ${status} no provedor`,
+        pauseExternal: status === 429 || status===402 || status === 403 || status === 401,
       };
     }
 
@@ -266,18 +278,19 @@ export class GeminiClient {
       tokensIn,
       tokensOut,
       costUsd: Math.round(cost * 1e6) / 1e6,
-      model: input.model,
+      model: entry.provider==='gemini'?model:entry.provider+':'+model,
       latencyMs: Date.now() - started,
     };
   }
 
   /** Teste explícito de chave: devolve o resultado real, sem mascarar falha. */
-  async testKey(): Promise<GeminiCallResult> {
+  async testKey(credentialId?:string,visionPng?:string): Promise<GeminiCallResult> {
     return this.call({
       agentKey: 'system.key_test',
       model: GEMINI_MODELS.cheap,
       systemPrompt: 'Responda apenas OK.',
       userContent: 'ping',
+      ...(credentialId?{credentialId}:{}),...(visionPng?{visionPng}:{}),
       budget: { maxOutputTokens: 8 },
     });
   }
