@@ -4118,3 +4118,23 @@ describe('Capture vision — memória de diagnóstico',()=>{
  expect(db.row("SELECT actor_user_id FROM audit_log WHERE action='CAPTURE_VISION_REMEMBER' AND account_id=?",accountId)).toMatchObject({actor_user_id:expect.any(String)});
  });
 });
+
+
+describe('Gemini Web automático — consentimento',()=>{
+ it('separa consentimento assistido e automático e registra a origem da classificação',async()=>{
+ const accountId='vision-web-auto',origin='https://www.mercadolivre.com.br';seedImportAccount(accountId);
+ db.db.prepare('UPDATE accounts SET verified_by_user=1 WHERE id=?').run(accountId);
+ const ctx={accountId,origin,layoutHash:'b'.repeat(64),pageKind:'seller_listings'};
+ const auto={...ctx,diagnosis:'CHART_ONLY',source:'GEMINI_WEB',confirmed:false};
+ expect((await call('capture.vision.set',{accountId,origin,expectedRevision:null,enabled:true,confirmed:true})).ok).toBe(true);
+ expect((await call('capture.vision.lookup',ctx)).result).toMatchObject({enabled:true,automatic:false});
+ expect((await call('capture.vision.remember',auto)).ok).toBe(false);
+ const cfg=await call('capture.vision.get',{accountId,origin});
+ const revision=(cfg.result as {revision:string}).revision;
+ expect((await call('capture.vision.set',{accountId,origin,expectedRevision:revision,enabled:true,automatic:true,confirmed:true})).ok).toBe(true);
+ expect((await call('capture.vision.lookup',ctx)).result).toMatchObject({enabled:true,automatic:true});
+ expect((await call('capture.vision.remember',{...auto,confirmed:true})).ok).toBe(false);
+ expect((await call('capture.vision.remember',auto)).ok).toBe(true);
+ expect((await call('capture.vision.lookup',ctx)).result).toMatchObject({diagnosis:'CHART_ONLY'});
+ });
+});
