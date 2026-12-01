@@ -511,7 +511,7 @@ async function captureTab(tabId,expected={}){
    else{
     const marketplace=marketplaceOf(ctx.url);
     const read=async()=> (await chrome.scripting.executeScript({target:{tabId},func:explicitListingTable,args:[marketplace]}))[0]?.result;
-    const first=await read(),second=await read();
+    const first=await read();await new Promise(r=>setTimeout(r,350));const second=await read();
     if(!Array.isArray(first)||!first.length||JSON.stringify(first)!==JSON.stringify(second))return captured;
     listings=first;
    }
@@ -1486,7 +1486,7 @@ async function visualContext(tabId, requireActive=true){
   if((requireActive&&!tab.active)||!AUTHORIZED_AREA_KINDS.has(ctx.pageKind))throw Error('área comercial de leitura na aba ativa necessária');
   const result=await chrome.scripting.executeScript({target:{tabId},func:visualLayoutGeometry});
   const layout=result[0]?.result;
-  if(!Array.isArray(layout)||!layout.length)throw Error('nenhuma estrutura visual reconhecida');
+  if(!Array.isArray(layout))throw Error('estrutura visual indisponível');
   const after=await navigationPage(tabId),current=await chrome.tabs.get(tabId);
   if((requireActive&&!current.active)||current.url!==tab.url||JSON.stringify(after)!==JSON.stringify(ctx))throw Error('aba mudou durante diagnóstico');
   const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([ctx.route,layout]))))].map(v=>v.toString(16).padStart(2,'0')).join('');
