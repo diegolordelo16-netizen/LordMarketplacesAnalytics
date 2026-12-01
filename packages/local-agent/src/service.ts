@@ -167,6 +167,8 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'ai.providers.update': 'manage_gemini_key',
   'ai.providers.overview': 'manage_gemini_key',
   'ai.providers.routing.set': 'manage_gemini_key',
+  'ai.providers.catalog.refresh': 'manage_gemini_key',
+  'ai.providers.catalog.useFree': 'manage_gemini_key',
   'account.upsert': 'manage_accounts',
   'account.list': 'view_reports',
   'account.observeSellerId': 'manage_accounts',
@@ -1247,8 +1249,23 @@ export class LocalService {
     this.register('ai.providers.overview',(payload,auth)=>{
       if(auth?.role!=='super_admin')throw Error('super_admin necessário');
       const i=z.object({limit:z.number().int().min(1).max(200).default(100)}).strict().parse(payload??{});
-      return {credentials:gemini.providers.overview(),policy:gemini.providers.policy(),history:gemini.providers.history(i.limit),performance:gemini.providers.performance(i.limit),windowHours:24,learningDays:30};
+      return {credentials:gemini.providers.overview(),policy:gemini.providers.policy(),history:gemini.providers.history(i.limit),performance:gemini.providers.performance(i.limit),savings:gemini.savings(),windowHours:24,learningDays:30};
     });
+    this.register('ai.providers.catalog.refresh',async(payload,auth)=>{
+      if(auth?.role!=='super_admin')throw Error('super_admin necessário');
+      if(this.readEmergency().paused||!effectiveAiLimits(db).enabled)throw Error('consulta externa desativada');
+      const i=z.object({id:z.union([z.literal('legacy'),z.string().uuid()]),confirmed:z.literal(true)}).strict().parse(payload);
+      const result=await gemini.providers.refreshCatalog(i.id);
+      this.audit(auth,'AI_CATALOG_REFRESH','secrets',i.id,result.status==='OK'?'OK':'FAILED',undefined,{status:result.status,count:result.models.length});
+      return result;
+    });
+    this.register('ai.providers.catalog.useFree',(payload,auth)=>db.transaction(()=>{
+      if(auth?.role!=='super_admin')throw Error('super_admin necessário');
+      gemini.assertIdle();
+      const i=z.object({id:z.string().uuid(),model:z.string().min(1).max(180),confirmed:z.literal(true)}).strict().parse(payload);
+      gemini.providers.useFreeModel(i.id,i.model);
+      this.audit(auth,'AI_FREE_MODEL_SELECT','secrets',i.id,'OK',undefined,{model:i.model});return {ok:true};
+    }));
     this.register('ai.providers.update',(payload,auth)=>db.transaction(()=>{
       if(auth?.role!=='super_admin')throw Error('super_admin necessário');
       gemini.assertIdle();
@@ -1549,7 +1566,7 @@ export class LocalService {
       const policy=visionPolicy(i.accountId);
       if(!policy.enabled||!policy.apiFallback||this.readEmergency().paused||!effectiveAiLimits(db,i.accountId).enabled)throw Error('fallback API não autorizado');
       const existing=db.row<{value_json:string;updated_at:string}>('SELECT value_json,updated_at FROM settings WHERE key=?',visionMemoryKey(i));
-      if(existing&&Date.now()-Date.parse(existing.updated_at)<=30*86400000)return {ok:true,diagnosis:visionDiagnosis.parse(JSON.parse(existing.value_json)),cached:true};
+      if(existing&&Date.now()-Date.parse(existing.updated_at)<=30*86400000){const diagnosis=visionDiagnosis.parse(JSON.parse(existing.value_json));gemini.recordMemorySavings(i.accountId,'LAYOUT_MEMORY');return {ok:true,diagnosis,cached:true};}
       if(!gemini.hasKey())return {ok:false,error:'NO_KEY'};
       // Reserve before network call; prevent duplicate or concurrent calls, including after restart.
       db.transaction(()=>{
@@ -1559,7 +1576,7 @@ export class LocalService {
         saveControlSetting(key,[...recent,now],auth.userId);
         this.audit(auth,'CAPTURE_VISION_API_ATTEMPT','account',i.accountId,'OK');
       });
-      const answer=await gemini.call({agentKey:'capture.vision',model:'gemini-2.5-flash-lite',accountId:i.accountId,systemPrompt:'Classifique apenas a geometria da imagem. Não infira métricas, dados pessoais ou seletores. Responda exatamente TABLE_LAYOUT_CHANGED, LABELS_CHANGED, CHART_ONLY, EMPTY_OR_LOADING ou UNSUPPORTED_LAYOUT.',userContent:'Mapa estrutural sem textos: cinza escuro tabela, cinza claro linha, verde título, roxo gráfico, azul painel, laranja aba.',visionPng:renderVisionImage(i.layout),temperature:0,budget:{maxOutputTokens:128}});
+      const answer=await gemini.call({agentKey:'capture.vision',model:'gemini-2.5-flash-lite',accountId:i.accountId,systemPrompt:'Classifique apenas a geometria da imagem. Não infira métricas, dados pessoais ou seletores. Responda exatamente TABLE_LAYOUT_CHANGED, LABELS_CHANGED, CHART_ONLY, EMPTY_OR_LOADING ou UNSUPPORTED_LAYOUT.',userContent:'Mapa estrutural sem textos: cinza escuro tabela, cinza claro linha, verde título, roxo gráfico, azul painel, laranja aba.',visionPng:renderVisionImage(i.layout),visionCacheScope:JSON.stringify([i.origin,i.pageKind,policy.revision]),temperature:0,budget:{maxOutputTokens:64}});
       const parsed=answer.ok?visionDiagnosis.safeParse(answer.text.trim()):null;
       if(!parsed?.success){this.audit(auth,'CAPTURE_VISION_API_RESULT','account',i.accountId,'FAILED',answer.ok?'categoria inválida':answer.errorCode);return {ok:false,error:answer.ok?'INVALID_RESPONSE':answer.errorCode};}
       return db.transaction(()=>{
