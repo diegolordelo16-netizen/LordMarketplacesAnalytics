@@ -15,6 +15,9 @@ export const credentialInputSchema=z.object({
  text:z.boolean().default(false),vision:z.boolean().default(true),
  inputPrice:z.number().finite().min(0).max(1000),outputPrice:z.number().finite().min(0).max(1000),
  enabled:z.boolean().default(true),
+ dailyTokens:z.number().int().min(0).max(100000000).default(100000000),
+ dailyRequests:z.number().int().min(0).max(1000000).default(1000000),
+ dailyUsd:z.number().finite().min(0).max(3).default(3),
 }).strict().superRefine((i,ctx)=>{
  if(!i.text&&!i.vision)ctx.addIssue({code:'custom',message:'selecione texto ou visão'});
  if(i.provider!=='gemini'&&!i.model)ctx.addIssue({code:'custom',message:'modelo obrigatório'});
@@ -25,6 +28,8 @@ export const credentialInputSchema=z.object({
 });
 export type CredentialInput=z.infer<typeof credentialInputSchema>;
 export type Credential=CredentialInput&{id:string};
+export const routingPolicySchema=z.object({adaptive:z.boolean(),minimumSamples:z.number().int().min(3).max(100).default(5)}).strict();
+const ROUTING='lord_control:ai_routing_policy';
 const PREFIX='ai.provider.';
 const QUOTA='lord_control:ai_quota:';
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
@@ -43,12 +48,37 @@ export class ProviderPool{
  }
  remove(id:string){if(!this.entries().some(x=>x.id===id))throw Error('credencial inexistente');this.secrets.delete(PREFIX+id);}
  toggle(id:string,enabled:boolean){const x=this.entries().find(e=>e.id===id);if(!x)throw Error('credencial inexistente');const {id:_,...i}=x;this.secrets.set(PREFIX+id,JSON.stringify({...i,enabled}));}
+ update(id:string,patch:unknown){
+  const old=this.entries().find(e=>e.id===id);if(!old)throw Error('credencial inexistente');
+  if(!patch||typeof patch!=='object'||Array.isArray(patch)||'provider' in patch||'quotaGroup' in patch||'cloudAccount' in patch)throw Error('identidade do provedor/grupo é imutável; cadastre outra credencial se necessário');
+  const {id:_,...prior}=old;const next=credentialInputSchema.parse({...prior,...patch});
+  if(this.entries().some(x=>x.id!==id&&x.provider===next.provider&&x.apiKey===next.apiKey)||next.provider==='gemini'&&this.secrets.get('gemini.apiKey')===next.apiKey)throw Error('chave já cadastrada');
+  this.secrets.set(PREFIX+id,JSON.stringify(next));
+ }
+ legacy():Credential[]{const apiKey=this.secrets.get('gemini.apiKey');return apiKey?[{...credentialInputSchema.parse({provider:'gemini',label:'Gemini principal',apiKey,priority:1,text:true,vision:true,inputPrice:0,outputPrice:0}),id:'legacy',priority:0}]:[];}
+ all(){return [...this.legacy(),...this.entries()];}
+ revision(x:Credential){return this.secrets.signAuditCheckpoint(JSON.stringify([x.provider,x.apiKey,x.model,x.text,x.vision]));}
+ policy(){const row=this.db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?',ROUTING);return row?routingPolicySchema.parse(JSON.parse(row.value_json)):{adaptive:false,minimumSamples:5};}
+ setPolicy(input:unknown){const p=routingPolicySchema.parse(input);this.db.db.prepare('INSERT INTO settings(key,value_json,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at').run(ROUTING,JSON.stringify(p),new Date().toISOString());return p;}
  private group(x:Credential){return x.provider+':'+(x.provider==='cloudflare'?x.cloudAccount:x.quotaGroup);}
  private cooldownKey(x:Credential,group:boolean){return QUOTA+hash(group?this.group(x):x.id);}
  private until(key:string){const r=this.db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?',key);if(!r)return 0;const v=Number(JSON.parse(r.value_json));return Number.isFinite(v)?v:0;}
  pausedUntil(x:Credential){return Math.max(this.until(this.cooldownKey(x,true)),this.until(this.cooldownKey(x,false)));}
  pause(x:Credential,group:boolean,ms:number){const key=this.cooldownKey(x,group),until=Math.max(this.until(key),Date.now()+ms);this.db.db.prepare('INSERT INTO settings(key,value_json,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at').run(key,JSON.stringify(until),new Date().toISOString());}
+ usage(id:string){return this.db.row<{requests:number;successes:number;tokensIn:number;tokensOut:number;costUsd:number;estimatedRequests:number;latencyMs:number|null;lastAt:string|null}>("SELECT COUNT(*) requests,COALESCE(SUM(status='OK'),0) successes,COALESCE(SUM(tokens_in),0) tokensIn,COALESCE(SUM(tokens_out),0) tokensOut,COALESCE(SUM(cost_usd),0) costUsd,COALESCE(SUM(estimated),0) estimatedRequests,AVG(latency_ms) latencyMs,MAX(started_at) lastAt FROM ai_provider_attempts WHERE credential_id=? AND started_at>=?",id,new Date(Date.now()-86400000).toISOString())!;}
+ available(x:Credential,reservedTokens:number,cost:number){const u=this.usage(x.id);return u.requests+1<=x.dailyRequests&&u.tokensIn+u.tokensOut+reservedTokens<=x.dailyTokens&&u.costUsd+cost<=x.dailyUsd;}
+ learn(x:Credential,task:string,modality:string,model:string){return this.db.row<{samples:number;successes:number;latency:number|null}>("SELECT COUNT(*) samples,COALESCE(SUM(status='OK'),0) successes,AVG(CASE WHEN status='OK' THEN latency_ms END) latency FROM ai_provider_attempts WHERE credential_id=? AND credential_revision=? AND task=? AND modality=? AND model=? AND status<>'PENDING' AND started_at>=?",x.id,this.revision(x),task,modality,model,new Date(Date.now()-30*86400000).toISOString())!;}
+ rank(entries:Credential[],task:string,modality:string,model:string){
+  const policy=this.policy();if(!policy.adaptive||task==='system.key_test')return entries;
+  const scores=new Map(entries.map(x=>[x.id,this.learn(x,task,modality,x.model||model)]));
+  // Only reorder equal-priority credentials with sufficient observations on this exact model/task.
+  return [...entries].sort((a,b)=>{const priority=a.priority-b.priority;if(priority)return priority;const l=scores.get(a.id)!,r=scores.get(b.id)!;if(l.samples<policy.minimumSamples||r.samples<policy.minimumSamples)return a.id.localeCompare(b.id);return (r.successes/r.samples-l.successes/l.samples)||((l.latency??Infinity)-(r.latency??Infinity))||a.id.localeCompare(b.id);});
+ }
+ event(requestId:string,task:string,credentialId:string|null,reason:string){this.db.db.prepare('INSERT INTO ai_provider_routing_events(request_id,at,credential_id,task,reason) VALUES(?,?,?,?,?)').run(requestId,new Date().toISOString(),credentialId,task,reason);}
+ history(limit:number){return this.db.rows('SELECT id,request_id,at,credential_id,task,reason FROM ai_provider_routing_events ORDER BY id DESC LIMIT ?',limit);}
+ performance(limit:number){return this.db.rows("SELECT credential_id,provider,model,task,modality,COUNT(*) samples,SUM(status='OK') successes,AVG(CASE WHEN status='OK' THEN latency_ms END) latencyMs FROM ai_provider_attempts WHERE status<>'PENDING' AND started_at>=? GROUP BY credential_id,provider,model,task,modality ORDER BY samples DESC LIMIT ?",new Date(Date.now()-30*86400000).toISOString(),limit);}
  publicList(){return this.entries().map(({apiKey,...x})=>({...x,hint:'••••'+apiKey.slice(-4),pausedUntil:this.pausedUntil({...x,apiKey})}));}
+ overview(){return this.all().map(x=>{const {apiKey,...safe}=x,u=this.usage(x.id),pausedUntil=this.pausedUntil(x);const last=this.db.row<{status:string}>('SELECT status FROM ai_provider_attempts WHERE credential_id=? AND credential_revision=? ORDER BY started_at DESC,id DESC LIMIT 1',x.id,this.revision(x));return {...safe,hint:'••••'+apiKey.slice(-4),pausedUntil,usage:u,availability:!x.enabled?'DISABLED':pausedUntil>Date.now()?'COOLDOWN':!this.available(x,1,0)?'LOCAL_QUOTA':last?.status==='OK'?'LAST_OK':last?'LAST_ERROR':'UNTESTED'};});}
 }
 export function retryAfterDelay(raw:string|null,now=Date.now()):number|undefined{
  if(!raw?.trim())return undefined;
