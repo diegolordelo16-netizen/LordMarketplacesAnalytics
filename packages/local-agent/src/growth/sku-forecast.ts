@@ -67,8 +67,9 @@ export function forecastSku(values:(number|null)[],p:SkuForecastPolicy){
  return {...diagnostics,status:'FORECAST_AVAILABLE',expectedWeeklyUnits:expected,lowWeeklyUnits:Math.max(0,expected-maxAbsoluteError),highWeeklyUnits:expected+maxAbsoluteError};
 }
 type Sku={id:string;sku_code:string;product_name:string|null};
-export function skuForecastReport(db:LocalDatabase,accountId:string,p:SkuForecastPolicy,end:string,now=new Date(),onlySku?:string){
+export function skuForecastReport(db:LocalDatabase,accountId:string,p:SkuForecastPolicy,end:string,now=new Date(),onlySku?:string,evidenceWeek?:{from:string;offset:number;limit:number}){
  const weeks=skuWeeks(end,p.trainingWeeks+p.backtestWeeks);
+ if(evidenceWeek&&(!onlySku||!weeks.some(w=>w.from===evidenceWeek.from)))throw Error('semana fora da janela ou SKU ausente');
  const empty={weeks,rows:[],totalSkus:0,availableSkus:0,truncated:false,remoteWritesEnabled:false};
  if(!p.enabled)return empty;
  const skus=db.rows<Sku>(`SELECT s.id,s.sku_code,cp.name product_name FROM skus s LEFT JOIN catalog_products cp ON cp.id=s.catalog_product_id AND cp.account_id=s.account_id WHERE s.account_id=? AND (? IS NULL OR s.id=?) ORDER BY s.sku_code,s.id LIMIT 5001`,accountId,onlySku??null,onlySku??null);
@@ -86,12 +87,12 @@ export function skuForecastReport(db:LocalDatabase,accountId:string,p:SkuForecas
    for(const item of found)if(item)signatures.add(item.signature);
    const known=found.filter(x=>x?.units!==null&&x?.units!==undefined).length;
    const total=found.reduce((sum,x)=>sum+(x?.units??0),0);
-   return {...w,units:listings.length>0&&known===listings.length&&Number.isSafeInteger(total)?total:null,observedListings:known,...(onlySku?{evidence:found.flatMap((item,i)=>item?[{listingId:listings[i],...item}]:[])}:{})};
+   return {...w,units:listings.length>0&&known===listings.length&&Number.isSafeInteger(total)?total:null,observedListings:known,...(evidenceWeek?.from===w.from?{evidenceTotal:listings.length,evidenceOffset:evidenceWeek.offset,evidence:found.slice(evidenceWeek.offset,evidenceWeek.offset+evidenceWeek.limit).map((item,i)=>({listingId:listings[evidenceWeek.offset+i],observation:item??null}))}:{})};
   });
   const comparable=signatures.size===1&&listings.length>0;
   const study=forecastSku(comparable?observations.map(w=>w.units):[],p);
   const horizon=Array.from({length:p.horizonWeeks},(_,i)=>{const from=new Date(Date.parse(end+'T00:00:00Z')+i*7*day).toISOString().slice(0,10);const to=new Date(Date.parse(from+'T00:00:00Z')+6*day).toISOString().slice(0,10);return {from,to,expectedUnits:study.expectedWeeklyUnits,lowUnits:study.lowWeeklyUnits,highUnits:study.highWeeklyUnits};});
-  return {skuId:s.id,sku:s.sku_code,product:s.product_name,listingCount:listings.length,completeWeeks:observations.filter(w=>w.units!==null).length,comparable,observations:onlySku?observations:undefined,...study,horizon:study.status==='FORECAST_AVAILABLE'?horizon:[],causalProof:false};
+  return {skuId:s.id,sku:s.sku_code,product:s.product_name,listingCount:listings.length,completeWeeks:observations.filter(w=>w.units!==null).length,comparable,observations:onlySku?observations:undefined,...study,backtest:onlySku?study.backtest:[],horizon:study.status==='FORECAST_AVAILABLE'?horizon:[],causalProof:false};
  }).sort((a,b)=>(b.expectedWeeklyUnits??-1)-(a.expectedWeeklyUnits??-1)||a.skuId.localeCompare(b.skuId));
  return {weeks,rows:rows.slice(0,p.maxSkus),totalSkus:rows.length,availableSkus:Math.min(rows.length,p.maxSkus),truncated:rows.length>p.maxSkus,remoteWritesEnabled:false};
 }
