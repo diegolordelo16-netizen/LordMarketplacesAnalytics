@@ -1,0 +1,2 @@
+CREATE INDEX idx_learning_feedback_latest ON human_feedback(recommendation_id,created_at DESC);
+CREATE INDEX idx_learning_recommendations_account ON agent_recommendations(account_id,created_at);
