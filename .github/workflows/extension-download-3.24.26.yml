@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 3a321c69ffcfc2128e86b4fc57b61e4d4cdf8545
+          ref: 532fad2fc3ebde2ae12309fa66913c0bce8e2f6a
       - uses: actions/setup-node@v4
         with:
           node-version: 22.16.0
@@ -22,6 +22,6 @@ jobs:
         run: node -e "if (require('./dist/extension/manifest.json').version !== '3.24.26') process.exit(1)"
       - uses: actions/upload-artifact@v4
         with:
-          name: MarketplaceIntelligence-Extension-3.24.26-corrigida
+          name: MarketplaceIntelligence-Extension-3.24.26-aprendizado
           path: dist/extension/
           if-no-files-found: error
