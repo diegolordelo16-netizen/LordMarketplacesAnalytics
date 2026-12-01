@@ -3719,3 +3719,31 @@ describe('Growth E24 — simulador de busca',()=>{
  expect((await call('growth.searchSimulator.simulate',args)).ok).toBe(false);
  });
 });
+
+describe('Growth E36 — share of search',()=>{
+ it('compara amostras completas, rejeita escopo errado e registra revisão',async()=>{
+ const accountId='share-search-a',other='share-search-b';seedImportAccount(accountId);seedImportAccount(other);
+ const p={enabled:true,depth:3,days:7,minSamples:1,minDistinctDays:1,maxSamples:10,minChangePp:5};
+ const snap=db.db.prepare('INSERT INTO search_snapshots(id,marketplace,account_id,term,captured_at,results_count) VALUES(?,?,?,?,?,?)');
+ const slot=db.db.prepare('INSERT INTO search_results(snapshot_id,position,external_id,title,is_sponsored,is_own) VALUES(?,?,?,?,?,?)');
+ for(const [id,account,at,n] of [['share-prev',accountId,'2025-01-03T12:00:00.000Z',3],['share-current',accountId,'2025-01-10T12:00:00.000Z',3],['share-partial',accountId,'2025-01-11T12:00:00.000Z',2],['share-other',other,'2025-01-12T12:00:00.000Z',3]] as const){
+  snap.run(id,'mercado_livre',account,'capacete',at,n);
+  for(let i=1;i<=n;i++)slot.run(id,i,'listing-'+i,'Anúncio '+i,i===2?1:0,id==='share-current'&&i===1?1:0);
+ }
+ expect((await call('growth.shareSearch.report',{accountId})).result).toMatchObject({status:'DISABLED'});
+ const saved=await call('growth.shareSearch.set',{accountId,expectedRevision:null,policy:p,confirmed:true});expect(saved.ok).toBe(true);
+ const revision=(saved.result as {revision:string}).revision;
+ expect((await call('growth.shareSearch.samples',{accountId,term:'capacete',end:'2025-01-15'})).result).toMatchObject({rows:[{id:'share-partial'},{id:'share-current'},{id:'share-prev'}]});
+ const study={term:'capacete',end:'2025-01-15',method:'mesmo método',scope:'mesmo escopo',reference:'relatório de pesquisa',previousIds:['share-prev'],currentIds:['share-current','share-partial'],comparableConfirmed:true,ownershipConfirmed:true};
+ const args={accountId,expectedRevision:null,expectedPolicyRevision:revision,study,reason:'registrar estudo',confirmed:true};
+ expect((await call('growth.shareSearch.study',{...args,study:{...study,currentIds:['share-other']}})).ok).toBe(false);
+ expect((await call('growth.shareSearch.study',{...args,study:{...study,previousIds:['share-current'],currentIds:['share-prev']}})).ok).toBe(false);
+ expect((await call('growth.shareSearch.study',args)).ok).toBe(true);
+ expect((await call('growth.shareSearch.report',{accountId})).result).toMatchObject({status:'AVAILABLE',result:{status:'VISIBILITY_GAIN',previous:{weightedSharePct:0,sampleCount:1},current:{sampleCount:1},currentRejectedIds:['share-partial'],marketShare:false}});
+ expect((await call('growth.shareSearch.study',args)).ok).toBe(false);
+ expect((await call('growth.shareSearch.report',{accountId:other})).result).toMatchObject({status:'DISABLED'});
+ expect((await call('growth.shareSearch.set',{accountId,expectedRevision:revision,policy:{...p,depth:4},confirmed:true})).ok).toBe(true);
+ expect((await call('growth.shareSearch.report',{accountId})).result).toMatchObject({status:'NO_STUDY'});
+ expect(db.row("SELECT actor_user_id FROM audit_log WHERE account_id=? AND action='GROWTH_SHARE_SEARCH_STUDY'",accountId)).toMatchObject({actor_user_id:expect.any(String)});
+ });
+});

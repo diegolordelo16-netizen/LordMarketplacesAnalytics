@@ -1514,6 +1514,22 @@ let adsAccount='',adsEnd='',adsOffset=0;
 const CONTENT_FEATURES=[['reverseEngineering','Referências de anúncios'],['coverAudit','Auditoria de capa'],['intent','Intenção de busca'],['attributeSales','Atributos e conversão']];
 const CONTENT_LIMITS=[['days','Dias por janela'],['maxItems','Máximo de itens'],['minReferenceSamples','Amostra mínima da referência'],['maxObservedOrder','Posição máxima observada'],['minImageWidth','Largura mínima (px)'],['minImageHeight','Altura mínima (px)'],['minAspect','Proporção mínima'],['maxAspect','Proporção máxima'],['minLuma','Luminosidade mínima'],['maxLuma','Luminosidade máxima'],['minContrast','Contraste mínimo'],['minListingsPerAttribute','Anúncios mínimos por grupo'],['minVisits','Visitas mínimas']];
 let contentAccount='',contentEnd='';
+const SHARE_SEARCH_LIMITS=[['depth','Profundidade top N'],['days','Dias por janela'],['minSamples','Capturas mínimas por janela'],['minDistinctDays','Dias distintos mínimos'],['maxSamples','Máximo de capturas por janela'],['minChangePp','Variação relevante (pontos percentuais)']];
+let shareSearchAccount='',shareSearchOffset=0;
+async function viewShareSearch(){
+ const accountId=state.accountId;if(!accountId)return card('Share of Search','<p>Selecione uma loja.</p>');
+ if(shareSearchAccount!==accountId){shareSearchAccount=accountId;shareSearchOffset=0;}
+ const cfg=await api('growth.shareSearch.get',{accountId}),p=cfg.config.policy,e=cfg.evidence;
+ const config=card('Share of Search — política','<div id="share-search-config" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.config.revision||'')+'"><label><input id="share-search-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar</label><div class="form-grid">'+SHARE_SEARCH_LIMITS.map(([k,t])=>'<label>'+esc(t)+'<input id="share-search-'+k+'" type="number" min="0" step="any" value="'+esc(p[k])+'"></label>').join('')+'</div><button class="btn" data-act="share-search-save">Salvar política</button></div>');
+ if(!p.enabled)return config;
+ const s=e.study||{term:'',end:new Date().toISOString().slice(0,10),method:'',scope:'',reference:'',previousIds:[],currentIds:[]};
+ const form=card('Amostras comparáveis','<div id="share-search-study" data-account="'+esc(accountId)+'" data-revision="'+esc(e.revision||'')+'" data-policy="'+esc(cfg.config.revision)+'"><p>Selecione capturas do mesmo termo exato, canal, localização, dispositivo, filtros, ordenação e metodologia. Fim UTC exclusivo; duas janelas iguais. Confirme a identificação própria/terceiros e patrocinada/orgânica. O legado não comprova esses fatores automaticamente. Cada amostra deve conter posições consecutivas de 1 até N; capturas incompletas são excluídas. Alterações de profundidade ou duração revogam o estudo.</p><label>Termo exato<input id="share-search-term" value="'+esc(s.term)+'"></label><label>Fim exclusivo<input id="share-search-end" type="date" value="'+esc(s.end)+'"></label><button class="btn" data-act="share-search-find">Buscar capturas</button><div id="share-search-samples"></div><label>Método<input id="share-search-method" value="'+esc(s.method)+'"></label><label>Escopo<input id="share-search-scope" value="'+esc(s.scope)+'"></label><label>Referência<input id="share-search-reference" value="'+esc(s.reference)+'"></label><label>IDs da janela anterior (um por linha)<textarea id="share-search-prev-ids">'+esc(s.previousIds.join('\n'))+'</textarea></label><label>IDs da janela atual (um por linha)<textarea id="share-search-current-ids">'+esc(s.currentIds.join('\n'))+'</textarea></label><label>Motivo<input id="share-search-reason"></label><label><input type="checkbox" id="share-search-comparable"> Confirmei comparabilidade das capturas</label><label><input type="checkbox" id="share-search-ownership"> Confirmei classificação de propriedade e publicidade</label><button class="btn" data-act="share-search-study-save">Registrar estudo</button> <button class="btn" data-act="share-search-revoke" '+(!e.study?'disabled':'')+'>Revogar</button></div>');
+ const r=await api('growth.shareSearch.report',{accountId});if(!r.result)return config+form+card('Resultados','<p>Nenhum estudo registrado.</p>');
+ const x=r.result,a=x.previous,b=x.current,f=v=>v===null||v===undefined?'—':num(v,2),metrics=[['Capturas válidas','sampleCount'],['Dias distintos','distinctDays'],['Posições próprias %','ownSlotSharePct'],['Visibilidade ponderada %','weightedSharePct'],['Presença top 3 %','top3PresencePct'],['Presença top '+Math.min(p.depth,10)+' %','top10PresencePct'],['Participação orgânica %','ownOrganicSharePct'],['Participação patrocinada %','ownPaidSharePct']];
+ const labels={VISIBILITY_GAIN:'Ganho de visibilidade',VISIBILITY_LOSS:'Perda de visibilidade',BELOW_THRESHOLD:'Abaixo do limite de variação',INSUFFICIENT_EVIDENCE:'Evidência insuficiente'};
+ const rivals=(title,v)=>card(title,table(['ID externo de terceiro','Capturas com presença','Presença %'],v.thirdPartyListings.map(y=>'<tr><td>'+esc(y.externalId)+'</td><td>'+num(y.presences)+'</td><td>'+f(y.presencePct)+'</td></tr>'),'Sem amostra elegível.'));
+ return config+form+card('Visibilidade observada — '+esc(labels[x.status]||x.status),'<p>Variação ponderada: '+f(x.weightedDeltaPp)+' p.p. · Top '+num(x.depth)+'. Não é participação de mercado, volume de busca ou prova de causalidade.</p>'+table(['Indicador','Anterior','Atual'],metrics.map(([t,k])=>'<tr><td>'+esc(t)+'</td><td>'+f(a[k])+'</td><td>'+f(b[k])+'</td></tr>'))+'<details><summary>Capturas excluídas e evidências</summary><pre>'+esc(JSON.stringify({previousRejected:x.previousRejectedIds,currentRejected:x.currentRejectedIds,evidence:x.evidence},null,2))+'</pre></details>')+rivals('Terceiros mais presentes — anterior',a)+rivals('Terceiros mais presentes — atual',b);
+}
 const SEARCH_SIM_LIMITS=[['maxSearches','Máximo de buscas'],['maxPosition','Maior posição permitida'],['maxAlternatives','Máximo de alternativas'],['maxRevenueCents','Receita máxima (centavos)'],['maxStockUnits','Estoque máximo (unidades)'],['sensitivityPct','Sensibilidade (%)']];
 const SEARCH_SIM_FIELDS=[['position','Posição hipotética'],['exposureBps','Exposição (pontos-base)'],['ctrBps','CTR (pontos-base)'],['conversionBps','Conversão (pontos-base)']];
 let searchSimAccount='',searchSimCount=1;
@@ -1810,6 +1826,7 @@ const VIEWS = {
   adsIntelligence:{label:'Inteligência Ads',icon:'↗',render:viewAdsIntelligence},
   contentIntelligence:{label:'Inteligência de conteúdo',icon:'◎',render:viewContentIntelligence},
   portfolioMatrix:{label:'Matriz de portfólio',icon:'▦',render:viewPortfolioMatrix},
+  shareSearch:{label:'Share of Search',icon:'↗',render:viewShareSearch},
   searchSimulator:{label:'Simulador de busca',icon:'↗',render:viewSearchSimulator},
   launchIntelligence:{label:'Inteligência de lançamentos',icon:'↗',render:viewLaunchIntel},
   strategyMemory:{label:'Memória de estratégias',icon:'↗',render:viewStrategyMemory},
@@ -1985,6 +2002,31 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'share-search-save':async()=>{
+    const e=$('#share-search-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');const policy={enabled:$('#share-search-enabled').checked};
+    for(const [k] of SHARE_SEARCH_LIMITS){const v=$('#share-search-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}
+    if(!confirm('Salvar política? Alterações de profundidade/duração podem revogar estudo.'))return;await api('growth.shareSearch.set',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,policy,confirmed:true});await renderView();
+  },
+  'share-search-find':async()=>{shareSearchOffset=0;await ACTIONS['share-search-load']();},
+  'share-search-prev':async()=>{shareSearchOffset=Math.max(0,shareSearchOffset-50);await ACTIONS['share-search-load']();},
+  'share-search-next':async()=>{shareSearchOffset+=50;await ACTIONS['share-search-load']();},
+  'share-search-load':async()=>{
+    const e=$('#share-search-study'),root=$('#share-search-samples');if(!e||!root||e.dataset.account!==state.accountId)throw Error('Loja mudou');
+    const term=$('#share-search-term').value.trim(),end=$('#share-search-end').value;
+    const r=await api('growth.shareSearch.samples',{accountId:e.dataset.account,term,end,offset:shareSearchOffset,limit:50});if(!root.isConnected||e.dataset.account!==state.accountId)return;
+    root.innerHTML='<button class="btn" data-act="share-search-prev" '+(shareSearchOffset===0?'disabled':'')+'>Anterior</button> <button class="btn" data-act="share-search-next" '+(!r.hasMore?'disabled':'')+'>Próximo</button>'+table(['ID','Data da captura','Resultados informados'],r.rows.map(x=>'<tr><td>'+esc(x.id)+'</td><td>'+esc(x.captured_at)+'</td><td>'+esc(x.results_count??'—')+'</td></tr>'),'Sem capturas.');
+  },
+  'share-search-study-save':async()=>{
+    const e=$('#share-search-study');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');const v=k=>$('#share-search-'+k).value.trim();
+    if(!$('#share-search-comparable').checked||!$('#share-search-ownership').checked)throw Error('Confirme metodologia e classificação');
+    const study={term:v('term'),end:v('end'),method:v('method'),scope:v('scope'),reference:v('reference'),previousIds:v('prev-ids').split(/\s+/).filter(Boolean),currentIds:v('current-ids').split(/\s+/).filter(Boolean),comparableConfirmed:true,ownershipConfirmed:true};
+    if(!confirm('Registrar estudo e autoria?'))return;await api('growth.shareSearch.study',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,expectedPolicyRevision:e.dataset.policy,study,reason:v('reason'),confirmed:true});await renderView();
+  },
+  'share-search-revoke':async()=>{
+    const e=$('#share-search-study');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
+    if(!confirm('Revogar estudo?'))return;await api('growth.shareSearch.study',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,expectedPolicyRevision:e.dataset.policy,study:null,reason:$('#share-search-reason').value,confirmed:true});await renderView();
+  },
+
   'search-sim-save':async()=>{
     const e=$('#search-sim-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
     const policy={enabled:$('#search-sim-enabled').checked};for(const [k] of SEARCH_SIM_LIMITS){const v=$('#search-sim-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}
