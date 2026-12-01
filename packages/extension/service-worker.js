@@ -2039,7 +2039,7 @@ function browserAgentLog(s,event,origin){
  s.log.push({at:new Date().toISOString(),jobId:s.job?.id??null,event,...(origin?{origin}:{})});s.log=s.log.slice(-300);
 }
 async function browserAgentOwner(s){
- const owner=await browserAgentEvent({id:s.job?.id??crypto.randomUUID(),ownerId:s.ownerId},'CHECK');
+ const owner=await browserAgentEvent({id:s.job?.id??crypto.randomUUID(),ownerId:s.ownerId},'STATUS');
  if(s.ownerId&&s.ownerId!==owner)throw Error('sessão de outro usuário');
  s.ownerId=owner;return owner;
 }
@@ -2052,7 +2052,9 @@ async function browserAgentClose(job){
 }
 async function browserAgentCommand(action,input={}){
  return browserAgentLock(async()=>{
-  const s=await browserAgentLoad();await browserAgentOwner(s);
+  const s=await browserAgentLoad();
+  if(action==='stop'&&s.job){try{await browserAgentEvent(s.job,'STOP');}catch{browserAgentLog(s,'STOP_LOCAL_OFFLINE');}s.job.status='STOPPED';await browserAgentClose(s.job);browserAgentLog(s,'STOP');await browserAgentSave(s);return {stopped:true};}
+  await browserAgentOwner(s);
   if(action==='status')return s;
   if(action==='siteAdd'||action==='siteRemove'){
    const origin=browserAgentOrigin(input.origin);if(!origin||input.confirmed!==true)throw Error('confirme uma origem HTTPS exata');
@@ -2075,9 +2077,8 @@ async function browserAgentCommand(action,input={}){
   }
   if(!s.job)throw Error('nenhum trabalho');
   const job=s.job;
-  if(action==='stop'){await browserAgentEvent(job,'STOP');job.status='STOPPED';await browserAgentClose(job);}
-  else if(action==='pause'){if(job.status!=='RUNNING')throw Error('trabalho não está ativo');await browserAgentEvent(job,'PAUSED');job.status='PAUSED';}
-  else if(action==='resume'){if(job.status!=='PAUSED')throw Error('trabalho não está pausado');if(Date.now()-job.startedAt>86400000)throw Error('trabalho expirado; inicie outro');await browserAgentEvent(job,'RESUME');job.status='RUNNING';job.attempts=0;}
+  if(action==='pause'){if(job.status!=='RUNNING')throw Error('trabalho não está ativo');await browserAgentEvent(job,'PAUSED');job.status='PAUSED';}
+  else if(action==='resume'){if(job.status!=='PAUSED')throw Error('trabalho não está pausado');if(job.captureStarted)throw Error('captura incerta: confira a fila e encerre o trabalho antes de iniciar outro');if(Date.now()-job.startedAt>86400000)throw Error('trabalho expirado; inicie outro');await browserAgentEvent(job,'RESUME');job.status='RUNNING';job.attempts=0;}
   else throw Error('comando desconhecido');
   browserAgentLog(s,action);await browserAgentSave(s);return s;
  });
