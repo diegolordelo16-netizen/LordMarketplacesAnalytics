@@ -1424,7 +1424,7 @@ export class LocalService {
     const visionPolicyKey=(accountId:string)=>'lord_control:vision_web:'+JSON.stringify(accountId);
     const visionPolicy=(accountId:string)=>{
       const row=db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?',visionPolicyKey(accountId));
-      return row?z.object({revision:z.string().uuid(),enabled:z.boolean()}).strict().parse(JSON.parse(row.value_json)):{revision:null,enabled:false};
+      return row?z.object({revision:z.string().uuid(),enabled:z.boolean(),automatic:z.boolean().default(false)}).strict().parse(JSON.parse(row.value_json)):{revision:null,enabled:false,automatic:false};
     };
     const visionContext=navigationContext.extend({layoutHash:z.string().regex(/^[a-f0-9]{64}$/),pageKind:z.enum(['seller_dashboard','seller_listings','seller_ads','seller_inventory'])});
     const visionDiagnosis=z.enum(['TABLE_LAYOUT_CHANGED','LABELS_CHANGED','CHART_ONLY','EMPTY_OR_LOADING','UNSUPPORTED_LAYOUT']);
@@ -1433,21 +1433,22 @@ export class LocalService {
     this.register('capture.vision.get',payload=>{const i=navigationContext.strict().parse(payload);navigationAccount(i);return visionPolicy(i.accountId);});
     this.register('capture.vision.set',(payload,auth)=>db.transaction(()=>{
       if(auth?.role!=='super_admin')throw Error('super_admin necessário');
-      const i=navigationContext.extend({expectedRevision:z.string().uuid().nullable(),enabled:z.boolean(),confirmed:z.literal(true)}).strict().parse(payload);
+      const i=navigationContext.extend({expectedRevision:z.string().uuid().nullable(),enabled:z.boolean(),automatic:z.boolean().optional(),confirmed:z.literal(true)}).strict().parse(payload);
       navigationAccount(i);const before=visionPolicy(i.accountId);
       if(before.revision!==i.expectedRevision)throw Error('revisão alterada');
-      const after={revision:randomUUID(),enabled:i.enabled};saveControlSetting(visionPolicyKey(i.accountId),after,auth.userId);
+      const after={revision:randomUUID(),enabled:i.enabled,automatic:i.enabled&&(i.automatic??false)};saveControlSetting(visionPolicyKey(i.accountId),after,auth.userId);
       controlRevision(auth,'CAPTURE_VISION_POLICY','account',i.accountId,before,after,i.accountId);return after;
     }));
     this.register('capture.vision.lookup',payload=>{
       const i=visionContext.strict().parse(payload);navigationAccount(i);
       if(!visionPolicy(i.accountId).enabled||this.readEmergency().paused)return {enabled:false,diagnosis:null};
       const row=db.row<{value_json:string;updated_at:string}>('SELECT value_json,updated_at FROM settings WHERE key=?',visionMemoryKey(i));
-      return {enabled:true,diagnosis:row&&Date.now()-Date.parse(row.updated_at)<=30*86400000?visionDiagnosis.parse(JSON.parse(row.value_json)):null};
+      return {enabled:true,automatic:visionPolicy(i.accountId).automatic&&effectiveAiLimits(db,i.accountId).enabled,diagnosis:row&&Date.now()-Date.parse(row.updated_at)<=30*86400000?visionDiagnosis.parse(JSON.parse(row.value_json)):null};
     });
     this.register('capture.vision.remember',(payload,auth)=>db.transaction(()=>{
       if(!auth)throw Error('usuário autenticado necessário');
-      const i=visionContext.extend({diagnosis:visionDiagnosis,confirmed:z.literal(true)}).strict().parse(payload);navigationAccount(i);
+      const i=visionContext.extend({diagnosis:visionDiagnosis,confirmed:z.boolean(),source:z.enum(['OPERATOR_CONFIRMED','GEMINI_WEB']).default('OPERATOR_CONFIRMED')}).strict().parse(payload);navigationAccount(i);
+      if(i.source==='OPERATOR_CONFIRMED'?!i.confirmed:i.confirmed||!visionPolicy(i.accountId).automatic||!effectiveAiLimits(db,i.accountId).enabled)throw Error('autorização de diagnóstico inválida');
       if(!visionPolicy(i.accountId).enabled||this.readEmergency().paused)throw Error('diagnóstico visual desativado ou parada ativa');
       const key=visionMemoryKey(i),prefix=visionPrefix(i.accountId);
       const prior=db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?',key);
@@ -1456,7 +1457,7 @@ export class LocalService {
         if(oldest)db.db.prepare('DELETE FROM settings WHERE key=?').run(oldest.key);
       }
       saveControlSetting(key,i.diagnosis,auth.userId);
-      controlRevision(auth,'CAPTURE_VISION_REMEMBER','account',i.accountId,prior?JSON.parse(prior.value_json):null,{pageKind:i.pageKind,layoutHash:i.layoutHash,diagnosis:i.diagnosis,source:'OPERATOR_CONFIRMED'},i.accountId);
+      controlRevision(auth,'CAPTURE_VISION_REMEMBER','account',i.accountId,prior?JSON.parse(prior.value_json):null,{pageKind:i.pageKind,layoutHash:i.layoutHash,diagnosis:i.diagnosis,source:i.source},i.accountId);
       return {ok:true,diagnosis:i.diagnosis};
     }));
     this.register('navigation.observe',(payload,auth)=>{
