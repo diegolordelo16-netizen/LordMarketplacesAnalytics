@@ -6,6 +6,25 @@ import vm from 'node:vm';
 const root = join(__dirname, '..', '..', '..');
 const ext = join(root, 'packages', 'extension');
 
+it('aprende a rota da captura sem gravar parâmetros ou associar outra conta', async () => {
+  const worker = readFileSync(join(ext, 'service-worker.js'), 'utf8');
+  const snapshot = { accountId: 'loja-a', pageKind: 'seller_listings', url: 'https://vendedores.mercadolivre.com.br/anuncios?status=active#from=seller-menu' };
+  const observation = { accountId: 'loja-a', pageKind: 'seller_listings', origin: 'https://vendedores.mercadolivre.com.br', route: '/anuncios' };
+  const calls: unknown[] = [];
+  const context = vm.createContext({
+    URL, snapshot,
+    AUTHORIZED_AREA_KINDS: new Set(['seller_listings']),
+    navigationPage: async () => observation,
+    callService: async (method: string, payload: unknown) => { calls.push([method, payload]); return { ok: true, result: { ok: true } }; },
+  });
+  vm.runInContext(worker.slice(worker.indexOf('async function learnCapturedRoute('), worker.indexOf('async function navigationPage(')), context);
+  expect(await vm.runInContext('learnCapturedRoute(1, snapshot)', context)).toEqual({ ok: true });
+  expect(calls).toEqual([['navigation.observe', observation]]);
+  observation.accountId = 'loja-b';
+  expect(await vm.runInContext('learnCapturedRoute(1, snapshot)', context)).toMatchObject({ ok: false });
+  expect(calls).toHaveLength(1);
+});
+
 /** Carrega dom-utils.js em um contexto isolado e devolve window.MI_DOM. */
 function loadDomUtils() {
   const code = readFileSync(join(ext, 'content', 'dom-utils.js'), 'utf8');

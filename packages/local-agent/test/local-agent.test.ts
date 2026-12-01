@@ -805,6 +805,23 @@ describe('capacidades adicionais 3.10.3', () => {
     expect(JSON.parse(info.accounts[0].progress_json).pages[1].listingIds).toEqual(['MLB123452']);
   });
 
+  it('confirma a conta detectada antes de permitir seu aprendizado', async () => {
+    const accountId = 'mercado_livre:ui:teste';
+    const account = { accountId, marketplace: 'mercado_livre', displayName: 'Loja detectada', handle: 'Loja detectada', confidence: 0.6, verifiedByUser: false };
+    const route = { accountId, origin: 'https://vendedores.mercadolivre.com.br', route: '/anuncios', pageKind: 'seller_listings' };
+    expect((await call('account.upsert', account)).ok).toBe(true);
+    expect((await call('navigation.observe', route)).ok).toBe(false);
+    expect((await call('account.confirmDetected', { accountId })).ok).toBe(false);
+    expect((await call('account.setActive', { accountId, isActive: false })).ok).toBe(true);
+    expect((await call('account.confirmDetected', { accountId, confirmed: true })).ok).toBe(false);
+    expect((await call('account.setActive', { accountId, isActive: true })).ok).toBe(true);
+    expect((await call('account.confirmDetected', { accountId, confirmed: true })).ok).toBe(true);
+    expect((await call('account.list')).result).toEqual([expect.objectContaining({
+      id: accountId, display_name: account.displayName, detection_confidence: 0.6, verified_by_user: 1,
+    })]);
+    expect((await call('navigation.observe', route)).result).toEqual({ ok: true });
+  });
+
   it('aprende somente rotas estruturais de contas verificadas, com isolamento e exclusão',async()=>{
     seedImportAccount('acct-learn-a');seedImportAccount('acct-learn-b');
     const accountId='acct-learn-a',origin='https://vendedores.mercadolivre.com.br';

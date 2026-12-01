@@ -100,6 +100,7 @@ export const IPC_METHODS = [
   'account.upsert',
   'account.list',
   'account.setActive',
+  'account.confirmDetected',
   'user.list',
   'user.upsert',
   'user.setActive',
