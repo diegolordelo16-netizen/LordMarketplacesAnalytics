@@ -12,6 +12,7 @@ import { matchedSeoEvidence } from '../src/ai/agent-evidence';
 import { runAgents, synthesize, type AgentContext } from '../src/ai/agents';
 import { CaptureService } from '../src/capture/capture-service';
 import { LocalService, redactPII } from '../src/service';
+import { reserveScopedAction, scopeRecords, emptyScopeRule } from '../src/control/scoped-limits';
 import { evaluateGuard, GUARD_CHECKS } from '../src/guard/automation-guard';
 import { mercadoLivreAdapter, shopeeAdapter, amazonAdapter, adapterForUrl, unsupportedCapabilities } from '../src/adapters';
 
@@ -69,6 +70,65 @@ function seedImportAccount(id: string): void {
     .run(id,'mercado_livre',`seller-${id}`,`Loja ${id}`,id,1,1,1,at,at);
 }
 
+
+describe('Control Center — limites de IA',()=>{
+  it('herda restrições globais, bloqueia chamadas desativadas e aplica modelo e teto',async()=>{
+    seedImportAccount('ai-policy-a');
+    const base={enabled:true,maxInputTokens:60000,maxOutputTokens:4096,dailyCostLimitUsd:3,dailyTokenLimit:100000000,model:null};
+    const g=await call('control.ai.set',{accountId:null,expectedRevision:null,limits:{...base,maxOutputTokens:32,dailyTokenLimit:1000,model:'gemini-2.5-flash-lite'},confirmed:true});
+    expect(g.ok).toBe(true);
+    expect((await call('control.ai.set',{accountId:'ai-policy-a',expectedRevision:null,limits:{...base,maxOutputTokens:64},confirmed:true})).ok).toBe(true);
+    expect((await call('control.ai.get',{accountId:'ai-policy-a'})).result).toMatchObject({effective:{maxOutputTokens:32,dailyTokenLimit:1000,model:'gemini-2.5-flash-lite'}});
+    const secrets=new SecretStore(db,join(dir,'ai-policy-secrets'));
+    let requests=0,model='',body:unknown;
+    const client=new GeminiClient(db,secrets,async req=>{requests++;model=req.model;body=req.body;return {ok:true,status:200,json:{candidates:[{content:{parts:[{text:'ok'}]}}],usageMetadata:{promptTokenCount:5,candidatesTokenCount:2}}};});
+    client.setKey('AIzaSyTesteChaveComTamanhoSuficiente123');
+    const input={agentKey:'workspace.debate',model:'gemini-2.5-flash' as const,systemPrompt:'Teste',userContent:'Olá',accountId:'ai-policy-a'};
+    expect(await client.call(input)).toMatchObject({ok:true});
+    expect(model).toBe('gemini-2.5-flash-lite');expect(body).toMatchObject({generationConfig:{maxOutputTokens:32}});
+    const next=await call('control.ai.set',{accountId:null,expectedRevision:(g.result as {revision:string}).revision,limits:{...base,enabled:false},confirmed:true});
+    expect(next.ok).toBe(true);
+    expect(await client.call(input)).toMatchObject({ok:false,errorCode:'BUDGET_EXCEEDED'});
+    expect(requests).toBe(1);
+  });
+});
+
+describe('Control Center — escopos, reservas e saúde',()=>{
+  it('combina políticas sem ampliar tetos e mantém isolamento',async()=>{
+    seedImportAccount('limits-a');seedImportAccount('limits-b');
+    const base=emptyScopeRule(),global={kind:'INSTALLATION',ref:'global',accountId:null};
+    const saved=await call('control.scope.set',{scope:global,rule:{...base,maxDailyBudgetIncreaseCents:1000,maxWeeklyBudgetIncreaseCents:1500},expectedRevision:null,confirmed:true});
+    expect(saved.ok).toBe(true);
+    expect((await call('control.scope.set',{scope:global,rule:base,expectedRevision:null,confirmed:true})).ok).toBe(false);
+    const scope={kind:'ACCOUNT',ref:'limits-a',accountId:'limits-a'};
+    expect((await call('control.scope.set',{scope,rule:{...base,maxDailyBudgetIncreaseCents:700,denied:['DUPLICATE']},expectedRevision:null,confirmed:true})).ok).toBe(true);
+    expect((await call('control.scope.effective',{accountId:'limits-a'})).result).toMatchObject({rule:{maxDailyBudgetIncreaseCents:700,maxWeeklyBudgetIncreaseCents:1500,denied:['DUPLICATE']}});
+    expect((await call('control.scope.effective',{accountId:'limits-b'})).result).toMatchObject({rule:{maxDailyBudgetIncreaseCents:1000,denied:[]}});
+    const records=scopeRecords(db),now='2026-01-05T12:00:00.000Z';
+    const reserve=(accountId:string,id:string,amount:number,at=now,action:'CAMPAIGN'|'DUPLICATE'='CAMPAIGN')=>db.transaction(()=>reserveScopedAction(db,records,{accountId,marketplace:'mercado_livre',campaignRef:'campaign-1'},action,amount,id,null,null,at));
+    reserve('limits-a','one',600);
+    expect(()=>reserve('limits-a','two',101)).toThrow();
+    reserve('limits-b','three',400);
+    expect(()=>reserve('limits-b','four',1)).toThrow();
+    expect(()=>reserve('limits-a','denied',0,now,'DUPLICATE')).toThrow();
+    expect(()=>reserve('limits-b','three',0)).toThrow();
+    expect(()=>db.transaction(()=>{reserve('limits-b','rollback',0);throw Error('abort');})).toThrow();
+    expect(db.row("SELECT COUNT(*) n FROM control_action_reservations")).toMatchObject({n:2});
+    reserve('limits-a','next-day',500,'2026-01-06T12:00:01.000Z');
+    expect(()=>reserve('limits-b','weekly',1,'2026-01-06T12:00:01.000Z')).toThrow();
+    expect((await call('control.scope.set',{scope:{kind:'LISTING',ref:'unknown',accountId:'limits-b'},rule:base,expectedRevision:null,confirmed:true})).ok).toBe(false);
+    expect((await call('settings.set',{key:'lord_control:scope:fake',value:{}})).ok).toBe(false);
+  });
+  it('diagnostica integridade e persiste limites de saúde com revisão',async()=>{
+    const first=await call('control.health.get',{integrity:true});
+    expect(first.ok).toBe(true);
+    expect(first.result).toMatchObject({externalConnectivityVerified:false,checks:expect.arrayContaining([{key:'sqlite_integrity',status:'OK',value:'ok',detail:expect.any(String)}])});
+    const changed=await call('control.health.set',{expectedRevision:null,thresholds:{staleMinutes:15,failureWindowHours:12,failureLimit:1,rssLimitMb:256},confirmed:true});
+    expect(changed.ok).toBe(true);
+    expect((await call('control.health.set',{expectedRevision:null,thresholds:{staleMinutes:15,failureWindowHours:12,failureLimit:1,rssLimitMb:256},confirmed:true})).ok).toBe(false);
+    expect((await call('control.health.get',{})).result).toMatchObject({thresholds:{staleMinutes:15,failureLimit:1},checks:expect.arrayContaining([expect.objectContaining({key:'sqlite_integrity',status:'NOT_CHECKED'})])});
+  });
+});
 
 describe('Control Center A/B — parada, permissões, revisões e integridade',()=>{
   it('mantém parada global entre instâncias, bloqueia novos trabalhos e permite reconciliar',async()=>{

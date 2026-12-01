@@ -1422,15 +1422,38 @@ function controlDownload(name,value){
   const url=URL.createObjectURL(new Blob([JSON.stringify(value,null,2)],{type:'application/json'}));
   const a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
+const SCOPE_KINDS=['INSTALLATION','MARKETPLACE','ACCOUNT','CATEGORY','PRODUCT','SKU','LISTING','CAMPAIGN','AGENT'];
+const SCOPE_ACTIONS=['CAMPAIGN','VARIATION','DUPLICATE','PUBLISH','AGENT'];
+const SCOPE_CAPS=[['maxDailyBudgetIncreaseCents','Aumento diário acumulado de orçamento (R$ / 24h)'],['maxWeeklyBudgetIncreaseCents','Aumento acumulado (R$ / 7 dias)'],['maxMonthlyBudgetIncreaseCents','Aumento acumulado (R$ / 30 dias)'],['maxActions24h','Máximo de ações reservadas / 24h']];
+function scopedControlCard(records,accountId){
+  const form='<div id="scope-editor" data-account="'+esc(accountId)+'" data-revision=""><div class="form-grid"><label>Escopo<select id="scope-kind">'+SCOPE_KINDS.map(k=>'<option>'+esc(k)+'</option>').join('')+'</select></label><label>Referência (ID interno, categoria ou campanha)<input id="scope-ref" value="global"></label>'+SCOPE_CAPS.map(([k,t])=>'<label>'+esc(t)+'<input id="scope-'+k+'" type="number" min="0" step="'+(k==='maxActions24h'?'1':'0.01')+'" placeholder="Herdar / sem limite adicional"></label>').join('')+'</div>'+SCOPE_ACTIONS.map(k=>'<label><input type="checkbox" data-scope-deny="'+k+'"> Bloquear '+k+'</label>').join('')+'<div class="actions"><button class="btn" data-act="scope-new">Nova regra</button><button class="btn primary" data-act="scope-save">Salvar regra</button></div></div>';
+  const rows=table(['Escopo','Referência','Conta','Bloqueios','24h / 7d / 30d (R$)','Ações / 24h','Ação'],records.map((r,n)=>'<tr><td>'+esc(r.scope.kind)+'</td><td>'+esc(r.scope.ref)+'</td><td>'+esc(r.scope.accountId||'Global')+'</td><td>'+esc(r.rule.denied.join(', ')||'—')+'</td><td>'+['maxDailyBudgetIncreaseCents','maxWeeklyBudgetIncreaseCents','maxMonthlyBudgetIncreaseCents'].map(k=>r.rule[k]===null?'Herdar':brl(r.rule[k])).join(' / ')+'</td><td>'+esc(r.rule.maxActions24h??'Herdar')+'</td><td><button class="btn tiny" data-act="scope-edit" data-rule="'+esc(JSON.stringify(r))+'">Editar</button></td></tr>'),'Nenhuma regra adicional.');
+  return card('Políticas granulares', '<p>Regras apenas restringem autorizações existentes. A negação prevalece e todos os tetos de escopo são aplicados cumulativamente. Os valores são aumentos de orçamento diário autorizados, não gasto real. Vazio herda, zero bloqueia aumento. Reservas incertas contam até sair da janela móvel.</p>'+form+rows+(accountId?'<div class="form-grid"><label>Anúncio (ID interno)<input id="scope-preview-listing"></label><label>Campanha (referência)<input id="scope-preview-campaign"></label><label>Agente (chave)<input id="scope-preview-agent"></label></div><button class="btn" data-act="scope-preview">Consultar política efetiva</button><pre id="scope-preview-result"></pre>':''));
+}
+const HEALTH_FIELDS=[['staleMinutes','Tolerância de inatividade (minutos)'],['failureWindowHours','Janela de falhas (horas)'],['failureLimit','Limite de falhas'],['rssLimitMb','Memória residente (MB)']];
+async function viewSystemHealth(){
+  const report=await api('control.health.get',{integrity:false});
+  return card('Lord Health — diagnóstico local','<p>Estado: '+esc(report.overall)+' · Serviço ativo há '+num(report.uptimeSeconds)+' segundos. A conectividade externa e a cobertura de dados não são comprovadas.</p><div class="actions"><button class="btn" data-act="health-refresh">Atualizar</button><button class="btn" data-act="health-integrity">Verificar integridade SQLite</button></div><div id="health-integrity-result" aria-live="polite"></div>'+table(['Componente','Estado','Valor','Orientação'],report.checks.map(c=>'<tr><td>'+esc(c.key)+'</td><td>'+esc(c.status)+'</td><td>'+esc(c.value??'—')+'</td><td>'+esc(c.detail)+'</td></tr>'))+'<p class="muted">Nenhuma gravação externa é repetida automaticamente.</p>')
+  +card('Limites de diagnóstico','<div id="health-config" data-revision="'+esc(report.revision||'')+'" class="form-grid">'+HEALTH_FIELDS.map(([k,t])=>'<label>'+esc(t)+'<input type="number" step="1" min="1" id="health-'+k+'" value="'+esc(report.thresholds[k])+'"></label>').join('')+'</div><button class="btn" data-act="health-save">Salvar limites</button>');
+}
+const AI_LIMIT_FIELDS=[['maxInputTokens','Tokens máximos de entrada por chamada'],['maxOutputTokens','Tokens máximos de saída por chamada'],['dailyTokenLimit','Limite estimado de tokens em 24h'],['dailyCostLimitUsd','Teto estimado de custo em 24h (US$)']];
+function aiLimitsCard(data,accountId){
+ const p=data.limits;
+ return card('IA externa — '+(accountId?'loja selecionada':'instalação'),'<p>Limites adicionais, nunca ampliam o teto global. Estimativas locais não garantem a fatura do provedor. Modelos escolhidos aplicam-se ao workspace; outras chamadas mantêm o modelo necessário à função.</p><div id="ai-limits-editor" data-account="'+esc(accountId||'')+'" data-revision="'+esc(data.revision||'')+'"><label><input type="checkbox" id="ai-limits-enabled" '+(p.enabled?'checked':'')+'> Permitir IA externa</label><div class="form-grid">'+AI_LIMIT_FIELDS.map(([k,t])=>'<label>'+esc(t)+'<input id="ai-limits-'+k+'" type="number" min="0" step="'+(k==='dailyCostLimitUsd'?'0.01':'1')+'" value="'+esc(p[k])+'"></label>').join('')+'<label>Modelo do workspace<select id="ai-limits-model">'+[['','Padrão'],['gemini-2.5-flash-lite','Econômico'],['gemini-2.5-flash','Rápido'],['gemini-2.5-pro','Avançado']].map(([v,t])=>'<option value="'+esc(v)+'" '+((p.model||'')===v?'selected':'')+'>'+esc(t)+'</option>').join('')+'</select></label></div><button class="btn" data-act="ai-limits-save">Salvar limites da IA</button><details><summary>Política efetiva</summary><pre>'+esc(JSON.stringify(data.effective,null,2))+'</pre></details></div>');
+}
 async function viewControlCenter(){
   const accountId=state.accountId;
   const emergency=await api('control.emergency.get');
   const stop=card('Parada de emergência — instalação', '<p>Estado: <strong>'+esc(emergency.paused?'PAUSADA':'DISPONÍVEL')+'</strong>. Bloqueia novas operações cobertas, não interrompe ações já enviadas ao marketplace. Consulte e reconcilie operações em andamento.</p><button class="btn '+(emergency.paused?'':'danger')+'" data-act="control-emergency" data-paused="'+(emergency.paused?'1':'0')+'" data-revision="'+esc(emergency.revision||'')+'">'+(emergency.paused?'Retomar (administrador)':'Parar novas operações')+'</button>');
   const audit=card('Lord Audit — integridade','<p>Gere e guarde o selo fora do banco local. A verificação detecta alterações no prefixo selado, não comprova eventos posteriores. A chave original da instalação é necessária.</p><button class="btn" data-act="control-seal">Gerar e exportar selo</button><label>Colar JSON do selo<textarea id="control-seal-input" rows="4"></textarea></label><button class="btn" data-act="control-verify">Verificar selo</button><div id="control-seal-result" aria-live="polite"></div>');
-  if(!accountId)return stop+audit+card('Lord Control Center','<p>Selecione uma loja para configurar Growth.</p>');
+  const records=await api('control.scope.list',{accountId:accountId||undefined}).catch(()=>null);
+  const scopes=records?scopedControlCard(records,accountId):card('Políticas granulares','<p>Consulta restrita à administração financeira.</p>');
+  const ai=await api('control.ai.get',{accountId:accountId||null}).catch(()=>null);
+  const aiCard=ai?aiLimitsCard(ai,accountId):'';
+  if(!accountId)return stop+audit+scopes+aiCard+card('Lord Control Center','<p>Selecione uma loja para configurar Growth.</p>');
   const result=await api('control.policy.get',{accountId});
   const p=result.policy;
-  return stop+audit+card('Lord Control Center — Growth', '<p>Configuração por loja. Apenas níveis 0–3 são suportados; nenhuma escrita comercial será habilitada. Funil exige nível 1, radar/causas/subaproveitamento nível 2, simulação e ranking financeiro nível 3. Perfis são sugestões, não autorizações.</p><div id="control-editor" data-account="'+esc(accountId)+'" data-revision="'+esc(result.revision||'')+'"><label>Predefinição<select id="control-preset"><option value="conservative">Conservador</option><option value="balanced">Equilibrado</option><option value="expansion">Expansão controlada</option></select></label><button class="btn" data-act="control-preset">Aplicar parâmetros do perfil</button><div id="control-fields" class="form-grid">'+controlFields(p)+'</div><button class="btn" data-act="control-save">Salvar política da loja</button></div><p class="muted small">Revisão: '+esc(result.revision||'não configurado')+' · Último autor: '+esc(result.updatedBy||'—')+'. Apenas administrador pode salvar.</p><button class="btn" data-act="control-history">Histórico de revisões</button><div id="control-history"></div>')
+  return stop+audit+scopes+aiCard+card('Lord Control Center — Growth', '<p>Configuração por loja. Apenas níveis 0–3 são suportados; nenhuma escrita comercial será habilitada. Funil exige nível 1, radar/causas/subaproveitamento nível 2, simulação e ranking financeiro nível 3. Perfis são sugestões, não autorizações.</p><div id="control-editor" data-account="'+esc(accountId)+'" data-revision="'+esc(result.revision||'')+'"><label>Predefinição<select id="control-preset"><option value="conservative">Conservador</option><option value="balanced">Equilibrado</option><option value="expansion">Expansão controlada</option></select></label><button class="btn" data-act="control-preset">Aplicar parâmetros do perfil</button><div id="control-fields" class="form-grid">'+controlFields(p)+'</div><button class="btn" data-act="control-save">Salvar política da loja</button></div><p class="muted small">Revisão: '+esc(result.revision||'não configurado')+' · Último autor: '+esc(result.updatedBy||'—')+'. Apenas administrador pode salvar.</p><button class="btn" data-act="control-history">Histórico de revisões</button><div id="control-history"></div>')
   +card('Auditoria de comandos','<div class="form-grid"><label>Usuário (ID)<input id="control-audit-user"></label><label>Método<input id="control-audit-method"></label><label>Correlação (UUID)<input id="control-audit-correlation"></label><label>Resultado<input id="control-audit-status"></label><label>De (UTC, ISO)<input id="control-audit-from" placeholder="2026-01-01T00:00:00.000Z"></label><label>Até (UTC, ISO)<input id="control-audit-to" placeholder="2026-01-31T23:59:59.999Z"></label><label><input type="checkbox" id="control-audit-global"> Consultar todas as lojas e eventos globais</label></div><button class="btn" data-act="control-audit">Consultar auditoria</button><button class="btn" data-act="control-audit" data-export="1">Exportar página JSON</button><div id="control-audit-output"></div>');
 }
 
@@ -1512,6 +1535,7 @@ async function viewGrowthOpportunities() {
 
 const VIEWS = {
   controlCenter: { label:'Lord Control Center', icon:'⚙', render:viewControlCenter },
+  systemHealth: { label:'Saúde do sistema', icon:'✓', render:viewSystemHealth },
   growthOpportunities: { label: 'Oportunidades de crescimento', icon: '↗', render: viewGrowthOpportunities },
   revenueRadar: { label: 'Radar de vendas perdidas', icon: '◎', render: viewRevenueRadar },
   exec: { label: 'Visão executiva', icon: '◧', render: viewExec },
@@ -1677,6 +1701,62 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'ai-limits-save':async()=>{
+    const e=$('#ai-limits-editor');if(!e||e.dataset.account!==(state.accountId||''))throw Error('Loja mudou');
+    const limits={enabled:$('#ai-limits-enabled').checked,model:$('#ai-limits-model').value||null};
+    for(const [k] of AI_LIMIT_FIELDS){const raw=$('#ai-limits-'+k).value.trim();if(!raw)throw Error('Informe todos os limites');limits[k]=Number(raw);}
+    if(!confirm('Salvar limites de IA neste escopo?'))return;
+    await api('control.ai.set',{accountId:e.dataset.account||null,expectedRevision:e.dataset.revision||null,limits,confirmed:true});
+    toast('Limites de IA registrados.');if(e.isConnected)await renderView();
+  },
+  'health-refresh':renderView,
+  'health-integrity':async()=>{
+    const out=$('#health-integrity-result');if(!out||!confirm('Executar verificação local de integridade? Pode exigir leitura do banco.'))return;
+    const report=await api('control.health.get',{integrity:true});
+    if(out.isConnected){const c=report.checks.find(x=>x.key==='sqlite_integrity');out.textContent=c?c.status+' — '+c.detail:'Verificação indisponível';}
+  },
+  'health-save':async()=>{
+    const editor=$('#health-config');if(!editor)return;
+    const thresholds=Object.fromEntries(HEALTH_FIELDS.map(([k])=>[k,Number($('#health-'+k).value)]));
+    if(!confirm('Salvar limites de diagnóstico?'))return;
+    await api('control.health.set',{expectedRevision:editor.dataset.revision||null,thresholds,confirmed:true});
+    toast('Limites registrados.');if(editor.isConnected)await renderView();
+  },
+  'scope-new':()=>{
+    const e=$('#scope-editor');if(!e)return;
+    e.dataset.revision='';delete e.dataset.original;
+    $('#scope-kind').disabled=false;$('#scope-ref').disabled=false;
+    $('#scope-kind').value='INSTALLATION';$('#scope-ref').value='global';
+    for(const [k] of SCOPE_CAPS)$('#scope-'+k).value='';
+    e.querySelectorAll('[data-scope-deny]').forEach(x=>x.checked=false);
+  },
+  'scope-edit':d=>{
+    const r=JSON.parse(d.rule),e=$('#scope-editor');if(!e)return;
+    if(r.scope.accountId&&r.scope.accountId!==state.accountId)throw Error('Selecione a loja da regra antes de editar');
+    e.dataset.revision=r.revision;e.dataset.original=JSON.stringify(r.scope);
+    $('#scope-kind').value=r.scope.kind;$('#scope-ref').value=r.scope.ref;
+    $('#scope-kind').disabled=true;$('#scope-ref').disabled=true;
+    for(const [k] of SCOPE_CAPS)$('#scope-'+k).value=r.rule[k]===null?'':String(k==='maxActions24h'?r.rule[k]:r.rule[k]/100);
+    e.querySelectorAll('[data-scope-deny]').forEach(x=>x.checked=r.rule.denied.includes(x.dataset.scopeDeny));
+  },
+  'scope-save':async()=>{
+    const e=$('#scope-editor');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
+    const kind=$('#scope-kind').value;
+    const ref=$('#scope-ref').value.trim();
+    const accountId=['INSTALLATION','MARKETPLACE'].includes(kind)?null:state.accountId;
+    if(!ref||(!accountId&&!['INSTALLATION','MARKETPLACE'].includes(kind)))throw Error('Informe referência e loja');
+    const scope={kind,ref,accountId},rule={denied:[...e.querySelectorAll('[data-scope-deny]:checked')].map(x=>x.dataset.scopeDeny)};
+    if(e.dataset.original&&JSON.stringify(scope)!==e.dataset.original)throw Error('Escopo original alterado');
+    for(const [k] of SCOPE_CAPS){const raw=$('#scope-'+k).value.trim();const n=raw===''?null:Number(raw);if(n!==null&&(!Number.isFinite(n)||n<0||(k==='maxActions24h'&&!Number.isInteger(n))))throw Error('Limite inválido');rule[k]=n===null?null:k==='maxActions24h'?n:Math.round(n*100);}
+    if(!confirm('Confirmar política restritiva neste escopo?'))return;
+    await api('control.scope.set',{scope,rule,expectedRevision:e.dataset.revision||null,confirmed:true});
+    toast('Política registrada.');if(e.isConnected)await renderView();
+  },
+  'scope-preview':async()=>{
+    const out=$('#scope-preview-result'),accountId=state.accountId;
+    const result=await api('control.scope.effective',{accountId,listingId:$('#scope-preview-listing').value.trim()||undefined,campaignRef:$('#scope-preview-campaign').value.trim()||undefined,agentKey:$('#scope-preview-agent').value.trim()||undefined});
+    if(out?.isConnected&&accountId===state.accountId)out.textContent=JSON.stringify(result,null,2);
+  },
   'control-emergency':async d=>{
     const paused=d.paused!=='1';
     if(!confirm(paused?'Bloquear novas operações na instalação? Ações já enviadas podem continuar.':'Retomar novas operações?'))return;
