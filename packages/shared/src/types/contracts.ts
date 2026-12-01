@@ -312,6 +312,9 @@ export type IpcErrorCode =
   | 'PAYLOAD_TOO_LARGE'
   | 'PROTOCOL_MISMATCH'
   | 'DEPENDENCY_UNAVAILABLE'
+  | 'AUTH_UNAVAILABLE'
+  | 'AUDIT_UNAVAILABLE'
+  | 'AUDIT_RESULT_UNKNOWN'
   | 'INTERNAL';
 
 export interface IpcResponse<T = unknown> {
