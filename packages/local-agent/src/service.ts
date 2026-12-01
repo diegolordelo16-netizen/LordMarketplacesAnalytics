@@ -50,6 +50,7 @@ import { growthOpportunity } from './growth/growth-opportunity';
 import { financialOpportunity } from './growth/financial-opportunity';
 import { adsPolicySchema,adsPolicyKey,readAdsPolicy,hourlyBucketsSchema,hourlyStudy,adsIntelligence } from './growth/ads-intelligence';
 import { contentPolicySchema,contentPolicyKey,readContentPolicy,contentIntelligence } from './growth/content-intelligence';
+import { portfolioPolicySchema,portfolioKey,readPortfolio,portfolioMatrix } from './growth/portfolio-matrix';
 import { pricingPolicySchema,pricingKey,readPricing,observedPriceStudy,reconciledPriceProfit,competitivePriceStudy } from './growth/pricing-analytics';
 import { defaultGrowthPolicy, growthPolicySchema, growthPreset, moduleAllowed, GROWTH_MODULES, type GrowthPolicy } from './growth/control-policy';
 import { emergencySchema, restrictionRecordSchema, restrictionsSchema, RESTRICTABLE_PERMISSIONS, STOPPED_METHODS, effectivePermission } from './control/operation-policy';
@@ -232,6 +233,10 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'competitor.monitoring.history': 'view_reports',
   'competitor.stats': 'view_reports',
   'market.categorySnapshot': 'manage_market_intelligence',
+  'growth.portfolio.get': 'view_reports',
+  'growth.portfolio.set': 'manage_financial_limits',
+  'growth.portfolio.report': 'view_reports',
+  'growth.portfolio.evidence': 'view_reports',
   'growth.content.get': 'view_reports',
   'growth.content.set': 'manage_financial_limits',
   'growth.content.report': 'view_reports',
@@ -1037,7 +1042,7 @@ export class LocalService {
     this.register('control.audit.list',payload=>{
       const i=z.object({accountId:z.string().min(1).max(200).optional(),userId:z.string().min(1).max(200).optional(),method:z.string().min(1).max(100).optional(),result:z.string().min(1).max(80).optional(),from:z.string().datetime().optional(),to:z.string().datetime().optional(),correlationId:z.string().uuid().optional(),limit:z.number().int().min(1).max(200).default(100),beforeId:z.number().int().positive().optional()}).strict().parse(payload??{});
       if(i.from&&i.to&&i.from>i.to)throw Error('período inválido');
-      return db.rows("SELECT a.id,a.at,a.actor_user_id,a.actor_role,u.display_name actor_name,a.action,a.entity,a.entity_id,a.account_id,a.result,a.reason,a.correlation_id,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_MONITOR_SET','CONTROL_LEARNING_SET','GROWTH_MARKET_POLICY','GROWTH_MARKET_RECORD','GROWTH_MARKET_REVOKE','GROWTH_PRICING_POLICY','GROWTH_DISCOUNT_RECORD','GROWTH_DISCOUNT_REVOKE','GROWTH_ADS_POLICY','GROWTH_ADS_HOURLY_RECORD','GROWTH_ADS_HOURLY_REVOKE','GROWTH_CONTENT_POLICY','CONTROL_AI_SET') THEN a.before_json END before_json,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_MONITOR_SET','CONTROL_LEARNING_SET','GROWTH_MARKET_POLICY','GROWTH_MARKET_RECORD','GROWTH_MARKET_REVOKE','GROWTH_PRICING_POLICY','GROWTH_DISCOUNT_RECORD','GROWTH_DISCOUNT_REVOKE','GROWTH_ADS_POLICY','GROWTH_ADS_HOURLY_RECORD','GROWTH_ADS_HOURLY_REVOKE','GROWTH_CONTENT_POLICY','CONTROL_AI_SET','CONTROL_ACTION_RESERVED','CONTROL_BROWSER_CLICK','SCHEDULE_COMMAND','CONTROL_MONITOR_RUN','GROWTH_SIMULATE') THEN a.after_json END after_json FROM audit_log a LEFT JOIN users u ON u.id=a.actor_user_id WHERE a.action IN ('IPC_COMMAND','GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_MONITOR_SET','CONTROL_LEARNING_SET','GROWTH_MARKET_POLICY','GROWTH_MARKET_RECORD','GROWTH_MARKET_REVOKE','GROWTH_PRICING_POLICY','GROWTH_DISCOUNT_RECORD','GROWTH_DISCOUNT_REVOKE','GROWTH_ADS_POLICY','GROWTH_ADS_HOURLY_RECORD','GROWTH_ADS_HOURLY_REVOKE','GROWTH_CONTENT_POLICY','CONTROL_AI_SET','CONTROL_ACTION_RESERVED','CONTROL_BROWSER_CLICK','SCHEDULE_COMMAND','CONTROL_MONITOR_RUN','GROWTH_SIMULATE') AND (? IS NULL OR a.account_id=?) AND (? IS NULL OR a.actor_user_id=? OR (a.action IN ('SCHEDULE_COMMAND','CONTROL_ACTION_RESERVED','CONTROL_MONITOR_RUN') AND json_extract(a.after_json,'$.initiatorUserId')=?)) AND (? IS NULL OR a.entity_id=? OR a.action=?) AND (? IS NULL OR a.result=?) AND (? IS NULL OR a.at>=?) AND (? IS NULL OR a.at<=?) AND (? IS NULL OR a.correlation_id=?) AND (? IS NULL OR a.id<?) ORDER BY a.id DESC LIMIT ?",i.accountId??null,i.accountId??null,i.userId??null,i.userId??null,i.userId??null,i.method??null,i.method??null,i.method??null,i.result??null,i.result??null,i.from??null,i.from??null,i.to??null,i.to??null,i.correlationId??null,i.correlationId??null,i.beforeId??null,i.beforeId??null,i.limit);
+      return db.rows("SELECT a.id,a.at,a.actor_user_id,a.actor_role,u.display_name actor_name,a.action,a.entity,a.entity_id,a.account_id,a.result,a.reason,a.correlation_id,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_MONITOR_SET','CONTROL_LEARNING_SET','GROWTH_MARKET_POLICY','GROWTH_MARKET_RECORD','GROWTH_MARKET_REVOKE','GROWTH_PRICING_POLICY','GROWTH_DISCOUNT_RECORD','GROWTH_DISCOUNT_REVOKE','GROWTH_ADS_POLICY','GROWTH_ADS_HOURLY_RECORD','GROWTH_ADS_HOURLY_REVOKE','GROWTH_CONTENT_POLICY','GROWTH_PORTFOLIO_POLICY','CONTROL_AI_SET') THEN a.before_json END before_json,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_MONITOR_SET','CONTROL_LEARNING_SET','GROWTH_MARKET_POLICY','GROWTH_MARKET_RECORD','GROWTH_MARKET_REVOKE','GROWTH_PRICING_POLICY','GROWTH_DISCOUNT_RECORD','GROWTH_DISCOUNT_REVOKE','GROWTH_ADS_POLICY','GROWTH_ADS_HOURLY_RECORD','GROWTH_ADS_HOURLY_REVOKE','GROWTH_CONTENT_POLICY','GROWTH_PORTFOLIO_POLICY','CONTROL_AI_SET','CONTROL_ACTION_RESERVED','CONTROL_BROWSER_CLICK','SCHEDULE_COMMAND','CONTROL_MONITOR_RUN','GROWTH_SIMULATE') THEN a.after_json END after_json FROM audit_log a LEFT JOIN users u ON u.id=a.actor_user_id WHERE a.action IN ('IPC_COMMAND','GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_MONITOR_SET','CONTROL_LEARNING_SET','GROWTH_MARKET_POLICY','GROWTH_MARKET_RECORD','GROWTH_MARKET_REVOKE','GROWTH_PRICING_POLICY','GROWTH_DISCOUNT_RECORD','GROWTH_DISCOUNT_REVOKE','GROWTH_ADS_POLICY','GROWTH_ADS_HOURLY_RECORD','GROWTH_ADS_HOURLY_REVOKE','GROWTH_CONTENT_POLICY','GROWTH_PORTFOLIO_POLICY','CONTROL_AI_SET','CONTROL_ACTION_RESERVED','CONTROL_BROWSER_CLICK','SCHEDULE_COMMAND','CONTROL_MONITOR_RUN','GROWTH_SIMULATE') AND (? IS NULL OR a.account_id=?) AND (? IS NULL OR a.actor_user_id=? OR (a.action IN ('SCHEDULE_COMMAND','CONTROL_ACTION_RESERVED','CONTROL_MONITOR_RUN') AND json_extract(a.after_json,'$.initiatorUserId')=?)) AND (? IS NULL OR a.entity_id=? OR a.action=?) AND (? IS NULL OR a.result=?) AND (? IS NULL OR a.at>=?) AND (? IS NULL OR a.at<=?) AND (? IS NULL OR a.correlation_id=?) AND (? IS NULL OR a.id<?) ORDER BY a.id DESC LIMIT ?",i.accountId??null,i.accountId??null,i.userId??null,i.userId??null,i.userId??null,i.method??null,i.method??null,i.method??null,i.result??null,i.result??null,i.from??null,i.from??null,i.to??null,i.to??null,i.correlationId??null,i.correlationId??null,i.beforeId??null,i.beforeId??null,i.limit);
     });
 
     // ------------------------------------------------------------ settings & gemini
@@ -2875,6 +2880,32 @@ export class LocalService {
     // ------------------------------------------------------------ mercado, VOC, growth
     const researchAccount=(accountId:string)=>{if(!db.row('SELECT id FROM accounts WHERE id=? AND is_active=1',accountId))throw Error('conta ativa necessária');};
     const researchAccountInput=z.object({accountId:z.string().min(1).max(200)});
+    this.register('growth.portfolio.get',payload=>{
+      const i=researchAccountInput.strict().parse(payload);researchAccount(i.accountId);return readPortfolio(db,i.accountId);
+    });
+    this.register('growth.portfolio.set',(payload,auth)=>db.transaction(()=>{
+      if(auth?.role!=='super_admin')throw Error('super_admin necessário');
+      const i=researchAccountInput.extend({expectedRevision:z.string().uuid().nullable(),policy:portfolioPolicySchema,confirmed:z.literal(true)}).strict().parse(payload);researchAccount(i.accountId);
+      const before=readPortfolio(db,i.accountId);if(before.revision!==i.expectedRevision)throw Error('revisão alterada');
+      const after={revision:randomUUID(),policy:i.policy};saveControlSetting(portfolioKey(i.accountId),after,auth.userId);
+      controlRevision(auth,'GROWTH_PORTFOLIO_POLICY','account',i.accountId,before,after,i.accountId);return after;
+    }));
+    this.register('growth.portfolio.report',(payload,auth)=>db.transaction(()=>{
+      const i=researchAccountInput.extend({end:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),offset:z.number().int().min(0).max(5000).default(0),limit:z.number().int().min(1).max(100).default(50)}).strict().parse(payload);researchAccount(i.accountId);
+      const {policy,revision}=readPortfolio(db,i.accountId),windows=marketWindows(i.end,policy.days);
+      const result=portfolioMatrix(db,i.accountId,policy,windows);
+      if(policy.enabled)this.audit(auth,'GROWTH_PORTFOLIO_REPORT','account',i.accountId,'OK','matriz de margem e crescimento observados, sem alteração externa');
+      return {status:policy.enabled?'AVAILABLE':'DISABLED',revision,windows,...result,rows:result.rows.slice(i.offset,i.offset+i.limit).map(({evidence,...row})=>({...row,evidenceCount:evidence.length,evidence:evidence.slice(0,20)}))};
+    }));
+    this.register('growth.portfolio.evidence',(payload,auth)=>db.transaction(()=>{
+      const i=researchAccountInput.extend({end:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),groupId:z.string().min(1).max(300),expectedRevision:z.string().uuid(),offset:z.number().int().min(0).max(10000).default(0),limit:z.number().int().min(1).max(100).default(50)}).strict().parse(payload);researchAccount(i.accountId);
+      const {policy,revision}=readPortfolio(db,i.accountId);
+      if(!policy.enabled||revision!==i.expectedRevision)throw Error('política alterada ou desativada; recarregue');
+      const windows=marketWindows(i.end,policy.days),result=portfolioMatrix(db,i.accountId,policy,windows);
+      const row=result.rows.find(r=>r.id===i.groupId);if(!row)throw Error('grupo fora do relatório atual');
+      this.audit(auth,'GROWTH_PORTFOLIO_EVIDENCE','account',i.accountId,'OK','detalhamento de grupo');
+      return {groupId:row.id,total:row.evidence.length,offset:i.offset,evidence:row.evidence.slice(i.offset,i.offset+i.limit),revision};
+    }));
     this.register('growth.content.get',payload=>{
       const i=researchAccountInput.strict().parse(payload);researchAccount(i.accountId);return readContentPolicy(db,i.accountId);
     });

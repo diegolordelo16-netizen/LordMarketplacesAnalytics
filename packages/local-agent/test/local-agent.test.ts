@@ -134,6 +134,41 @@ describe('Lord Health — monitoramento contínuo',()=>{
   });
 });
 
+describe('Growth E25 — matriz de portfólio',()=>{
+  it('classifica produto agregado com conciliação, bloqueia falta de cobertura e isola a conta',async()=>{
+    const accountId='portfolio-a',other='portfolio-b',end='2025-01-15',at='2025-01-01T00:00:00.000Z';
+    seedImportAccount(accountId);seedImportAccount(other);
+    const product=(await call('catalog.product.upsert',{accountId,name:'Produto matriz'})).result as {id:string};
+    const sku=(await call('catalog.sku.upsert',{accountId,productId:product.id,sku:'SKU-MATRIZ'})).result as {id:string};
+    const listing=db.db.prepare('INSERT INTO listings(id,account_id,sku_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)');
+    const snapshots=db.db.prepare('INSERT INTO listing_snapshots(id,listing_id,account_id,captured_at,reference_at,metrics_json,source_class,evidence_json) VALUES(?,?,?,?,?,?,?,?)');
+    for(const id of ['portfolio-l1','portfolio-l2']){
+      listing.run(id,accountId,sku.id,'mercado_livre',id,'Anúncio '+id,'ACTIVE',at,at);
+      snapshots.run(id+'-prev',id,accountId,'2025-01-08T12:00:00.000Z',at,JSON.stringify({gmv:800,orders:10}),'A_PRIMARY_UI',JSON.stringify({filtersAndPeriod:'start_date=2025-01-01|end_date=2025-01-07|status=all'}));
+      snapshots.run(id+'-now',id,accountId,'2025-01-15T12:00:00.000Z',at,JSON.stringify({gmv:1000,netRevenue:900,orders:15}),'A_PRIMARY_UI',JSON.stringify({filtersAndPeriod:'start_date=2025-01-08|end_date=2025-01-14|status=all'}));
+      expect((await call('finance.realized.upsert',{accountId,listingId:id,periodStart:'2025-01-08T00:00:00.000Z',periodEnd:'2025-01-14T23:59:59.999Z',netRevenueCents:90000,productCostCents:60000,packagingCents:0,shippingCents:0,marketplaceFeesCents:0,taxesCents:0,adSpendCents:0,refundsCents:0,returnLogisticsCents:0,cancellationLossCents:0,otherCostsCents:0,sourceClass:'F_USER_INPUT',evidence:{reference:'Relatório fixture'}})).ok).toBe(true);
+    }
+    expect((await call('growth.portfolio.report',{accountId,end})).result).toMatchObject({status:'DISABLED',rows:[]});
+    const policy={enabled:true,days:7,groupBy:'product',minOrders:10,minGrowthPct:10,minMarginPct:15,maxGroups:100};
+    const saved=await call('growth.portfolio.set',{accountId,expectedRevision:null,policy,confirmed:true});expect(saved.ok).toBe(true);
+    expect((await call('growth.portfolio.set',{accountId,expectedRevision:null,policy,confirmed:true})).ok).toBe(false);
+    const report=await call('growth.portfolio.report',{accountId,end});
+    expect(report.ok).toBe(true);
+    expect(report.result).toMatchObject({status:'AVAILABLE',totalGroups:1,coverageVerified:false,rows:[{id:'product:'+product.id,classification:'GROWTH_AND_MARGIN',listingCount:2,observedListings:2,reconciledListings:2,previousOrders:20,currentOrders:30,growthPct:50,profitCents:60000}]});
+    const detail={accountId,end,groupId:'product:'+product.id,expectedRevision:(saved.result as {revision:string}).revision,offset:1,limit:1};
+    expect((await call('growth.portfolio.evidence',detail)).result).toMatchObject({total:2,offset:1,evidence:[{listingId:'portfolio-l2',financeSource:'F_USER_INPUT'}]});
+    expect((await call('growth.portfolio.evidence',{...detail,accountId:other})).ok).toBe(false);
+    expect((await call('growth.portfolio.report',{accountId:other,end})).result).toMatchObject({status:'DISABLED',rows:[]});
+    expect((await call('growth.portfolio.report',{accountId,end},false)).ok).toBe(false);
+    expect(db.row("SELECT actor_user_id FROM audit_log WHERE account_id=? AND action='GROWTH_PORTFOLIO_POLICY'",accountId)).toMatchObject({actor_user_id:expect.any(String)});
+    db.db.prepare('DELETE FROM realized_profit_snapshots WHERE account_id=? AND listing_id=?').run(accountId,'portfolio-l2');
+    expect((await call('growth.portfolio.report',{accountId,end})).result).toMatchObject({rows:[{classification:'INSUFFICIENT_EVIDENCE',profitCents:null,reconciledListings:1}]});
+    db.db.prepare('DELETE FROM listing_snapshots WHERE id=?').run('portfolio-l2-prev');
+    expect((await call('growth.portfolio.report',{accountId,end})).result).toMatchObject({rows:[{classification:'INSUFFICIENT_EVIDENCE',growthPct:null,observedListings:1}]});
+    expect((await call('growth.portfolio.set',{accountId,expectedRevision:(saved.result as {revision:string}).revision,policy:{...policy,enabled:false},confirmed:true})).ok).toBe(true);
+    expect((await call('growth.portfolio.report',{accountId,end})).result).toMatchObject({status:'DISABLED',rows:[]});
+  });
+});
 describe('Growth E15 — conteúdo e intenção',()=>{
   it('usa evidência pública de capa e termos da mesma conta, preservando opt-in',async()=>{
     const accountId='content-growth-a',other='content-growth-b',end='2025-01-15';

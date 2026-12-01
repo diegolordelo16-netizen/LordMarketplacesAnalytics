@@ -1514,6 +1514,22 @@ let adsAccount='',adsEnd='',adsOffset=0;
 const CONTENT_FEATURES=[['reverseEngineering','Referências de anúncios'],['coverAudit','Auditoria de capa'],['intent','Intenção de busca'],['attributeSales','Atributos e conversão']];
 const CONTENT_LIMITS=[['days','Dias por janela'],['maxItems','Máximo de itens'],['minReferenceSamples','Amostra mínima da referência'],['maxObservedOrder','Posição máxima observada'],['minImageWidth','Largura mínima (px)'],['minImageHeight','Altura mínima (px)'],['minAspect','Proporção mínima'],['maxAspect','Proporção máxima'],['minLuma','Luminosidade mínima'],['maxLuma','Luminosidade máxima'],['minContrast','Contraste mínimo'],['minListingsPerAttribute','Anúncios mínimos por grupo'],['minVisits','Visitas mínimas']];
 let contentAccount='',contentEnd='';
+const PORTFOLIO_LIMITS=[['days','Dias por janela'],['minOrders','Pedidos mínimos em cada período'],['minGrowthPct','Crescimento mínimo de pedidos (%)'],['minMarginPct','Margem líquida mínima (%)'],['maxGroups','Máximo de grupos']];
+const PORTFOLIO_LABELS={GROWTH_AND_MARGIN:'Crescimento e margem',GROWTH_LOW_MARGIN:'Crescimento, margem baixa',MARGIN_LOW_GROWTH:'Margem, crescimento baixo',LOW_GROWTH_LOW_MARGIN:'Baixo crescimento e margem',LOSS_REVIEW:'Prejuízo — revisar',INSUFFICIENT_EVIDENCE:'Dados insuficientes'};
+let portfolioAccount='',portfolioEnd='',portfolioOffset=0;
+async function viewPortfolioMatrix(){
+ const accountId=state.accountId;
+ if(!accountId)return card('Matriz de portfólio','<p>Selecione uma loja.</p>');
+ if(portfolioAccount!==accountId){portfolioAccount=accountId;portfolioEnd='';portfolioOffset=0;}
+ const end=portfolioEnd||new Date().toISOString().slice(0,10),config=await api('growth.portfolio.get',{accountId}),p=config.policy;
+ const r=await api('growth.portfolio.report',{accountId,end,offset:portfolioOffset,limit:50});
+ const money=v=>Number.isSafeInteger(v)?brl(v):'—',n=v=>typeof v==='number'&&Number.isFinite(v)?num(v,2):'—';
+ const settings=card('Matriz de portfólio — configuração','<div id="portfolio-config" data-account="'+esc(accountId)+'" data-revision="'+esc(config.revision||'')+'"><label><input id="portfolio-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar análise</label><label>Agrupamento<select id="portfolio-group">'+[['product','Produto'],['sku','SKU'],['listing','Anúncio']].map(([k,t])=>'<option value="'+k+'" '+(p.groupBy===k?'selected':'')+'>'+t+'</option>').join('')+'</select></label><div class="form-grid">'+PORTFOLIO_LIMITS.map(([k,t])=>'<label>'+esc(t)+'<input type="number" step="any" id="portfolio-'+k+'" value="'+esc(p[k])+'"></label>').join('')+'</div><button class="btn" data-act="portfolio-save">Salvar configuração</button></div>');
+ if(!p.enabled)return settings+card('Módulo desativado','<p>Ative para classificar o portfólio local. Nenhuma ação comercial será executada.</p>');
+ const filter=card('Janelas comerciais encerradas (UTC)','<label>Fim exclusivo<input type="date" id="portfolio-end" value="'+esc(end)+'"></label><button class="btn" data-act="portfolio-filter">Consultar</button><p>Anterior: '+esc(r.windows.previousStart)+' até '+esc(r.windows.currentStart)+' · Atual: '+esc(r.windows.currentStart)+' até '+esc(r.windows.end)+'</p><p>Grupos disponíveis: '+num(r.availableGroups)+' de '+num(r.totalGroups)+(r.truncated?' (limite aplicado)':'')+'</p><button class="btn" data-act="portfolio-prev" '+(portfolioOffset===0?'disabled':'')+'>Anterior</button> <button class="btn" data-act="portfolio-next" '+(portfolioOffset+50>=r.availableGroups?'disabled':'')+'>Próximo</button>');
+ const matrix=card('Matriz de crescimento × margem','<p>Classificação por pedidos observados e margem líquida conciliada. Inclui todos os anúncios atualmente cadastrados no grupo; vínculos atuais não comprovam composição histórica. Dados ausentes ou filtros incompatíveis impedem classificação. Não é previsão de demanda nem prova causal.</p>'+table(['Produto / SKU / anúncio','Pedidos anterior → atual','GMV atual','Lucro atual','Crescimento (%)','Margem (%)','Classificação','Evidências'],r.rows.map(x=>'<tr><td>'+esc(x.label)+'<br><small>'+esc(x.kind)+'</small></td><td>'+n(x.previousOrders)+' → '+n(x.currentOrders)+'</td><td>'+money(x.currentGmvCents)+'</td><td>'+money(x.profitCents)+'</td><td>'+n(x.growthPct)+'</td><td>'+n(x.marginPct)+'</td><td>'+esc(PORTFOLIO_LABELS[x.classification]||x.classification)+'</td><td><details><summary>'+num(x.observedListings)+'/'+num(x.listingCount)+' observados; '+num(x.reconciledListings)+' conciliados</summary><p>'+esc(x.reasons.join(', '))+'</p><pre>'+esc(JSON.stringify(x.evidence,null,2))+'</pre>'+ (x.evidenceCount>20?'<div data-portfolio-evidence><button class="btn" data-act="portfolio-evidence" data-account="'+esc(accountId)+'" data-group="'+esc(x.id)+'" data-end="'+esc(end)+'" data-revision="'+esc(r.revision)+'" data-offset="20">Próximas evidências</button><pre></pre></div>':'')+'</details></td></tr>'),'Sem grupos cadastrados.'));
+ return settings+filter+matrix;
+}
 async function viewContentIntelligence(){
  const accountId=state.accountId;
  if(!accountId)return card('Inteligência de conteúdo','<p>Selecione uma loja.</p>');
@@ -1635,6 +1651,7 @@ const VIEWS = {
   pricingAnalytics:{label:'Inteligência de preço',icon:'$',render:viewPricingAnalytics},
   adsIntelligence:{label:'Inteligência Ads',icon:'↗',render:viewAdsIntelligence},
   contentIntelligence:{label:'Inteligência de conteúdo',icon:'◎',render:viewContentIntelligence},
+  portfolioMatrix:{label:'Matriz de portfólio',icon:'▦',render:viewPortfolioMatrix},
   revenueRadar: { label: 'Radar de vendas perdidas', icon: '◎', render: viewRevenueRadar },
   exec: { label: 'Visão executiva', icon: '◧', render: viewExec },
   prestart: { label: 'Pré-Start & Diagnóstico', icon: '✓', render: viewPrestart },
@@ -1800,6 +1817,31 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'portfolio-save':async()=>{
+    const e=$('#portfolio-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
+    const policy={enabled:$('#portfolio-enabled').checked,groupBy:$('#portfolio-group').value};
+    for(const [k] of PORTFOLIO_LIMITS){const raw=$('#portfolio-'+k).value.trim();if(!raw)throw Error('Preencha todos os limites');policy[k]=Number(raw);}
+    if(!confirm('Salvar política de portfólio?'))return;
+    await api('growth.portfolio.set',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,policy,confirmed:true});portfolioOffset=0;toast('Política registrada.');if(e.isConnected)await renderView();
+  },
+  'portfolio-evidence':async d=>{
+    if(d.account!==state.accountId)throw Error('Loja mudou');
+    const button=[...document.querySelectorAll('[data-act="portfolio-evidence"]')].find(el=>el.dataset===d);
+    if(!button||button.disabled)return;
+    const root=button.closest('[data-portfolio-evidence]');if(!root)return;
+    button.disabled=true;
+    try{
+      const offset=Number(d.offset);
+      const result=await api('growth.portfolio.evidence',{accountId:d.account,groupId:d.group,end:d.end,expectedRevision:d.revision,offset,limit:50});
+      if(!root.isConnected)return;
+      root.querySelector('pre').textContent=JSON.stringify(result.evidence,null,2);
+      d.offset=String(offset+result.evidence.length);
+      button.disabled=Number(d.offset)>=result.total||result.evidence.length===0;
+    }catch(error){button.disabled=false;throw error;}
+  },
+  'portfolio-filter':async()=>{portfolioEnd=$('#portfolio-end').value;portfolioOffset=0;await renderView();},
+  'portfolio-prev':async()=>{portfolioOffset=Math.max(0,portfolioOffset-50);await renderView();},
+  'portfolio-next':async()=>{portfolioOffset+=50;await renderView();},
   'content-intelligence-save':async()=>{
     const e=$('#content-intelligence-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
     const lines=id=>$(id).value.split(/\n/).map(x=>x.trim()).filter(Boolean);
