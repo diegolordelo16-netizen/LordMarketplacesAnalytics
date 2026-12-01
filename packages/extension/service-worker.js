@@ -449,7 +449,7 @@ async function captureTabCore(tabId, expected = {}, recovery=null) {
     listings: snapshot.listings ?? [],
     details: Array.isArray(snapshot.details) ? snapshot.details.slice(0,100) : [],
     chartPoints: !expected.skipAreaTotals&&Array.isArray(snapshot.chartPoints) ? snapshot.chartPoints.slice(0,200) : [],
-    ...(!expected.skipAreaTotals&&snapshot.accountMetrics ? { accountMetrics: snapshot.accountMetrics } : {}),
+    ...(!expected.skipAreaTotals&&snapshot.accountMetrics&&Object.keys(snapshot.accountMetrics).length ? { accountMetrics: snapshot.accountMetrics } : {}),
     evidence: { ...(snapshot.evidence ?? {}), missing: (snapshot.missing ?? []).join(','), ...(snapshot.coverageWarnings?.length?{coverageWarnings:snapshot.coverageWarnings.join(',')}: {}) },
   };
 
