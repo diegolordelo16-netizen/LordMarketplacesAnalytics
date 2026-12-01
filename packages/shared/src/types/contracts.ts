@@ -71,6 +71,8 @@ export const IPC_METHODS = [
   'control.user.set',
   'control.policy.history',
   'control.policy.restore',
+  'control.health.get',
+  'control.health.set',
   'control.scope.list',
   'control.scope.set',
   'control.scope.effective',
