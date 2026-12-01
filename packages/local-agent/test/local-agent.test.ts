@@ -93,6 +93,47 @@ describe('Control Center — limites de IA',()=>{
   });
 });
 
+describe('Lord Health — monitoramento contínuo',()=>{
+  const policy={enabled:true,intervalMinutes:60,retainRuns:10,verifyDatabase:true,verifyAudit:true};
+  it('é opt-in, verifica autoria e respeita a frequência e a revisão',async()=>{
+    expect(service.processMonitor()).toMatchObject({ran:false,reason:'DISABLED'});
+    expect((await call('control.monitor.get')).result).toMatchObject({policy:{enabled:false},last:null});
+    const saved=await call('control.monitor.set',{expectedRevision:null,policy,confirmed:true});
+    expect(saved.ok).toBe(true);
+    expect((await call('control.monitor.set',{expectedRevision:null,policy,confirmed:true})).ok).toBe(false);
+    expect(service.processMonitor()).toMatchObject({ran:true,report:{source:'SCHEDULED',technicalExecutor:'local_monitor',audit:{status:'BASELINE_CREATED'}}});
+    expect(service.processMonitor()).toMatchObject({ran:false,reason:'NOT_DUE'});
+    const rows=(await call('control.monitor.history',{})).result as Array<{initiator_user_id:string;source:string}>;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.initiator_user_id).toBeTruthy();
+    expect(rows[0]?.source).toBe('SCHEDULED');
+    expect(db.row("SELECT actor_user_id FROM audit_log WHERE action='CONTROL_MONITOR_RUN'")).toMatchObject({actor_user_id:null});
+    db.db.prepare('UPDATE users SET is_active=0 WHERE id=?').run(rows[0]!.initiator_user_id);
+    expect(service.processMonitor()).toMatchObject({ran:false,reason:'OWNER_REVOKED'});
+  });
+  it('preserva selo anterior após adulteração e registra diagnóstico crítico',async()=>{
+    expect((await call('control.monitor.set',{expectedRevision:null,policy,confirmed:true})).ok).toBe(true);
+    expect((await call('control.monitor.run',{confirmed:true})).result).toMatchObject({ran:true,report:{audit:{status:'BASELINE_CREATED'}}});
+    expect((await call('control.monitor.run',{confirmed:true})).result).toMatchObject({ran:true,report:{audit:{status:'OK'}}});
+    const anchor=db.row<{value_json:string}>("SELECT value_json FROM settings WHERE key='lord_control:audit_monitor_anchor'")!.value_json;
+    const seal=JSON.parse(anchor);
+    db.db.prepare("UPDATE audit_log SET reason='alterado' WHERE id=?").run(seal.throughId);
+    expect((await call('control.monitor.run',{confirmed:true})).result).toMatchObject({status:'CRITICAL',report:{audit:{status:'CRITICAL',detail:'PREFIX_CHANGED'}}});
+    expect(db.row("SELECT value_json FROM settings WHERE key='lord_control:audit_monitor_anchor'")).toMatchObject({value_json:anchor});
+    db.db.prepare("DELETE FROM settings WHERE key='lord_control:audit_monitor_anchor'").run();
+    expect((await call('control.monitor.run',{confirmed:true})).result).toMatchObject({status:'CRITICAL',report:{audit:{status:'CRITICAL'}}});
+  });
+  it('limita o histórico sem apagar a auditoria dos comandos',async()=>{
+    expect((await call('control.monitor.set',{expectedRevision:null,policy:{...policy,verifyDatabase:false,verifyAudit:false},confirmed:true})).ok).toBe(true);
+    for(let i=0;i<12;i++)expect((await call('control.monitor.run',{confirmed:true})).ok).toBe(true);
+    expect(db.row("SELECT COUNT(*) n FROM control_monitor_runs")).toMatchObject({n:10});
+    expect(db.row("SELECT COUNT(*) n FROM audit_log WHERE action='CONTROL_MONITOR_RUN'")).toMatchObject({n:12});
+    const page=(await call('control.monitor.history',{limit:2})).result as Array<{id:number}>;
+    expect(page).toHaveLength(2);
+    expect((await call('control.monitor.history',{limit:2,beforeId:page[1]!.id})).result).toHaveLength(2);
+  });
+});
+
 describe('Control Center — escopos, reservas e saúde',()=>{
   it('combina políticas sem ampliar tetos e mantém isolamento',async()=>{
     seedImportAccount('limits-a');seedImportAccount('limits-b');
