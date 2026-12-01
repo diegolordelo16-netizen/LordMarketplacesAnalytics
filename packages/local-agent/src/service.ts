@@ -1472,6 +1472,7 @@ export class LocalService {
         const oldest=db.row<{key:string}>('SELECT key FROM settings WHERE substr(key,1,?)=? ORDER BY updated_at,key LIMIT 1',prefix.length,prefix);
         if(oldest){db.db.prepare('DELETE FROM settings WHERE key=?').run(oldest.key);db.db.prepare('DELETE FROM settings WHERE key=?').run('vision_rule:'+oldest.key);}
       }
+      if(prior&&JSON.parse(prior.value_json)!==i.diagnosis)db.db.prepare('DELETE FROM settings WHERE key=?').run('vision_rule:'+key);
       saveControlSetting(key,i.diagnosis,auth.userId);
       controlRevision(auth,'CAPTURE_VISION_REMEMBER','account',i.accountId,prior?JSON.parse(prior.value_json):null,{pageKind:i.pageKind,layoutHash:i.layoutHash,diagnosis:i.diagnosis,source:i.source},i.accountId);
       return {ok:true,diagnosis:i.diagnosis};
