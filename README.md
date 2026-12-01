@@ -1,6 +1,6 @@
-# Marketplace Intelligence & Autonomous Operations — 3.24.14 candidata
+# Marketplace Intelligence & Autonomous Operations — 3.24.15 candidata
 
-Plataforma Local First para inteligência e operação de marketplaces. A candidata 3.24.14 acrescenta índice de força comercial com pesos, critérios de normalização e cobertura de evidências configuráveis. Atualize a extensão junto com o serviço: a publicação assistida exige o novo protocolo de revalidação. Consulte [Growth](docs/LORD-GROWTH-ROADMAP.md) e [Control Center](docs/LORD-GROWTH-CONTROL-CENTER.md). A entrega A/B continua incremental.
+Plataforma Local First para inteligência e operação de marketplaces. A candidata 3.24.15 acrescenta benchmark competitivo com referências declaradas, dados locais comparáveis e histórico auditado. Atualize a extensão junto com o serviço: a publicação assistida exige o novo protocolo de revalidação. Consulte [Growth](docs/LORD-GROWTH-ROADMAP.md) e [Control Center](docs/LORD-GROWTH-CONTROL-CENTER.md). A entrega A/B continua incremental.
 
 ## Instalação e operação
 
