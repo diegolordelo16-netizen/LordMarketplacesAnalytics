@@ -146,6 +146,14 @@ async function toggleAutoVision(){
  const saved=await call('capture.vision.set',{accountId,origin,expectedRevision:config.revision,enabled:automatic||config.enabled,automatic,confirmed:true});
  out.textContent=saved?.ok?(automatic?'Consulta automática experimental ativada.':'Consulta automática desativada.'):saved?.error?.message||'Falha.';
 }
+async function toggleApiVision(){
+ const out=$('vision-config-status'),r=await call('vision.context');
+ if(!r?.ok){out.textContent=r?.error?.message||'Confirme a loja no dashboard.';return;}
+ const {accountId,origin,config}=r.result,apiFallback=!config.apiFallback;
+ if(!confirm(apiFallback?'Autorizar fallback pela API Gemini nesta loja? Usa apenas geometria sem dados, respeita limites de IA e pode consumir a cota da chave configurada.':'Desativar fallback pela API nesta loja?'))return;
+ const saved=await call('capture.vision.set',{accountId,origin,expectedRevision:config.revision,enabled:apiFallback||config.enabled,automatic:config.automatic===true,apiFallback,confirmed:true});
+ out.textContent=saved?.ok?(apiFallback?'Fallback API habilitado.':'Fallback API desativado.'):saved?.error?.message||'Falha.';
+}
 async function prepareOriginal(){
  const ctx=visionContextCurrent;if(!ctx)return;
  if(!confirm('Gerar screenshot local? Pode conter dados comerciais e pessoais. Revise antes de copiar.'))return;
@@ -745,6 +753,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('learning-clear').addEventListener('click',()=>void learningAction('clear'));
   $('vision-enable').addEventListener('click',()=>void toggleVision());
   $('vision-auto').addEventListener('click',()=>void toggleAutoVision());
+  $('vision-api').addEventListener('click',()=>void toggleApiVision());
   $('vision-real').addEventListener('click',()=>void prepareOriginal());
   $('vision-copy').addEventListener('click',()=>void openVisionWeb());
   $('vision-prompt').addEventListener('click',()=>void navigator.clipboard.writeText(VISION_PROMPT).then(()=>{$('vision-status').textContent='Instrução copiada. Cole no Gemini após colar a imagem.';}).catch(()=>{$('vision-status').textContent='Não foi possível copiar a instrução.';}));
