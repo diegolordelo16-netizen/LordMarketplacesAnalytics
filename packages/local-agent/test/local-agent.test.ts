@@ -3637,3 +3637,35 @@ describe('Growth E34 — metas comerciais',()=>{
  expect((await call('growth.goals.history',{accountId:other})).result).toMatchObject({rows:[]});
  });
 });
+
+describe('Growth E35 — memória de estratégias',()=>{
+ it('concilia lucro antes/depois, preserva avaliação e bloqueia conta e conflito',async()=>{
+ const accountId='strategy-a',other='strategy-b',listingId='strategy-l1',at='2025-01-01T00:00:00.000Z';seedImportAccount(accountId);seedImportAccount(other);
+ db.db.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(listingId,accountId,'mercado_livre',listingId,'Anúncio','ACTIVE',at,at);
+ const snap=db.db.prepare('INSERT INTO listing_snapshots(id,listing_id,account_id,captured_at,reference_at,metrics_json,source_class,evidence_json) VALUES(?,?,?,?,?,?,?,?)');
+ for(const [id,from,to,captured,net,cost] of [['before','2025-01-01','2025-01-07','2025-01-08T12:00:00.000Z',90000,70000],['after','2025-01-09','2025-01-15','2025-01-16T12:00:00.000Z',100000,70000]] as const){
+  snap.run('strategy-'+id,listingId,accountId,captured,at,JSON.stringify({gmv:1200,netRevenue:net/100,orders:20}),'A_PRIMARY_UI',JSON.stringify({filtersAndPeriod:'start_date='+from+'|end_date='+to+'|status=all'}));
+  expect((await call('finance.realized.upsert',{accountId,listingId,periodStart:from+'T00:00:00.000Z',periodEnd:to+'T23:59:59.999Z',netRevenueCents:net,productCostCents:cost,packagingCents:0,shippingCents:0,marketplaceFeesCents:0,taxesCents:0,adSpendCents:0,refundsCents:0,returnLogisticsCents:0,cancellationLossCents:0,otherCostsCents:0,sourceClass:'F_USER_INPUT',evidence:{reference:'Relatório fixture'}})).ok).toBe(true);
+ }
+ expect((await call('growth.strategy.report',{accountId})).result).toMatchObject({status:'DISABLED'});
+ const policy={enabled:true,maxStudies:10,maxWindowDays:30,maxWashoutDays:7,minOrders:10,minProfitDeltaCents:1000,minAfterMarginBps:1500};
+ const saved=await call('growth.strategy.set',{accountId,expectedRevision:null,policy,confirmed:true});expect(saved.ok).toBe(true);
+ const study={listingId,kind:'PRICE',label:'Preço',description:'Alteração de preço',actionReference:'registro da ação',actionDate:'2025-01-08',windowDays:7,washoutDays:0,confounders:'nenhum conhecido',sameScopeConfirmed:true,allActionCostsIncluded:true};
+ const args={accountId,expectedRevision:(saved.result as {revision:string}).revision,studyId:null,study,reason:'criar estudo',confirmed:true};
+ const created=await call('growth.strategy.change',args);expect(created.ok).toBe(true);
+ const rec=created.result as {revision:string;studies:Array<{id:string}>},studyId=rec.studies[0]!.id;
+ expect((await call('growth.strategy.change',{...args,expectedRevision:rec.revision})).ok).toBe(false);
+ const report=()=>call('growth.strategy.report',{accountId});
+ expect((await report()).result).toMatchObject({rows:[{status:'OBSERVED_PROFIT_IMPROVEMENT',profitDeltaCents:10000,beforeOutcome:{profitCents:20000},afterOutcome:{profitCents:30000},causalProof:false}]});
+ const evalArgs={accountId,expectedRevision:rec.revision,studyId,reason:'registrar resultado',confirmed:true};
+ expect((await call('growth.strategy.evaluate',evalArgs)).result).toMatchObject({result:{profitDeltaCents:10000}});
+ expect((await call('growth.strategy.evaluate',{...evalArgs,accountId:other})).ok).toBe(false);
+ db.db.prepare('DELETE FROM realized_profit_snapshots WHERE account_id=? AND period_start=?').run(accountId,'2025-01-09T00:00:00.000Z');
+ expect((await report()).result).toMatchObject({rows:[{status:'PROFIT_NOT_RECONCILED',profitDeltaCents:null}]});
+ expect((await call('growth.strategy.evaluate',evalArgs)).ok).toBe(false);
+ expect((await call('growth.strategy.change',{...args,expectedRevision:rec.revision,studyId,study:null,reason:'revogar estudo'})).ok).toBe(true);
+ expect((await report()).result).toMatchObject({rows:[]});
+ expect((await call('growth.strategy.history',{accountId,studyId})).result).toMatchObject({rows:[{action:'GROWTH_STRATEGY_CHANGE'},{action:'GROWTH_STRATEGY_EVALUATION',actor_user_id:expect.any(String),after:{result:{profitDeltaCents:10000}}},{action:'GROWTH_STRATEGY_CHANGE'}]});
+ expect((await call('growth.strategy.history',{accountId:other})).result).toMatchObject({rows:[]});
+ });
+});
