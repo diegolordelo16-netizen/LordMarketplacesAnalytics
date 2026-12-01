@@ -85,6 +85,7 @@
     "128": "icons/icon128.png"
   },
   "optional_host_permissions": [
-    "https://www.amazon.com.br/*"
+    "https://www.amazon.com.br/*",
+    "https://gemini.google.com/*"
   ]
 }
