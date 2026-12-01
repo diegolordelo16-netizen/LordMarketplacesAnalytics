@@ -1983,7 +1983,7 @@ async function runDueCompetitorSchedule(){
 // --- Browser agent 4.0.8: bounded, read-only, site-scoped exploration. ---
 const BROWSER_AGENT_KEY='mi.browserAgent.v1';
 const BROWSER_AGENT_GOALS=new Set(['ALL','SALES','LISTINGS','ADS','STOCK','SERVICE','RESEARCH']);
-const BROWSER_AGENT_READ=/(?:^|\/)(?:resumo|summary|dashboard|home|vendas|sales|orders|order|pedidos|anuncios|listings|products|product|produtos|inventory|estoque|stock|datacenter|metrics|metricas|analytics|reports|report|performance|ads|publicidade|advertising|questions|perguntas|reputation|reputacao|returns|devolucoes|complaints|reclamacoes|catalog|catalogo|search|results|help|docs|documentation|pricing|about|categories|category|collections|collection)(?:\/|$)/i;
+const BROWSER_AGENT_READ=/(?:^|\/)(?:resumo|summary|dashboard|home|vendas|sales|orders|order|pedidos|anuncios|listings|products|product|produtos|publicaciones|mis-publicaciones|inventory|estoque|stock|datacenter|metrics|metricas|analytics|reports|report|performance|ads|publicidade|advertising|product_ads|promocoes|questions|perguntas|reputation|reputacao|returns|devolucoes|complaints|reclamacoes|catalog|catalogo|search|results|help|docs|documentation|pricing|about|categories|category|collections|collection)(?:\/|$)/i;
 const BROWSER_AGENT_DENY=/(?:^|[\/_-])(?:edit|editar|modify|update|delete|remove|logout|signout|login|signin|checkout|payment|payments|pagamento|bank|banking|billing|password|senha|auth|oauth|account|accounts|profile|settings|admin|token|secret|download|export|publish|publicar|create|criar|cancel|cancelar|approve|confirm|transfer|transferencia)(?:[\/_-]|$)/i;
 let browserAgentWork=Promise.resolve();
 let browserAgentTickBusy=false;
@@ -1994,6 +1994,7 @@ function browserAgentUrl(raw,origins,explicit=false){
  try{
   if(typeof raw!=='string'||raw.length>600)return null;
   const u=new URL(raw);
+  if(['#menu-user','#from=seller-menu'].includes(u.hash))u.hash='';
   if(u.protocol!=='https:'||u.username||u.password||u.port||!origins.includes(u.origin)||u.search||u.hash||u.pathname.includes('%')||BROWSER_AGENT_DENY.test(u.pathname)||/[^A-Za-z0-9/_\-.]/.test(u.pathname))return null;
   if(!explicit&&u.pathname!=='/'&&!BROWSER_AGENT_READ.test(u.pathname))return null;
   return u.href;
@@ -2047,7 +2048,7 @@ async function browserAgentPermission(origin){return chrome.permissions.contains
 async function browserAgentClose(job){
  if(!job.tabId)return;
  const tab=await chrome.tabs.get(job.tabId).catch(()=>null);
- if(tab&&!tab.active&&tab.url===job.current)await chrome.tabs.remove(job.tabId).catch(()=>{});
+ if(tab&&!tab.active&&(tab.url===job.current||tab.pendingUrl===job.current))await chrome.tabs.remove(job.tabId).catch(()=>{});
  job.tabId=null;
 }
 async function browserAgentCommand(action,input={}){
@@ -2096,7 +2097,7 @@ async function browserAgentTick(){
    await browserAgentEvent(j,'CHECK',origin);
    if(!browserAgentUrl(url,s.sites,j.seeds.includes(url))||!await browserAgentPermission(origin)){await finish('PAUSED','PERMISSION_REVOKED');return;}
    let tab=j.tabId?await chrome.tabs.get(j.tabId).catch(()=>null):null;
-   if(tab&&(tab.active||tab.url!==url)){await finish('PAUSED','TAB_CHANGED');return;}
+   if(tab&&(tab.active||(tab.url!==url&&tab.pendingUrl!==url))){await finish('PAUSED','TAB_CHANGED');return;}
    if(!tab){
     await browserAgentEvent(j,'OPEN',origin);
     tab=await chrome.tabs.create({url,active:false});if(!tab?.id)throw Error('aba não criada');j.tabId=tab.id;await browserAgentSave(s);
@@ -2148,7 +2149,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     authorizeBrowserClick(message,sender).then(sendResponse).catch(()=>sendResponse({ok:false,error:{code:'BLOCKED_BY_GUARD',message:'clique final não autorizado'}}));
     return true;
   }
-  if (!message || message.type !== 'MI_CALL') return false;
+  if (!message || message.type !== 'MI_CALL' || typeof message.method!=='string') return false;
   const extensionOrigin = `chrome-extension://${chrome.runtime.id}/`;
   if (
     sender.id !== chrome.runtime.id ||
