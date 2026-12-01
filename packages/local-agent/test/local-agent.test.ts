@@ -134,6 +134,41 @@ describe('Lord Health — monitoramento contínuo',()=>{
   });
 });
 
+describe('Growth E26 — previsão SKU',()=>{
+ it('exige todas as semanas dos anúncios vinculados, deduplica revisões e audita a política',async()=>{
+  const accountId='sku-forecast-a',other='sku-forecast-b',end='2025-03-01',at='2025-01-01T00:00:00.000Z';
+  seedImportAccount(accountId);seedImportAccount(other);
+  const sku=(await call('catalog.sku.upsert',{accountId,sku:'SKU-PREV'})).result as {id:string};
+  const otherSku=(await call('catalog.sku.upsert',{accountId:other,sku:'OUTRO-SKU'})).result as {id:string};
+  const insert=db.db.prepare('INSERT INTO listings(id,account_id,sku_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)');
+  const snap=db.db.prepare('INSERT INTO listing_snapshots(id,listing_id,account_id,captured_at,reference_at,metrics_json,source_class,evidence_json) VALUES(?,?,?,?,?,?,?,?)');
+  const day=86400000,t=Date.parse(end+'T00:00:00Z');
+  const weeks=Array.from({length:8},(_,i)=>({from:new Date(t-(8-i)*7*day).toISOString().slice(0,10),to:new Date(t-(7-i)*7*day-day).toISOString().slice(0,10)}));
+  for(const id of ['sku-prev-a','sku-prev-b']){
+   insert.run(id,accountId,sku.id,'mercado_livre',id,'Anúncio '+id,'ACTIVE',at,at);
+   for(const [i,w] of weeks.entries()){
+    snap.run(id+'-'+i,id,accountId,new Date(Date.parse('2025-03-02T12:00:00.000Z')+i*1000).toISOString(),at,JSON.stringify({units:10}),'A_PRIMARY_UI',JSON.stringify({filtersAndPeriod:'start_date='+w.from+'|end_date='+w.to+'|status=all'}));
+   }
+  }
+  const w=weeks[0]!;
+  snap.run('sku-revision-old','sku-prev-a',accountId,'2025-03-01T12:00:00.000Z',at,JSON.stringify({units:999}),'A_PRIMARY_UI',JSON.stringify({filtersAndPeriod:'start_date='+w.from+'|end_date='+w.to+'|status=all'}));
+  expect((await call('growth.skuForecast.report',{accountId,end})).result).toMatchObject({status:'DISABLED',rows:[]});
+  const policy={enabled:true,trainingWeeks:4,backtestWeeks:4,horizonWeeks:2,minTrainingUnits:10,maxWapePct:30,requireBeatBaseline:true,maxSkus:100};
+  const saved=await call('growth.skuForecast.set',{accountId,expectedRevision:null,policy,confirmed:true});expect(saved.ok).toBe(true);
+  const report=await call('growth.skuForecast.report',{accountId,end});expect(report.ok).toBe(true);
+  expect(report.result).toMatchObject({totalSkus:1,rows:[{skuId:sku.id,completeWeeks:8,listingCount:2,status:'FORECAST_AVAILABLE',expectedWeeklyUnits:20,wapePct:0,horizon:[{expectedUnits:20},{expectedUnits:20}]}]});
+  const detail={accountId,end,skuId:sku.id,expectedRevision:(saved.result as {revision:string}).revision};
+  expect((await call('growth.skuForecast.detail',{...detail,evidenceWeek:{from:w.from,offset:1,limit:1}})).result).toMatchObject({row:{observations:expect.arrayContaining([expect.objectContaining({from:w.from,units:20,evidenceTotal:2,evidence:[{listingId:'sku-prev-b',observation:{id:'sku-prev-b-0',units:10,capturedAt:'2025-03-02T12:00:00.000Z',signature:JSON.stringify([['status','all']])}}]})]),backtest:expect.arrayContaining([expect.objectContaining({actual:20,prediction:20})])}});
+  expect((await call('growth.skuForecast.detail',{...detail,skuId:otherSku.id})).ok).toBe(false);
+  expect((await call('growth.skuForecast.report',{accountId:other,end,skuId:sku.id})).ok).toBe(false);
+  expect(db.row("SELECT actor_user_id FROM audit_log WHERE account_id=? AND action='GROWTH_SKU_FORECAST_POLICY'",accountId)).toMatchObject({actor_user_id:expect.any(String)});
+  db.db.prepare('DELETE FROM listing_snapshots WHERE id=?').run('sku-prev-b-3');
+  expect((await call('growth.skuForecast.report',{accountId,end})).result).toMatchObject({rows:[{completeWeeks:7,status:'INSUFFICIENT_EVIDENCE',expectedWeeklyUnits:null,horizon:[]}]});
+  expect((await call('growth.skuForecast.set',{accountId,expectedRevision:null,policy,confirmed:true})).ok).toBe(false);
+  expect((await call('growth.skuForecast.set',{accountId,expectedRevision:detail.expectedRevision,policy:{...policy,enabled:false},confirmed:true})).ok).toBe(true);
+  expect((await call('growth.skuForecast.detail',detail)).ok).toBe(false);
+ });
+});
 describe('Growth E25 — matriz de portfólio',()=>{
   it('classifica produto agregado com conciliação, bloqueia falta de cobertura e isola a conta',async()=>{
     const accountId='portfolio-a',other='portfolio-b',end='2025-01-15',at='2025-01-01T00:00:00.000Z';
