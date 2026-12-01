@@ -51,6 +51,7 @@ import { financialOpportunity } from './growth/financial-opportunity';
 import { defaultGrowthPolicy, growthPolicySchema, growthPreset, moduleAllowed, GROWTH_MODULES, type GrowthPolicy } from './growth/control-policy';
 import { emergencySchema, restrictionRecordSchema, restrictionsSchema, RESTRICTABLE_PERMISSIONS, STOPPED_METHODS, effectivePermission } from './control/operation-policy';
 import { createAuditCheckpoint, verifyAuditCheckpoint } from './control/audit-checkpoint';
+import { scopeSchema, scopeRuleSchema, scopeRecordSchema, scopeKey, scopeRecords, effectiveScope, reserveScopedAction, type Scope, type OperationScope } from './control/scoped-limits';
 
 const nowIso = () => new Date().toISOString();
 function canonicalJson(value: unknown): string {
@@ -96,6 +97,9 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'control.user.set': 'manage_users',
   'control.policy.history': 'manage_financial_limits',
   'control.policy.restore': 'manage_financial_limits',
+  'control.scope.list': 'manage_financial_limits',
+  'control.scope.set': 'manage_financial_limits',
+  'control.scope.effective': 'view_reports',
   'control.policy.get': 'view_reports',
   'control.policy.set': 'manage_financial_limits',
   'control.audit.list': 'manage_backups',
@@ -732,6 +736,63 @@ export class LocalService {
       controlRevision(auth,'CONTROL_USER_SET','user',i.userId,before,after);
       return {ok:true,...after};
     }));
+    const resolveOperationScope=(accountId:string,listingId?:string,campaignRef?:string,agentKey?:string):OperationScope=>{
+      const account=db.row<{marketplace:string}>('SELECT marketplace FROM accounts WHERE id=? AND is_active=1',accountId);
+      if(!account)throw Error('conta ativa necessária');
+      const context:OperationScope={accountId,marketplace:account.marketplace,campaignRef,agentKey};
+      if(listingId){
+        const listing=db.row<{id:string;sku_id:string|null;product_id:string|null;category:string|null}>(`SELECT l.id,l.sku_id,cp.id product_id,cp.category FROM listings l LEFT JOIN skus s ON s.id=l.sku_id AND s.account_id=l.account_id LEFT JOIN catalog_products cp ON cp.id=s.catalog_product_id AND cp.account_id=l.account_id WHERE l.id=? AND l.account_id=?`,listingId,accountId);
+        if(!listing)throw Error('anúncio fora da conta');
+        Object.assign(context,{listingId:listing.id,skuId:listing.sku_id??undefined,productId:listing.product_id??undefined,category:listing.category??undefined});
+      }
+      return context;
+    };
+    const validateScope=(scope:Scope)=>{
+      if(scope.kind==='INSTALLATION'){if(scope.ref!=='global'||scope.accountId!==null)throw Error('escopo global inválido');return;}
+      if(scope.kind==='MARKETPLACE'){
+        if(scope.accountId!==null||!db.row('SELECT id FROM marketplaces WHERE id=?',scope.ref))throw Error('marketplace inválido');return;
+      }
+      if(!scope.accountId)throw Error('escopo exige conta');
+      const context=resolveOperationScope(scope.accountId);
+      if(scope.kind==='ACCOUNT'&&scope.ref!==context.accountId)throw Error('conta divergente');
+      if(scope.kind==='LISTING'&&!db.row('SELECT id FROM listings WHERE account_id=? AND id=?',scope.accountId,scope.ref))throw Error('anúncio fora da conta');
+      if(scope.kind==='SKU'&&!db.row('SELECT id FROM skus WHERE account_id=? AND id=?',scope.accountId,scope.ref))throw Error('SKU fora da conta');
+      if(scope.kind==='PRODUCT'&&!db.row('SELECT id FROM catalog_products WHERE account_id=? AND id=?',scope.accountId,scope.ref))throw Error('produto fora da conta');
+      if(scope.kind==='CATEGORY'&&!db.row('SELECT id FROM catalog_products WHERE account_id=? AND category=?',scope.accountId,scope.ref))throw Error('categoria não cadastrada nesta conta');
+      if(scope.kind==='AGENT'&&!AGENT_KEYS.some(k=>k===scope.ref))throw Error('agente inválido');
+    };
+    this.register('control.scope.list',payload=>{
+      const i=z.object({accountId:z.string().min(1).max(200).optional()}).strict().parse(payload??{});
+      if(i.accountId)resolveOperationScope(i.accountId);
+      return scopeRecords(db).filter(r=>!i.accountId||r.scope.accountId===null||r.scope.accountId===i.accountId);
+    });
+    this.register('control.scope.set',(payload,auth)=>db.transaction(()=>{
+      if(auth?.role!=='super_admin')throw Error('super_admin necessário');
+      const i=z.object({scope:scopeSchema,rule:scopeRuleSchema,expectedRevision:z.string().uuid().nullable(),confirmed:z.literal(true)}).strict().parse(payload);
+      validateScope(i.scope);
+      const key=scopeKey(i.scope),row=db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?',key);
+      const before=row?scopeRecordSchema.parse(JSON.parse(row.value_json)):null;
+      if((before?.revision??null)!==i.expectedRevision)throw Error('revisão alterada; recarregue');
+      if(!before&&scopeRecords(db).length>=10000)throw Error('limite de políticas atingido');
+      const after={scope:i.scope,rule:i.rule,revision:randomUUID()};
+      saveControlSetting(key,after,auth.userId);
+      controlRevision(auth,'CONTROL_SCOPE_SET','control_scope',key,before,after,i.scope.accountId);
+      return after;
+    }));
+    this.register('control.scope.effective',payload=>{
+      const i=z.object({accountId:z.string().min(1).max(200),listingId:z.string().min(1).max(200).optional(),campaignRef:z.string().min(1).max(200).optional(),agentKey:z.enum(AGENT_KEYS).optional()}).strict().parse(payload);
+      const context=resolveOperationScope(i.accountId,i.listingId,i.campaignRef,i.agentKey);
+      return {context,...effectiveScope(scopeRecords(db),context),reservationKind:'AD_DAILY_BUDGET_INCREASE_NOT_ACTUAL_SPEND'};
+    });
+    const reserveOperation=(auth:AuthContext|null,context:OperationScope,action:Parameters<typeof reserveScopedAction>[3],increaseCents:number,id:string)=>{
+      if(this.readEmergency().paused)throw Error('parada de emergência ativa');
+      if(auth){
+        const user=db.row<{role:AccessRole}>('SELECT role FROM users WHERE id=? AND is_active=1',auth.userId);
+        if(!user||user.role!==auth.role||!this.permitted(auth,action==='AGENT'?'use_gemini_workspace':'manage_accounts'))throw Error('autorização revogada antes da reserva');
+      }
+      reserveScopedAction(db,scopeRecords(db),context,action,increaseCents,id,auth?.userId??null,auth?.correlationId??null,nowIso());
+      db.db.prepare('INSERT INTO audit_log(at,actor_user_id,actor_role,action,entity,entity_id,account_id,result,after_json,correlation_id) VALUES(?,?,?,?,?,?,?,?,?,?)').run(nowIso(),auth?.userId??null,auth?.role??null,'CONTROL_ACTION_RESERVED','reservation',id,context.accountId,'RESERVED',JSON.stringify({action,increaseCents,context}),auth?.correlationId??null);
+    };
     const policyKey=(accountId:string)=>'growth_control:'+accountId;
     const activeControlAccount=(accountId:string)=>{
       if(!db.row('SELECT id FROM accounts WHERE id=? AND is_active=1',accountId))throw Error('conta ativa necessária');
@@ -796,7 +857,7 @@ export class LocalService {
     this.register('control.audit.list',payload=>{
       const i=z.object({accountId:z.string().min(1).max(200).optional(),userId:z.string().min(1).max(200).optional(),method:z.string().min(1).max(100).optional(),result:z.string().min(1).max(80).optional(),from:z.string().datetime().optional(),to:z.string().datetime().optional(),correlationId:z.string().uuid().optional(),limit:z.number().int().min(1).max(200).default(100),beforeId:z.number().int().positive().optional()}).strict().parse(payload??{});
       if(i.from&&i.to&&i.from>i.to)throw Error('período inválido');
-      return db.rows("SELECT a.id,a.at,a.actor_user_id,a.actor_role,u.display_name actor_name,a.action,a.entity,a.entity_id,a.account_id,a.result,a.reason,a.correlation_id,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET') THEN a.before_json END before_json,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','SCHEDULE_COMMAND','GROWTH_SIMULATE') THEN a.after_json END after_json FROM audit_log a LEFT JOIN users u ON u.id=a.actor_user_id WHERE a.action IN ('IPC_COMMAND','GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','SCHEDULE_COMMAND','GROWTH_SIMULATE') AND (? IS NULL OR a.account_id=?) AND (? IS NULL OR a.actor_user_id=? OR (a.action='SCHEDULE_COMMAND' AND json_extract(a.after_json,'$.initiatorUserId')=?)) AND (? IS NULL OR a.entity_id=? OR a.action=?) AND (? IS NULL OR a.result=?) AND (? IS NULL OR a.at>=?) AND (? IS NULL OR a.at<=?) AND (? IS NULL OR a.correlation_id=?) AND (? IS NULL OR a.id<?) ORDER BY a.id DESC LIMIT ?",i.accountId??null,i.accountId??null,i.userId??null,i.userId??null,i.userId??null,i.method??null,i.method??null,i.method??null,i.result??null,i.result??null,i.from??null,i.from??null,i.to??null,i.to??null,i.correlationId??null,i.correlationId??null,i.beforeId??null,i.beforeId??null,i.limit);
+      return db.rows("SELECT a.id,a.at,a.actor_user_id,a.actor_role,u.display_name actor_name,a.action,a.entity,a.entity_id,a.account_id,a.result,a.reason,a.correlation_id,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET') THEN a.before_json END before_json,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_ACTION_RESERVED','SCHEDULE_COMMAND','GROWTH_SIMULATE') THEN a.after_json END after_json FROM audit_log a LEFT JOIN users u ON u.id=a.actor_user_id WHERE a.action IN ('IPC_COMMAND','GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_ACTION_RESERVED','SCHEDULE_COMMAND','GROWTH_SIMULATE') AND (? IS NULL OR a.account_id=?) AND (? IS NULL OR a.actor_user_id=? OR (a.action='SCHEDULE_COMMAND' AND json_extract(a.after_json,'$.initiatorUserId')=?)) AND (? IS NULL OR a.entity_id=? OR a.action=?) AND (? IS NULL OR a.result=?) AND (? IS NULL OR a.at>=?) AND (? IS NULL OR a.at<=?) AND (? IS NULL OR a.correlation_id=?) AND (? IS NULL OR a.id<?) ORDER BY a.id DESC LIMIT ?",i.accountId??null,i.accountId??null,i.userId??null,i.userId??null,i.userId??null,i.method??null,i.method??null,i.method??null,i.result??null,i.result??null,i.from??null,i.from??null,i.to??null,i.to??null,i.correlationId??null,i.correlationId??null,i.beforeId??null,i.beforeId??null,i.limit);
     });
 
     // ------------------------------------------------------------ settings & gemini
@@ -2052,7 +2113,7 @@ export class LocalService {
       return { ok: true, taskId: i.taskId, approvalIds, approvedItems: items.length, expiresAt, requiresPerListingBrowserConfirmation: true, note: 'autorização de uso único; a extensão só tenta executar na aba ativa, com conta e ID exatos, e pede confirmação individual.' };
     });
 
-    this.register('task.claimNextPublish', (payload) => {
+    this.register('task.claimNextPublish', (payload,auth) => {
       const i = z.object({ marketplace: z.enum(['mercado_livre','shopee']), accountId: z.string().min(1), externalListingId: z.string().min(1) }).parse(payload ?? {});
       return db.transaction(() => {
         const staleBefore = new Date(Date.now() - 2 * 60_000).toISOString();
@@ -2065,7 +2126,7 @@ export class LocalService {
         }
         db.db.prepare("UPDATE task_publish_approvals SET status='EXPIRED' WHERE status='APPROVED' AND expires_at<=?").run(nowIso());
         db.db.prepare("UPDATE task_items SET status='FAILED',last_error='autorização de publicação expirou' WHERE status='APPROVED_TO_PUBLISH' AND id IN (SELECT item_id FROM task_publish_approvals WHERE status='EXPIRED')");
-        const matches = db.rows<Record<string, any>>(`SELECT a.id approval_id,a.task_id,a.item_id,a.account_id,a.marketplace,a.external_listing_id,
+        const matches = db.rows<Record<string, any>>(`SELECT a.id approval_id,a.task_id,a.item_id,a.account_id,a.marketplace,a.external_listing_id,a.approved_by,
             t.name task_name,t.kind task_kind,t.typing_json,i.listing_id,i.copies,i.title,i.description_additions,
             i.before_title,i.before_description,i.baseline_source_url
           FROM task_publish_approvals a
@@ -2083,6 +2144,10 @@ export class LocalService {
         if (matches.length > 1) return { ambiguous: true };
         const match = matches[0];
         if (!match) return null;
+        const approver=db.row<{role:AccessRole}>('SELECT role FROM users WHERE id=? AND is_active=1',match.approved_by);
+        if(approver?.role!=='super_admin')throw Error('autorização original revogada');
+        if(!auth||auth.role!=='super_admin')throw Error('executor autorizado necessário');
+        reserveOperation(auth,resolveOperationScope(i.accountId,match.listing_id),'PUBLISH',0,match.approval_id);
         const updated = db.db.prepare("UPDATE task_publish_approvals SET status='EXECUTING',execution_started_at=? WHERE id=? AND status='APPROVED'")
           .run(nowIso(), match.approval_id);
         if (Number(updated.changes) !== 1) return null;
@@ -3379,6 +3444,7 @@ export class LocalService {
       const guard=evaluateGuard({action:'change_campaign_budget',actorRole:auth.role,marketplace:{id:account.marketplace,enabled:Boolean(db.row('SELECT id FROM marketplaces WHERE id=? AND enabled=1',account.marketplace))},account:{id:account.id,marketplace:account.marketplace,verified:true,sessionState:'AUTHENTICATED'},listing:null,campaign:{id:i.campaignRef,accountId:account.id},currentState:{dailyBudgetCents:b},financialLimits:limits?{...limits,targetDailyBudgetCents:t}:null,requiredData:{missing:[]},platformRules:{violations:[]},authorization:{approved:true,approvedBy:auth.userId},conflicts:conflict?['execução anterior pendente']:[]});
       if(!guard.allowed)throw Error(guard.blockedReasons.join('; '));
       const id=randomUUID(),token=randomUUID(),now=nowIso(),expiresAt=new Date(Date.now()+120000).toISOString();
+      reserveOperation(auth,resolveOperationScope(i.accountId,undefined,i.campaignRef),'CAMPAIGN',beforeStatus==='PAUSED'&&targetStatus==='ACTIVE'?t:Math.max(0,t-b),id);
       db.db.prepare('INSERT INTO campaign_budget_executions(id,proposal_id,account_id,campaign_ref,before_cents,target_cents,source_path,document_nonce,token_hash,status,created_at,expires_at,updated_at,before_campaign_status,target_campaign_status,before_roas_target,target_roas_target) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(id,i.proposalId,i.accountId,i.campaignRef,b,t,source,i.documentNonce,createHash('sha256').update(token).digest('hex'),'CLAIMED',now,expiresAt,now,beforeStatus??null,targetStatus??null,beforeRoas??null,targetRoas??null);
       this.audit(auth,'CAMPAIGN_BUDGET_CLAIM','campaign_change_proposal',i.proposalId,'CLAIMED','autorização de clique único; expira em dois minutos');
       return {id,token,accountId:i.accountId,campaignRef:i.campaignRef,beforeCents:b,targetCents:t,beforeStatus,targetStatus,beforeRoas,targetRoas,sourcePath:source,documentNonce:i.documentNonce,expiresAt};
@@ -3553,6 +3619,7 @@ export class LocalService {
           requiredData:{missing:[]},platformRules:{violations:[]},authorization:{approved:true,approvedBy:auth.userId},conflicts:[]});
         if(!guard.allowed)throw Error(guard.blockedReasons.join('; '));
         const now=nowIso();
+        reserveOperation(auth,resolveOperationScope(i.accountId,p.listingId),'VARIATION',0,'api:'+i.proposalId);
         db.db.prepare('INSERT INTO listing_api_executions(proposal_id,account_id,listing_id,seller_id,item_id,price_cents,stock,status,started_at,updated_at,action,variation_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
           .run(i.proposalId,i.accountId,p.listingId,sellerId,itemId,p.priceCents,p.stock,'DISPATCHED',now,now,action,targetVariationId);
         this.audit(auth,'VARIATION_API_WRITE','offer_variation_proposal',i.proposalId,'DISPATCHED',action);
@@ -3724,6 +3791,7 @@ export class LocalService {
       if(!guard.allowed)throw Error(guard.blockedReasons.join('; '));
       const id=randomUUID(),token=randomUUID(),now=nowIso(),expiresAt=new Date(Date.now()+120000).toISOString();
       const context={accountId:i.accountId,externalListingId:i.externalListingId,sourcePath:source,documentNonce:i.documentNonce,action:i.action,variationId:i.variationId,variationLabel:i.variationLabel,beforePriceCents:i.beforePriceCents,beforeStock:i.beforeStock};
+      reserveOperation(auth,resolveOperationScope(i.accountId,listing.id),i.action==='DUPLICATE'?'DUPLICATE':'VARIATION',0,id);
       db.db.prepare('INSERT INTO listing_browser_executions(id,proposal_kind,proposal_id,account_id,listing_id,external_listing_id,action,plan_json,context_json,token_hash,status,created_at,expires_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(id,kind,i.proposalId,i.accountId,listing.id,i.externalListingId,i.action,JSON.stringify(plan),JSON.stringify(context),createHash('sha256').update(token).digest('hex'),'CLAIMED',now,expiresAt,now);
       this.audit(auth,'LISTING_BROWSER_CLAIM',table,i.proposalId,'CLAIMED',i.action);
       return {id,token,context,plan,expiresAt};
@@ -4409,7 +4477,10 @@ export class LocalService {
           metrics:{visits:p?.conversion_cro.visits??null,orders:p?.conversion_cro.orders??null,cvrPct:p?.conversion_cro.cvr.value??null,adSpendCents:p?.acquisition_ads.adSpend==null?null:Math.round(p.acquisition_ads.adSpend*100),adRevenueCents:p?.acquisition_ads.adAttributedRevenue==null?null:Math.round(p.acquisition_ads.adAttributedRevenue*100),adClicks:p?.acquisition_ads.adClicks??null,adImpressions:null,roas:p?.acquisition_ads.roas.value??null,stockCoverageDays:p?.operational_health.stockCoverageDays.value??null,units:p?.conversion_cro.units??null,dailySales:p?.operational_health.dailySalesAvg.value??null,contributionCents:contribution,contributionMarginPct:margin,returnRatePct:p?.revenue_profit.returnRate.value??null,keywordCoveragePct:p?.discovery_seo.keywordCoverage??null,attributeCompletenessPct:p?.discovery_seo.attributeCompleteness??null,reviewRating:p?.revenue_profit.reviewRating??null,pendingQuestions:p?.operational_health.pendingQuestions??null},
           externalSeo,returnReasons:reasons.map(r=>r.reason),dataConfidence:k?Math.max(0.1,1-missing.length/24):0,missingData:missing,
         };
-        const recs = runAgents(selected, ctx);
+        const scope=resolveOperationScope(listing.account_id,listing.id);
+        const available=selected.filter(key=>!effectiveScope(scopeRecords(db),{...scope,agentKey:key}).rule.denied.includes('AGENT'));
+        for(const key of available)reserveOperation(auth,{...scope,agentKey:key},'AGENT',0,randomUUID());
+        const recs = runAgents(available, ctx);
         for(const rec of recs){
           const actionKey=createHash('sha256').update(rec.actionProposed).digest('hex');
           const learned=db.row<{id:string;uses:number;success_rate:number|null}>('SELECT id,uses,success_rate FROM validated_playbooks WHERE account_id=? AND agent_key=? AND action_key=? AND observation_status=?',listing.account_id,rec.agentKey,actionKey,'OBSERVED_PATTERN');
@@ -4417,7 +4488,7 @@ export class LocalService {
 if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...e,sourceClass:String(profit!.source_class??'F_USER_INPUT')}));}rec.impactRange=null;}
         const summary = synthesize(recs, ctx);
         const runIds = new Map<AgentKey, string>();
-        for (const key of selected) {
+        for (const key of available) {
           const runId = randomUUID();
           runIds.set(key, runId);
           db.db.prepare('INSERT INTO agent_runs (id,agent_key,account_id,started_at,finished_at,status,trigger) VALUES (?,?,?,?,?,?,?)')
@@ -4429,7 +4500,7 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
           db.db.prepare(`INSERT INTO agent_recommendations (id,agent_run_id,account_id,listing_id,diagnosis,evidence_json,window,facts_json,hypotheses_json,confidence,missing_data_json,impact_range_json,risk,guardrail_metric,action_proposed,alternative,requires_approval,required_permission,verification_criteria,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
             .run(randomUUID(), runId, listing.account_id, listing.id, rec.diagnosis, JSON.stringify(rec.evidence), rec.window, JSON.stringify(rec.facts), JSON.stringify(rec.hypotheses), rec.confidence, JSON.stringify(rec.missingData), rec.impactRange ? JSON.stringify(rec.impactRange) : null, rec.risk, rec.guardrailMetric, rec.actionProposed, rec.alternative, rec.requiresApproval ? 1 : 0, rec.requiredPermission, rec.verificationCriteria, 'PROPOSTA', nowIso());
         }
-        return { listingId:listing.id,accountId:listing.account_id,marketplace:listing.marketplace,missingData:missing,recommendationCount:recs.length,recommendations:recs,director:summary,contextEvidence:{snapshotId:verified?snapshot?.id??null:null,capturedAt:snapshot?.captured_at??null,windowVerified:verified,period:{start,end},realizedProfitId:validProfit?profit?.id??null:null,marginPct:margin,returnReasonGroups:reasons.length,externalSeo} };
+        return { listingId:listing.id,accountId:listing.account_id,marketplace:listing.marketplace,missingData:missing,recommendationCount:recs.length,recommendations:recs,disabledAgents:selected.filter(key=>!available.includes(key)),director:summary,contextEvidence:{snapshotId:verified?snapshot?.id??null:null,capturedAt:snapshot?.captured_at??null,windowVerified:verified,period:{start,end},realizedProfitId:validProfit?profit?.id??null:null,marginPct:margin,returnReasonGroups:reasons.length,externalSeo} };
       });
       this.audit(auth, 'ANALYSIS_RUN', 'analysis', null, 'OK', `${i.mode}: ${analyses.length} anúncios`);
       return { ok: true, mode: i.mode, scope: i.catalogProductId ? 'catalog_product' : i.listingId ? 'listing' : i.accountId ? 'account' : 'all_accounts', catalogProductId: i.catalogProductId ?? null, agents: selected, listingCount: analyses.length, totalMatched: listingRows.length, truncated, limit: requestedLimit,offset,nextOffset:truncated?offset+targets.length:null,analyses };
