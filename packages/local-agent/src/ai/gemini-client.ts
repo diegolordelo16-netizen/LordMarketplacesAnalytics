@@ -202,10 +202,10 @@ export class GeminiClient {
     return this.db.rows("SELECT kind,COUNT(*) hits,COALESCE(SUM(tokens_avoided),0) knownTokensAvoided,COALESCE(SUM(estimated_usd),0) estimatedUsdAvoided,COUNT(tokens_avoided) quantifiedHits FROM ai_cache_savings WHERE at>=? GROUP BY kind",new Date(Date.now()-30*86400000).toISOString());
   }
   private saveVisionCache(input:GeminiCallInput,entry:Credential,text:string,tokensIn:number,tokensOut:number,cost:number,model:string){
-    const key=this.visionCacheKey(input,entry);if(!key)return;
+    const key=this.visionCacheKey(input,entry),accountId=input.accountId;if(!key||!accountId)return;
     this.db.transaction(()=>{
       this.db.db.prepare('DELETE FROM ai_vision_response_cache WHERE created_at<?').run(new Date(Date.now()-86400000).toISOString());
-      this.db.db.prepare('INSERT OR REPLACE INTO ai_vision_response_cache(cache_key,account_id,credential_id,credential_revision,model,diagnosis,tokens_in,tokens_out,cost_usd,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)').run(key,input.accountId,entry.id,this.providers.revision(entry),model,text.trim(),tokensIn,tokensOut,cost,new Date().toISOString());
+      this.db.db.prepare('INSERT OR REPLACE INTO ai_vision_response_cache(cache_key,account_id,credential_id,credential_revision,model,diagnosis,tokens_in,tokens_out,cost_usd,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)').run(key,accountId,entry.id,this.providers.revision(entry),model,text.trim(),tokensIn,tokensOut,cost,new Date().toISOString());
       this.db.db.exec('DELETE FROM ai_vision_response_cache WHERE cache_key IN (SELECT cache_key FROM ai_vision_response_cache ORDER BY created_at DESC,cache_key LIMIT -1 OFFSET 1000)');
     });
   }
