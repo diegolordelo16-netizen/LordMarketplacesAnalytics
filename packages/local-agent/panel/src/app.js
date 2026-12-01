@@ -1514,6 +1514,19 @@ let adsAccount='',adsEnd='',adsOffset=0;
 const CONTENT_FEATURES=[['reverseEngineering','Referências de anúncios'],['coverAudit','Auditoria de capa'],['intent','Intenção de busca'],['attributeSales','Atributos e conversão']];
 const CONTENT_LIMITS=[['days','Dias por janela'],['maxItems','Máximo de itens'],['minReferenceSamples','Amostra mínima da referência'],['maxObservedOrder','Posição máxima observada'],['minImageWidth','Largura mínima (px)'],['minImageHeight','Altura mínima (px)'],['minAspect','Proporção mínima'],['maxAspect','Proporção máxima'],['minLuma','Luminosidade mínima'],['maxLuma','Luminosidade máxima'],['minContrast','Contraste mínimo'],['minListingsPerAttribute','Anúncios mínimos por grupo'],['minVisits','Visitas mínimas']];
 let contentAccount='',contentEnd='';
+const COHORT_LIMITS=[['maxHistoryDays','Histórico máximo (dias)'],['minLookbackDays','Histórico anterior mínimo (dias)'],['followupMonths','Meses de seguimento'],['minCohortCustomers','Compradores mínimos por coorte'],['maxOrders','Máximo de pedidos']];
+let cohortAccount='',cohortOffset=0;
+async function viewCohorts(){
+ const accountId=state.accountId;if(!accountId)return card('Coortes','<p>Selecione uma loja.</p>');
+ if(cohortAccount!==accountId){cohortAccount=accountId;cohortOffset=0;}
+ const cfg=await api('growth.cohorts.get',{accountId}),p=cfg.policy;
+ const config=card('Coortes — política','<div id="cohort-config" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision||'')+'"><label><input id="cohort-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar</label><div class="form-grid">'+COHORT_LIMITS.map(([k,t])=>'<label>'+esc(t)+'<input id="cohort-'+k+'" type="number" step="any" value="'+esc(p[k])+'"></label>').join('')+'</div><button class="btn" data-act="cohort-save">Salvar política</button></div>');
+ const h=await api('growth.cohorts.history',{accountId,offset:cohortOffset,limit:20});
+ const history=card('Histórico agregado','<button class="btn" data-act="cohort-prev" '+(cohortOffset===0?'disabled':'')+'>Anterior</button> <button class="btn" data-act="cohort-next" '+(!h.hasMore?'disabled':'')+'>Próximo</button>'+table(['Data','Usuário','Operação','Registro'],h.rows.map(x=>'<tr><td>'+esc(x.at)+'</td><td>'+esc(x.actor_user_id)+'</td><td>'+esc(x.action)+'</td><td><details><summary>Ver registro</summary><pre>'+esc(JSON.stringify(x.after,null,2))+'</pre></details></td></tr>'),'Sem histórico.'));
+ if(!p.enabled)return config+history;
+ const example=[{orderToken:'a'.repeat(64),buyerToken:'b'.repeat(64),orderedOn:'2025-01-01'}];
+ return config+card('Analisar retenção mensal observada','<div id="cohort-input" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision)+'"><p>Use somente tokens HMAC-SHA256 hexadecimais gerados externamente, com segredo privado por conta e namespaces distintos para pedido/comprador. Não envie segredo, CPF, e-mail, nome, endereço ou identificador original. Inclua todos os pedidos efetivos do histórico declarado, inclusive anteriores à entrada. Primeira compra observada, não necessariamente vitalícia. Entrada deve começar e terminar no primeiro dia do mês UTC. M0 é a base da coorte, não recompra. M1 em diante mede compradores ativos naquele mês, sem acumular. Meses incompletos são censurados. Histórico guarda agregados e digest, não os pedidos.</p><label>Histórico início<input id="cohort-from" type="date"></label><label>Histórico fim exclusivo<input id="cohort-to" type="date"></label><label>Entrada início<input id="cohort-entryFrom" type="date"></label><label>Entrada fim exclusivo<input id="cohort-entryTo" type="date"></label><label>Referência<input id="cohort-reference"></label><label>Método<input id="cohort-method"></label><label>Pedidos em JSON<textarea id="cohort-orders" rows="10" autocomplete="off" spellcheck="false" placeholder="'+esc(JSON.stringify(example,null,2))+'"></textarea></label><label><input id="cohort-complete" type="checkbox"> Confirmei histórico completo no recorte da conta</label><label><input id="cohort-stable" type="checkbox"> Confirmei tokens estáveis e pseudonimizados</label><label><input id="cohort-effective" type="checkbox"> Confirmei pedidos efetivos distintos, excluídos cancelamentos conforme método</label><button class="btn" data-act="cohort-run">Analisar e registrar agregados</button></div>')+'<div id="cohort-result"></div>'+history;
+}
 const REPEAT_LIMITS=[['maxHistoryDays','Histórico máximo (dias)'],['minLookbackDays','Histórico anterior mínimo (dias)'],['followupDays','Prazo de recompra (dias)'],['minEligibleCustomers','Compradores elegíveis mínimos'],['minRepeatPct','Meta interna de recompra (%)'],['maxOrders','Máximo de pedidos']];
 let repeatAccount='',repeatOffset=0;
 async function viewRepeatPurchase(){
@@ -1948,6 +1961,7 @@ const VIEWS = {
   adsIntelligence:{label:'Inteligência Ads',icon:'↗',render:viewAdsIntelligence},
   contentIntelligence:{label:'Inteligência de conteúdo',icon:'◎',render:viewContentIntelligence},
   portfolioMatrix:{label:'Matriz de portfólio',icon:'▦',render:viewPortfolioMatrix},
+  cohorts:{label:'Análise de coortes',icon:'↗',render:viewCohorts},
   repeatPurchase:{label:'Inteligência de recompra',icon:'↗',render:viewRepeatPurchase},
   predictiveHealth:{label:'Saúde comercial preditiva',icon:'↗',render:viewPredictiveHealth},
   immobilizedCapital:{label:'Capital imobilizado',icon:'↗',render:viewImmobilized},
@@ -2133,6 +2147,25 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'cohort-save':async()=>{
+    const e=$('#cohort-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');const policy={enabled:$('#cohort-enabled').checked};
+    for(const [k] of COHORT_LIMITS){const v=$('#cohort-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}
+    if(!confirm('Salvar política?'))return;await api('growth.cohorts.set',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,policy,confirmed:true});await renderView();
+  },
+  'cohort-prev':async()=>{cohortOffset=Math.max(0,cohortOffset-20);await renderView();},
+  'cohort-next':async()=>{cohortOffset+=20;await renderView();},
+  'cohort-run':async()=>{
+    const e=$('#cohort-input'),root=$('#cohort-result');if(!e||!root||e.dataset.account!==state.accountId)throw Error('Loja mudou');const v=k=>$('#cohort-'+k).value.trim();
+    if(!$('#cohort-complete').checked||!$('#cohort-stable').checked||!$('#cohort-effective').checked)throw Error('Confirme as premissas');
+    const input={from:v('from'),to:v('to'),entryFrom:v('entryFrom'),entryTo:v('entryTo'),reference:v('reference'),method:v('method'),orders:JSON.parse(v('orders')),completeConfirmed:true,stablePseudonymsConfirmed:true,effectiveOrdersConfirmed:true};
+    if(!confirm('Registrar apenas agregados e autoria?'))return;
+    const r=await api('growth.cohorts.run',{accountId:e.dataset.account,expectedRevision:e.dataset.revision,input,confirmed:true});
+    if(!root.isConnected||e.dataset.account!==state.accountId)return;
+    $('#cohort-orders').value='';
+    const f=v=>v===null||v===undefined?'—':num(v,2);
+    const headers=['Coorte UTC','Base',...Array.from({length:r.followupMonths+1},(_,k)=>'M'+k)];
+    root.innerHTML=card('Retenção mensal por coorte','<p>M0 é o tamanho da coorte (100%). M1+ é atividade no mês, não acumulada. — = amostra insuficiente ou mês não encerrado.</p>'+table(headers,r.rows.map(x=>'<tr><td>'+esc(x.cohortMonth)+'</td><td>'+f(x.cohortSize)+'</td>'+x.cells.map(c=>'<td title="'+esc(c.status)+'">'+(c.retentionPct===null?'—':f(c.retentionPct)+'%')+'</td>').join('')+'</tr>'),'Sem coortes.')+'<details><summary>Agregados, censura e referência</summary><pre>'+esc(JSON.stringify(r,null,2))+'</pre></details>');
+  },
   'repeat-save':async()=>{
     const e=$('#repeat-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');const policy={enabled:$('#repeat-enabled').checked};
     for(const [k] of REPEAT_LIMITS){const v=$('#repeat-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}
