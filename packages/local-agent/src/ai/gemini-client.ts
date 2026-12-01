@@ -5,6 +5,7 @@
  */
 import type { LocalDatabase } from '../db/database';
 import type { SecretStore } from '../security/secrets';
+import { effectiveAiLimits,readAiLimits } from '../control/ai-limits';
 
 export const GEMINI_MODELS = {
   fast: 'gemini-2.5-flash',
@@ -146,7 +147,12 @@ export class GeminiClient {
 
   private async callOnce(input:GeminiCallInput):Promise<GeminiCallResult>{
     const started = Date.now();
-    const budget = { ...DEFAULT_BUDGET, ...input.budget };
+    const configured=effectiveAiLimits(this.db,input.accountId);
+    if(!configured.enabled)return {ok:false,errorCode:'BUDGET_EXCEEDED',message:'IA externa desativada pela política.',pauseExternal:true};
+    const requested={...DEFAULT_BUDGET,...input.budget};
+    const budget={maxInputTokens:Math.min(requested.maxInputTokens,configured.maxInputTokens),maxOutputTokens:Math.min(requested.maxOutputTokens,configured.maxOutputTokens),dailyCostLimitUsd:Math.min(requested.dailyCostLimitUsd,configured.dailyCostLimitUsd)};
+    if(!Number.isSafeInteger(budget.maxInputTokens)||budget.maxInputTokens<1||!Number.isSafeInteger(budget.maxOutputTokens)||budget.maxOutputTokens<1)return {ok:false,errorCode:'BUDGET_EXCEEDED',message:'limites de tokens inválidos',pauseExternal:true};
+    if(input.agentKey==='workspace.debate'&&configured.model)input={...input,model:configured.model};
 
     const apiKey = this.secrets.get(GEMINI_KEY_NAME);
     if (!apiKey) {
@@ -168,10 +174,15 @@ export class GeminiClient {
       };
     }
 
+    const since=new Date(Date.now()-86400000).toISOString();
+    const tokens=(accountId?:string)=>this.db.row<{n:number}>('SELECT COALESCE(SUM(tokens_in+tokens_out),0) n FROM gemini_usage WHERE at>=? AND (? IS NULL OR account_id=?)',since,accountId??null,accountId??null)?.n??0;
+    const global=readAiLimits(this.db).limits;
+    const reservedTokens=estimatedIn+budget.maxOutputTokens;
+    if(tokens()+reservedTokens>global.dailyTokenLimit||(input.accountId&&tokens(input.accountId)+reservedTokens>configured.dailyTokenLimit))return {ok:false,errorCode:'BUDGET_EXCEEDED',message:'limite acumulado estimado de tokens atingido',pauseExternal:true};
     const price = PRICE_TABLE[input.model] ?? PRICE_TABLE['gemini-2.5-flash']!;
     const estimatedCost =
       (estimatedIn / 1_000_000) * price.input + (budget.maxOutputTokens / 1_000_000) * price.output;
-    if (!Number.isFinite(budget.dailyCostLimitUsd)||budget.dailyCostLimitUsd<=0||this.spentTodayUsd() + estimatedCost > budget.dailyCostLimitUsd||this.spentTodayUsd(input.accountId)+estimatedCost>budget.dailyCostLimitUsd) {
+    if (!Number.isFinite(budget.dailyCostLimitUsd)||budget.dailyCostLimitUsd<=0||this.spentTodayUsd() + estimatedCost > Math.min(requested.dailyCostLimitUsd,global.dailyCostLimitUsd)||this.spentTodayUsd(input.accountId)+estimatedCost>budget.dailyCostLimitUsd) {
       return {
         ok: false,
         errorCode: 'BUDGET_EXCEEDED',
