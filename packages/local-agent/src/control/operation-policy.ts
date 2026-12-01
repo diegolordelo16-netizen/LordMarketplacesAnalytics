@@ -18,5 +18,5 @@ export const STOPPED_METHODS=new Set([
  'competitor.search','competitor.reanalyze','competitor.searchPlan',
 ]);
 export function effectivePermission(role:AccessRole,denied:readonly Permission[],permission:Permission):boolean{
- return roleHasPermission(role,permission)&&!denied.includes(permission);
+ return roleHasPermission(role,permission)&&(role==='super_admin'||!denied.includes(permission));
 }
