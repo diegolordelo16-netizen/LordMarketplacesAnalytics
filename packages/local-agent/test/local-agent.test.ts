@@ -7,6 +7,7 @@ import { TaskScheduler } from '../src/scheduler/task-scheduler';
 import { SecretStore, hashPassword, loadMachineSecret } from '../src/security/secrets';
 import { GeminiClient } from '../src/ai/gemini-client';
 import {chatProviderTransport,retryAfterDelay,type Credential} from '../src/ai/provider-pool';
+import {parseModelCatalog,discoverModels} from '../src/ai/model-catalog';
 import {renderVisionImage} from '../src/ai/vision-image';
 import { KnowledgeBase } from '../src/ai/knowledge-base';
 import { AutoUpgradeEngine, applyUnifiedDiff, extractTargetPaths, validatePatchSyntax } from '../src/ai/auto-upgrade';
@@ -4313,4 +4314,62 @@ it('credential editing keeps the original key if omitted and rejects unsafe iden
  expect((await call('ai.providers.update',{id,patch:{quotaGroup:'changed'},confirmed:true})).ok).toBe(false);
  expect((await call('ai.providers.routing.set',{adaptive:true,minimumSamples:5,confirmed:true})).ok).toBe(true);
  expect((await call('ai.providers.overview',{})).result).toMatchObject({policy:{adaptive:true,minimumSamples:5}});
+});
+
+
+it('catalog discovery identifies only explicit zero price multimodal models and rejects unknown billing',async()=>{
+ const payload={data:[
+ {id:'vendor/free:free',architecture:{input_modalities:['text','image'],output_modalities:['text']},pricing:{prompt:'0',completion:'0',image:'0'}},
+ {id:'vendor/paid:free',architecture:{input_modalities:['text','image'],output_modalities:['text']},pricing:{prompt:'0',completion:'0',image:'0.01'}},
+ {id:'vendor/unknown:free',architecture:{input_modalities:['text'],output_modalities:['text']},pricing:{prompt:'0'}},
+ {id:'vendor/image:free',architecture:{input_modalities:['text'],output_modalities:['image']},pricing:{prompt:'0',completion:'0'}}
+ ]};
+ const models=parseModelCatalog('openrouter',payload);expect(models.filter(m=>m.priceClass==='FREE_MODEL')).toEqual([{id:'vendor/free:free',text:true,vision:true,priceClass:'FREE_MODEL'}]);
+ expect(parseModelCatalog('gemini',{models:[{name:'models/gemini-test',supportedGenerationMethods:['generateContent']}]})).toEqual([{id:'gemini-test',text:true,vision:null,priceClass:'ACCOUNT_DEPENDENT'}]);
+ const c=new GeminiClient(db,new SecretStore(db,join(dir,'catalog-403')));
+ const id=c.providers.add({...poolInput('catalog-test-key-123456','catalog'),provider:'openrouter',model:'vendor/old:free',inputPrice:0,outputPrice:0});
+ const fetcher=vi.fn(async()=>new Response(JSON.stringify(payload),{status:200}));
+ const e=c.providers.entries().find(x=>x.id===id)!;
+ expect(await discoverModels(e,fetcher as unknown as typeof fetch)).toMatchObject({status:'OK'});
+ expect(fetcher).toHaveBeenCalledWith('https://openrouter.ai/api/v1/models',expect.objectContaining({method:'GET',redirect:'error'}));
+ expect(await c.providers.refreshCatalog(id,fetcher as unknown as typeof fetch)).toMatchObject({status:'OK',stale:false});
+ await expect(c.providers.refreshCatalog(id,fetcher as unknown as typeof fetch)).rejects.toThrow('recentemente');
+ expect(()=>c.providers.useFreeModel(id,'vendor/paid:free')).toThrow();
+ c.providers.useFreeModel(id,'vendor/free:free');expect(c.providers.entries().find(x=>x.id===id)?.model).toBe('vendor/free:free');
+ expect(c.providers.overview().find(x=>x.id===id)?.catalog.status).toBe('UNTESTED');
+});
+it('vision cache is exact, scoped and counts avoided usage without new provider attempts',async()=>{
+ let calls=0;
+ const c=new GeminiClient(db,new SecretStore(db,join(dir,'cache-403')),async({body})=>{calls++;expect(body).toMatchObject({generationConfig:{maxOutputTokens:64}});return {ok:true,status:200,json:{candidates:[{content:{parts:[{text:'TABLE_LAYOUT_CHANGED'}]}}],usageMetadata:{promptTokenCount:50,candidatesTokenCount:5}}};});
+ c.providers.add(poolInput('vision-cache-fixture-key-1234'));
+ const input={agentKey:'capture.vision',accountId:'cache-a',model:'gemini-2.5-flash-lite' as const,systemPrompt:'s',userContent:'u',visionPng:renderVisionImage([]),temperature:0,visionCacheScope:'scope-a'};
+ seedImportAccount('cache-a');seedImportAccount('cache-b');
+ expect(await c.call(input)).toMatchObject({ok:true,text:'TABLE_LAYOUT_CHANGED'});
+ expect(await c.call(input)).toMatchObject({ok:true,cached:true,tokensIn:0,tokensOut:0,costUsd:0});expect(calls).toBe(1);
+ expect(c.savings()).toContainEqual(expect.objectContaining({kind:'EXACT_VISION',hits:1,knownTokensAvoided:55,quantifiedHits:1}));
+ expect(await c.call({...input,accountId:'cache-b'})).toMatchObject({ok:true});expect(calls).toBe(2);
+ expect(await c.call({...input,visionCacheScope:'scope-b'})).toMatchObject({ok:true});expect(calls).toBe(3);
+ expect(db.row('SELECT COUNT(*) n FROM ai_provider_attempts')).toMatchObject({n:3});
+});
+it('invalid visual answers are recorded and never cached or repeated automatically',async()=>{
+ let calls=0;
+ const c=new GeminiClient(db,new SecretStore(db,join(dir,'quality-403')),async()=>{calls++;return {ok:true,status:200,json:{candidates:[{content:{parts:[{text:'Unrecognized advice'}]}}]}};});
+ c.providers.add(poolInput('invalid-vision-fixture-key-1234'));
+ seedImportAccount('invalid-a');
+ const input={agentKey:'capture.vision',accountId:'invalid-a',model:'gemini-2.5-flash-lite' as const,systemPrompt:'s',userContent:'u',visionPng:renderVisionImage([]),temperature:0,visionCacheScope:'scope'};
+ expect(await c.call(input)).toMatchObject({ok:false,errorCode:'EMPTY_RESPONSE'});expect(calls).toBe(1);
+ expect(db.row('SELECT quality,status FROM ai_provider_attempts')).toMatchObject({quality:'INVALID',status:'EMPTY_RESPONSE'});
+ expect(db.row('SELECT COUNT(*) n FROM ai_vision_response_cache')).toMatchObject({n:0});
+});
+it('network cooldown only affects subsequent calls and permits recovery after expiry',async()=>{
+ let calls=0,healthy=false;
+ const c=new GeminiClient(db,new SecretStore(db,join(dir,'recover-403')),async()=>{calls++;if(!healthy)throw Error('network');return {ok:true,status:200,json:{candidates:[{content:{parts:[{text:'OK'}]}}]}};});
+ const id=c.providers.add(poolInput('network-recover-fixture-key-1234'));
+ const input={agentKey:'network-recovery',model:'gemini-2.5-flash' as const,systemPrompt:'s',userContent:'u'};
+ expect(await c.call(input)).toMatchObject({ok:false,errorCode:'NETWORK'});
+ expect(await c.call(input)).toMatchObject({ok:false,errorCode:'NETWORK'});expect(calls).toBe(2);
+ expect(c.providers.overview().find(x=>x.id===id)?.availability).toBe('COOLDOWN');
+ expect(await c.call(input)).toMatchObject({ok:false,errorCode:'RATE_LIMIT'});expect(calls).toBe(2);
+ db.db.prepare("UPDATE settings SET value_json='0' WHERE key LIKE 'lord_control:ai_quota:%'").run();healthy=true;
+ expect(await c.call(input)).toMatchObject({ok:true});expect(calls).toBe(3);
 });
