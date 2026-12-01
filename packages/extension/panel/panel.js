@@ -480,6 +480,19 @@ async function toggleUserActive(row, button) {
   await loadUsers();
 }
 
+async function confirmSelectedSeller(){
+ const accountId=$('sync-account').value,out=$('discover-out');
+ if(!accountId){out.textContent='Selecione a loja detectada.';return;}
+ const r=await call('account.list',{});
+ const a=r?.result?.find?.(a=>a.id===accountId&&a.is_active);
+ if(!a){out.textContent='Conta indisponível.';return;}
+ if(a.verified_by_user){out.textContent='Loja já confirmada. Configure o Gemini na seção de diagnóstico visual.';return;}
+ if(!confirm('Confirma que a loja '+a.display_name+' pertence à sua operação?'))return;
+ const saved=await call('account.confirmDetected',{accountId,confirmed:true});
+ out.textContent=saved?.ok?'Loja confirmada. Ative o diagnóstico visual e o fallback API Gemini se desejar.':saved?.error?.message||'Confirmação não concluída.';
+ await loadSyncAccounts();
+}
+document.addEventListener('click',e=>{if(e.target.closest?.('#confirm-detected-seller'))void confirmSelectedSeller();});
 async function loadSyncAccounts() {
   const select = $('sync-account'); if (!select) return;
   const response = await call('account.list', {});
@@ -489,7 +502,7 @@ async function loadSyncAccounts() {
   if (!active.length) { const option = document.createElement('option'); option.value = ''; option.textContent = 'Nenhuma conta ativa cadastrada'; select.append(option); return; }
   for (const account of active) {
     const option = document.createElement('option'); option.value = account.id;
-    option.textContent = `${MP_LABEL[account.marketplace] || account.marketplace} · ${account.display_name}`; select.append(option);
+    option.textContent = `${MP_LABEL[account.marketplace] || account.marketplace} · ${account.display_name}${account.verified_by_user?'':' · confirmar'}`; select.append(option);
   }
 }
 
