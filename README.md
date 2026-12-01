@@ -1,4 +1,4 @@
-# Marketplace Intelligence & Autonomous Operations — 3.24.28 candidata
+# Marketplace Intelligence & Autonomous Operations — 4.0.0 candidata
 
 Plataforma Local First para inteligência e operação de marketplaces. A candidata 3.24.28 acrescenta inteligência regional com demanda observada, vendas, margem e cobertura reconciliada. Atualize a extensão junto com o serviço: a publicação assistida exige o novo protocolo de revalidação. Consulte [Growth](docs/LORD-GROWTH-ROADMAP.md) e [Control Center](docs/LORD-GROWTH-CONTROL-CENTER.md). A entrega A/B continua incremental.
 
@@ -53,3 +53,12 @@ CSV UTF-8 ou XLSX (primeira planilha), cabeçalhos exatos orderToken,buyerToken,
 
 ### Captura e Gemini web assistido
 A captura sem dados em áreas comerciais reconhecidas pode preparar uma imagem estrutural sem textos, após ativação por administrador para loja confirmada. Screenshot original opcional com activeTab e revisão local; não compartilhe dados pessoais ou informações não autorizadas. Copiar imagem abre Gemini web; operador cola, envia e registra classificação confirmada. Memória por loja/origem/tipo/hash da estrutura, 100 padrões, validade 30 dias, sem armazenar imagens. Não altera seletores nem aprende métricas automaticamente. A API existente continua disponível para análises textuais; fallback visual via API não incluído.
+
+### Diagnóstico automático Gemini Web (experimental, candidato)
+Uma autorização explícita por loja e uma permissão opcional do navegador habilitam a consulta automática no fallback da captura manual. Envia apenas PNG gerado de geometria e categorias fixas, nunca pixels da tela original. Limites locais: cinco tentativas por 24h e uma por 10 minutos; resultados válidos são categorizados e auditados como GEMINI_WEB. A interface é variável: se anexo, botão ou resposta não forem reconhecidos, para sem tentar reenviar. Login/CAPTCHA não são automatizados. Não implementa fallback visual API, autoaprendizado de seletores ou captura automática em todas as rotas nesta etapa. Requer homologação em sessão real do Gemini.
+
+### Descoberta de contas e varredura
+No painel da extensão, selecione todos os marketplaces com abas abertas ou um marketplace específico. Detectar lojas registra a identidade local visível sem ID digitado; Detectar e varrer cria lotes de leitura por conta. O modo específico abre o portal do vendedor se não houver aba correspondente. Duas observações concordantes, origem exata e ausência de login/desafio são exigidas. O identificador é o hash local já usado pelo extrator, não um ID oficial; colisões ou divergência de nome conhecido bloqueiam a coleta. Confirmação administrativa continua necessária para funções privilegiadas. Contas não são trocadas nem credenciais coletadas.
+
+### 4.0.0 — identificação de vendedor e painel
+ID de vendedor observado somente em rótulos explícitos e visíveis, sem substituir chaves locais. Associação conflitante é bloqueada; ausência de ID é exibida como não observado. Os seletores são conservadores e precisam de homologação em sessões reais. O build agora valida a sintaxe do JavaScript da extensão. Layout anterior preservado com resumo de contas e formulário manual recolhido.

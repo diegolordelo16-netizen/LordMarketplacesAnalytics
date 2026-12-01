@@ -5,6 +5,7 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { Script } from 'node:vm';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const src = join(root, 'packages/extension');
@@ -28,6 +29,11 @@ const missing = referenced.filter((rel) => !existsSync(join(src, rel)));
 if (missing.length) {
   console.error(`ERRO: arquivos citados no manifest não existem: ${missing.join(', ')}`);
   process.exit(1);
+}
+
+// Fail the build if any browser script has invalid syntax.
+for(const file of [...new Set([...referenced.filter(rel=>rel.endsWith('.js')),'panel/panel.js'])]){
+  new Script(readFileSync(join(src,file),'utf8'),{filename:file});
 }
 
 // O service worker é um arquivo solto na raiz da extensão: sem esta cópia o

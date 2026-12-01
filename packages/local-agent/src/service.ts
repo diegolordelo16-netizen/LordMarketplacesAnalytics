@@ -160,6 +160,7 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'gemini.clearKey': 'manage_gemini_key',
   'account.upsert': 'manage_accounts',
   'account.list': 'view_reports',
+  'account.observeSellerId': 'manage_accounts',
   'account.setActive': 'manage_accounts',
   'account.confirmDetected': 'manage_accounts',
   'user.list': 'manage_users',
@@ -1241,11 +1242,24 @@ export class LocalService {
     });
 
     this.register('account.list', () =>
-      db.rows<{ id: string; marketplace: string; display_name: string; verified_by_user: number; detection_confidence: number; is_active: number }>(
-        'SELECT id, marketplace, display_name, verified_by_user, detection_confidence, is_active FROM accounts ORDER BY marketplace, display_name',
+      db.rows<{ id: string; marketplace: string; display_name: string; handle: string|null; official_seller_id: string|null; verified_by_user: number; detection_confidence: number; is_active: number }>(
+        "SELECT a.id,a.marketplace,a.display_name,a.handle,a.verified_by_user,a.detection_confidence,a.is_active,json_extract(s.value_json,'$.officialSellerId') AS official_seller_id FROM accounts a LEFT JOIN settings s ON s.key='seller_identity:'||a.id ORDER BY a.marketplace,a.display_name",
       ),
     );
 
+    this.register('account.observeSellerId',(payload,auth)=>db.transaction(()=>{
+      if(!auth)throw Error('usuário autenticado necessário');
+      const i=z.object({accountId:z.string().min(1).max(256),marketplace:z.enum(['mercado_livre','shopee','amazon']),officialSellerId:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{2,63}$/),origin:z.string().url()}).strict().parse(payload);
+      const allowed={mercado_livre:'https://vendedores.mercadolivre.com.br',shopee:'https://seller.shopee.com.br',amazon:'https://sellercentral.amazon.com.br'};
+      if(i.origin!==allowed[i.marketplace]||!i.accountId.startsWith(i.marketplace+':ui:')||!db.row('SELECT id FROM accounts WHERE id=? AND marketplace=? AND is_active=1',i.accountId,i.marketplace))throw Error('origem ou conta não autorizada');
+      const key='seller_identity:'+i.accountId;
+      const prior=db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?',key);
+      if(prior&&JSON.parse(prior.value_json).officialSellerId!==i.officialSellerId)throw Error('ID oficial mudou; associação bloqueada');
+      const duplicate=db.row("SELECT a.id FROM accounts a JOIN settings s ON s.key='seller_identity:'||a.id WHERE a.marketplace=? AND a.id<>? AND json_extract(s.value_json,'$.officialSellerId')=?",i.marketplace,i.accountId,i.officialSellerId);
+      if(duplicate)throw Error('ID oficial já associado a outra conta');
+      if(!prior){const after={officialSellerId:i.officialSellerId,origin:i.origin,source:'VISIBLE_LABEL'};saveControlSetting(key,after,auth.userId);controlRevision(auth,'ACCOUNT_SELLER_ID_OBSERVED','account',i.accountId,null,after,i.accountId);}
+      return {ok:true,officialSellerId:i.officialSellerId};
+    }));
     this.register('account.confirmDetected', (payload, auth) => {
       const { accountId } = z.object({ accountId: z.string().min(1).max(256), confirmed: z.literal(true) }).strict().parse(payload);
       const changed = db.db.prepare('UPDATE accounts SET verified_by_user = 1, updated_at = ? WHERE id = ? AND is_active = 1 AND verified_by_user = 0')
@@ -1424,7 +1438,7 @@ export class LocalService {
     const visionPolicyKey=(accountId:string)=>'lord_control:vision_web:'+JSON.stringify(accountId);
     const visionPolicy=(accountId:string)=>{
       const row=db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?',visionPolicyKey(accountId));
-      return row?z.object({revision:z.string().uuid(),enabled:z.boolean()}).strict().parse(JSON.parse(row.value_json)):{revision:null,enabled:false};
+      return row?z.object({revision:z.string().uuid(),enabled:z.boolean(),automatic:z.boolean().default(false)}).strict().parse(JSON.parse(row.value_json)):{revision:null,enabled:false,automatic:false};
     };
     const visionContext=navigationContext.extend({layoutHash:z.string().regex(/^[a-f0-9]{64}$/),pageKind:z.enum(['seller_dashboard','seller_listings','seller_ads','seller_inventory'])});
     const visionDiagnosis=z.enum(['TABLE_LAYOUT_CHANGED','LABELS_CHANGED','CHART_ONLY','EMPTY_OR_LOADING','UNSUPPORTED_LAYOUT']);
@@ -1433,21 +1447,22 @@ export class LocalService {
     this.register('capture.vision.get',payload=>{const i=navigationContext.strict().parse(payload);navigationAccount(i);return visionPolicy(i.accountId);});
     this.register('capture.vision.set',(payload,auth)=>db.transaction(()=>{
       if(auth?.role!=='super_admin')throw Error('super_admin necessário');
-      const i=navigationContext.extend({expectedRevision:z.string().uuid().nullable(),enabled:z.boolean(),confirmed:z.literal(true)}).strict().parse(payload);
+      const i=navigationContext.extend({expectedRevision:z.string().uuid().nullable(),enabled:z.boolean(),automatic:z.boolean().optional(),confirmed:z.literal(true)}).strict().parse(payload);
       navigationAccount(i);const before=visionPolicy(i.accountId);
       if(before.revision!==i.expectedRevision)throw Error('revisão alterada');
-      const after={revision:randomUUID(),enabled:i.enabled};saveControlSetting(visionPolicyKey(i.accountId),after,auth.userId);
+      const after={revision:randomUUID(),enabled:i.enabled,automatic:i.enabled&&(i.automatic??false)};saveControlSetting(visionPolicyKey(i.accountId),after,auth.userId);
       controlRevision(auth,'CAPTURE_VISION_POLICY','account',i.accountId,before,after,i.accountId);return after;
     }));
     this.register('capture.vision.lookup',payload=>{
       const i=visionContext.strict().parse(payload);navigationAccount(i);
       if(!visionPolicy(i.accountId).enabled||this.readEmergency().paused)return {enabled:false,diagnosis:null};
       const row=db.row<{value_json:string;updated_at:string}>('SELECT value_json,updated_at FROM settings WHERE key=?',visionMemoryKey(i));
-      return {enabled:true,diagnosis:row&&Date.now()-Date.parse(row.updated_at)<=30*86400000?visionDiagnosis.parse(JSON.parse(row.value_json)):null};
+      return {enabled:true,automatic:visionPolicy(i.accountId).automatic&&effectiveAiLimits(db,i.accountId).enabled,diagnosis:row&&Date.now()-Date.parse(row.updated_at)<=30*86400000?visionDiagnosis.parse(JSON.parse(row.value_json)):null};
     });
     this.register('capture.vision.remember',(payload,auth)=>db.transaction(()=>{
       if(!auth)throw Error('usuário autenticado necessário');
-      const i=visionContext.extend({diagnosis:visionDiagnosis,confirmed:z.literal(true)}).strict().parse(payload);navigationAccount(i);
+      const i=visionContext.extend({diagnosis:visionDiagnosis,confirmed:z.boolean(),source:z.enum(['OPERATOR_CONFIRMED','GEMINI_WEB']).default('OPERATOR_CONFIRMED')}).strict().parse(payload);navigationAccount(i);
+      if(i.source==='OPERATOR_CONFIRMED'?!i.confirmed:i.confirmed||!visionPolicy(i.accountId).automatic||!effectiveAiLimits(db,i.accountId).enabled)throw Error('autorização de diagnóstico inválida');
       if(!visionPolicy(i.accountId).enabled||this.readEmergency().paused)throw Error('diagnóstico visual desativado ou parada ativa');
       const key=visionMemoryKey(i),prefix=visionPrefix(i.accountId);
       const prior=db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?',key);
@@ -1456,7 +1471,7 @@ export class LocalService {
         if(oldest)db.db.prepare('DELETE FROM settings WHERE key=?').run(oldest.key);
       }
       saveControlSetting(key,i.diagnosis,auth.userId);
-      controlRevision(auth,'CAPTURE_VISION_REMEMBER','account',i.accountId,prior?JSON.parse(prior.value_json):null,{pageKind:i.pageKind,layoutHash:i.layoutHash,diagnosis:i.diagnosis,source:'OPERATOR_CONFIRMED'},i.accountId);
+      controlRevision(auth,'CAPTURE_VISION_REMEMBER','account',i.accountId,prior?JSON.parse(prior.value_json):null,{pageKind:i.pageKind,layoutHash:i.layoutHash,diagnosis:i.diagnosis,source:i.source},i.accountId);
       return {ok:true,diagnosis:i.diagnosis};
     }));
     this.register('navigation.observe',(payload,auth)=>{

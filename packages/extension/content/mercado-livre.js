@@ -874,6 +874,7 @@
         marketplace: 'mercado_livre',
         pageKind: currentKind,
         ...visibleAccountIdentity(),
+        officialSellerId:window.MI_DOM.visibleOfficialSellerId?.(document,'mercado_livre')??null,
         url: location.href,
         loginRequired: currentKind === 'login' || Boolean(document.querySelector('input[type="password"], form[action*="login"], form[action*="signin"]')),
         challenge: window.MI_DOM.hasChallenge(document),

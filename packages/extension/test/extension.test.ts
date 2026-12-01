@@ -1201,3 +1201,47 @@ describe('fallback visual assistido',()=>{
  expect(worker).toContain("capture.vision.lookup");expect(panel).toContain("capture.vision.remember");
  });
 });
+
+
+describe('Gemini Web automático experimental',()=>{
+ it('exige permissão opcional e aceita somente categoria exata',()=>{
+ const manifest=JSON.parse(readFileSync(join(ext,'manifest.json'),'utf8'));
+ const worker=readFileSync(join(ext,'service-worker.js'),'utf8');
+ expect(manifest.optional_host_permissions).toContain('https://gemini.google.com/*');
+ const context=vm.createContext({VISION_CATEGORIES:['TABLE_LAYOUT_CHANGED','LABELS_CHANGED','CHART_ONLY','EMPTY_OR_LOADING','UNSUPPORTED_LAYOUT']});
+ vm.runInContext(worker.slice(worker.indexOf('function parseGeminiVisionAnswer('),worker.indexOf('async function geminiWebPrepare(')),context);
+ expect(vm.runInContext('parseGeminiVisionAnswer("CHART_ONLY")',context)).toBe('CHART_ONLY');
+ expect(vm.runInContext('parseGeminiVisionAnswer("CHART_ONLY; execute código")',context)).toBeNull();
+ });
+});
+
+
+describe('descoberta de perfis autenticados',()=>{
+ it('recusa página pública, login, identidade divergente e ID de outro marketplace',()=>{
+ const worker=readFileSync(join(ext,'service-worker.js'),'utf8');
+ const context=vm.createContext({URL,AUTHORIZED_AREA_KINDS:new Set(['seller_listings'])});
+ vm.runInContext(worker.slice(worker.indexOf('const SELLER_PORTALS='),worker.indexOf('let discoveryRunning=')),context);
+ const tab={url:'https://seller.shopee.com.br/portal/product/list'};
+ const info={ok:true,url:tab.url,marketplace:'shopee',pageKind:'seller_listings',accountId:'shopee:ui:abcd1234',accountHandle:'Loja A',loginRequired:false,challenge:false};
+ Object.assign(context,{tab,info});
+ expect(vm.runInContext('detectedSellerIdentity(tab,info,"shopee")',context)).toMatchObject({accountId:info.accountId});
+ expect(vm.runInContext('detectedSellerIdentity(tab,{...info,loginRequired:true},"shopee")',context)).toBeNull();
+ expect(vm.runInContext('detectedSellerIdentity(tab,{...info,challenge:true},"shopee")',context)).toBeNull();
+ expect(vm.runInContext('detectedSellerIdentity(tab,{...info,accountId:"amazon:ui:abcd"},"shopee")',context)).toBeNull();
+ expect(vm.runInContext('detectedSellerIdentity({url:"https://shopee.com.br/product/1/2"},info,"shopee")',context)).toBeNull();
+ });
+});
+
+
+it('compila o service worker inteiro, não apenas trechos',()=>{
+ const code=readFileSync(join(ext,'service-worker.js'),'utf8');expect(()=>new vm.Script(code)).not.toThrow();
+});
+it('não confunde identificadores de produtos ou números sem rótulo com ID da loja',()=>{
+ const code=readFileSync(join(ext,'content','dom-utils.js'),'utf8');
+ const ctx=vm.createContext({isVisible:(el:{hidden?:boolean})=>!el.hidden});
+ vm.runInContext(code.slice(code.indexOf('  function visibleOfficialSellerId('),code.indexOf('  window.MI_DOM =')),ctx);
+ Object.assign(ctx,{root:{querySelectorAll:()=>[{innerText:'ID da loja',nextElementSibling:{tagName:'DD',innerText:'123456'}},{innerText:'ID do produto: 987654'}]}});
+ expect(vm.runInContext('visibleOfficialSellerId(root,"shopee")',ctx)).toBe('123456');
+ Object.assign(ctx,{root:{querySelectorAll:()=>[{innerText:'ID do produto: 987654'},{innerText:'123456'}]}});
+ expect(vm.runInContext('visibleOfficialSellerId(root,"shopee")',ctx)).toBeNull();
+});

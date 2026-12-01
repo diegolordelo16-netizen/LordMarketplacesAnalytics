@@ -12,7 +12,7 @@
         <span class="dot" id="status-dot" aria-hidden="true"></span>
         <strong>Marketplace Intelligence</strong>
       </div>
-      <span class="version" id="version">v3.24.28</span>
+      <span class="version" id="version">v4.0.0</span>
     </header>
 
     <section class="card">
@@ -34,8 +34,9 @@
 
     <section class="card">
       <h2>Gemini — diagnóstico visual</h2>
-      <p class="hint">Prioridade Gemini web. Ative para a loja confirmada. Falha sem dados prepara imagem estrutural. Screenshot original exige revisão; nenhuma imagem é enviada automaticamente.</p>
+      <p class="hint">Prioridade Gemini web. Ative para a loja confirmada. Falha sem dados prepara imagem estrutural. No modo automático experimental, somente mapas geométricos sem textos são enviados; screenshot original continua exigindo revisão.</p>
       <button id="vision-enable">Ativar / desativar nesta loja</button>
+      <button id="vision-auto">Ativar / desativar consulta automática (experimental)</button>
       <div id="vision-work" hidden>
         <p id="vision-status" role="status"></p>
         <canvas id="vision-map" width="640" height="360" style="width:100%;height:auto"></canvas>
@@ -110,6 +111,10 @@
 
     <section class="card">
       <h2>Central de sincronização</h2>
+      <label for="discover-market">Identificação automática de lojas</label>
+      <select id="discover-market"><option value="ALL">Todos os marketplaces em abas abertas</option><option value="mercado_livre">Mercado Livre</option><option value="shopee">Shopee</option><option value="amazon">Amazon</option></select>
+      <div class="actions"><button id="discover-accounts">Detectar lojas</button><button id="discover-scan" class="primary">Detectar e varrer</button></div>
+      <p class="hint" id="discover-out" role="status">Identifica o nome visível da loja sem digitar ID. Para um marketplace específico, abre o painel do vendedor se nenhuma aba estiver aberta. Não troca sessões.</p>
       <label class="field-label" for="sync-scope">Escopo</label>
       <select id="sync-scope">
         <option value="ALL_ACTIVE_ACCOUNTS">Todas as contas ativas</option>

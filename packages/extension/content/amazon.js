@@ -222,6 +222,7 @@
         marketplace: 'amazon',
         pageKind,
         ...visibleAccountIdentity(),
+        officialSellerId:window.MI_DOM.visibleOfficialSellerId?.(document,'amazon')??null,
         url: location.href,
         loginRequired: challengeDetected() || pageKind === 'login',
         challenge: window.MI_DOM.hasChallenge(document),

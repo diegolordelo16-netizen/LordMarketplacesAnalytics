@@ -679,5 +679,28 @@
     }
     return {points,incomplete};
   }
-  window.MI_DOM = { visibleChartPoints, restoreVisibleFilters, observedReputation, collectVirtualizedListings, collectVirtualizedFeedback, spaPaginationState, advanceSpaPage, advanceSpaPageReactive, visibleMoneyParts, collectionFilterState, collectionCoverage, visibleDetailRows, paginationUnsupported, observedExtraMetrics, explicitPercent, visibleCustomerVoice, parseNumberPtBr, findValueByLabel, extractExternalId, isVisible, normalizeLabel, safeNextPageUrl, paginationInfo, hasChallenge };
+  // Explicit visible seller ID labels only; no network or hidden state.
+  function visibleOfficialSellerId(root,marketplace){
+    const allowed={
+      mercado_livre:/^(?:id do vendedor|seller id|identificador do vendedor)$/i,
+      shopee:/^(?:id da loja|shop id|seller id|id do vendedor)$/i,
+      amazon:/^(?:id do vendedor|seller id|merchant id|identificador do vendedor)$/i,
+    }[marketplace];
+    if(!allowed)return null;
+    const found=new Set();
+    for(const el of Array.from(root.querySelectorAll('dt, th, [data-testid="seller-id"], [data-testid="shop-id"], [data-testid="merchant-id"]')).slice(0,200)){
+      if(!isVisible(el))continue;
+      const label=String(el.innerText??el.textContent??'').trim();
+      const colon=label.indexOf(':');
+      let value='';
+      if(colon>0&&allowed.test(label.slice(0,colon).trim()))value=label.slice(colon+1).trim();
+      else if(allowed.test(label)){
+        const next=el.nextElementSibling;
+        if(next&&isVisible(next)&&['DD','TD'].includes(String(next.tagName).toUpperCase()))value=String(next.innerText??next.textContent??'').trim();
+      }
+      if(/^[A-Za-z0-9][A-Za-z0-9_-]{2,63}$/.test(value))found.add(value);
+    }
+    return found.size===1?[...found][0]:null;
+  }
+  window.MI_DOM = { visibleOfficialSellerId, visibleChartPoints, restoreVisibleFilters, observedReputation, collectVirtualizedListings, collectVirtualizedFeedback, spaPaginationState, advanceSpaPage, advanceSpaPageReactive, visibleMoneyParts, collectionFilterState, collectionCoverage, visibleDetailRows, paginationUnsupported, observedExtraMetrics, explicitPercent, visibleCustomerVoice, parseNumberPtBr, findValueByLabel, extractExternalId, isVisible, normalizeLabel, safeNextPageUrl, paginationInfo, hasChallenge };
 })();

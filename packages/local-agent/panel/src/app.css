@@ -671,3 +671,6 @@ tbody tr:hover { background: var(--surface-2); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+/* 4.0 — account discovery summary, consistent with the existing dashboard */
+.account-overview{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:12px;margin:4px 0 16px}.account-overview>div{border:1px solid var(--line);border-radius:12px;background:var(--surface-2);padding:14px 16px;display:grid;gap:3px}.account-overview span{font-size:12px;color:var(--muted)}.account-overview strong{font-size:26px;line-height:1.2;color:var(--text);font-variant-numeric:tabular-nums}.card details>summary{cursor:pointer;font-weight:600}.card details[open]>summary{margin-bottom:12px}button:focus-visible,select:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
