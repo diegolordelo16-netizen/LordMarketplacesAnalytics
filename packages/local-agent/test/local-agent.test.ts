@@ -134,6 +134,36 @@ describe('Lord Health — monitoramento contínuo',()=>{
   });
 });
 
+describe('Growth E13 — preço observado',()=>{
+  const accountId='pricing-a',other='pricing-b',listingId='pricing-listing',end='2025-01-15';
+  const policy={enabled:true,features:['elasticity','competitivePrice','priceWar','discountWaste'],days:7,maxListings:100,minUnits:10,minVisits:100,minUnitPriceChangePct:5,maxCompetitorAgeDays:7,minRivals:2,rivalDropPct:5,minPriceGapPct:5};
+  it('usa janelas capturadas e independentes do Growth anterior e exige evidência de promoção',async()=>{
+    seedImportAccount(accountId);seedImportAccount(other);
+    const at='2025-01-01T00:00:00.000Z';
+    db.db.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(listingId,accountId,'mercado_livre','MLB1234567','Produto','ACTIVE',at,at);
+    const insert=db.db.prepare('INSERT INTO listing_snapshots(id,listing_id,account_id,captured_at,reference_at,metrics_json,source_class,evidence_json) VALUES(?,?,?,?,?,?,?,?)');
+    const evidence=(from:string,to:string,status='all')=>JSON.stringify({filtersAndPeriod:'start_date='+from+'|end_date='+to+'|status='+status});
+    insert.run('price-prev',listingId,accountId,'2025-01-08T01:00:00.000Z',at,JSON.stringify({gmv:1000,netRevenue:900,units:10,visits:200}),'A_PRIMARY_UI',evidence('2025-01-01','2025-01-07'));
+    insert.run('price-now',listingId,accountId,'2025-01-15T01:00:00.000Z',at,JSON.stringify({gmv:1080,netRevenue:950,units:12,visits:220}),'A_PRIMARY_UI',evidence('2025-01-08','2025-01-14'));
+    expect((await call('growth.pricing.report',{accountId,end})).result).toMatchObject({status:'DISABLED',listings:[]});
+    const saved=await call('growth.pricing.set',{accountId,expectedRevision:null,policy,confirmed:true});
+    expect(saved.ok).toBe(true);
+    const out=await call('growth.pricing.report',{accountId,end});
+    expect(out.ok).toBe(true);
+    expect(out.result).toMatchObject({status:'AVAILABLE',listings:[{id:listingId,pricingStudy:{classification:'OBSERVED_UNIT_GMV_ASSOCIATION',currentUnitGmvCents:9000,previousUnitGmvCents:10000,unitGmvChangePct:-10,unitsChangePct:20,discountStatus:'DISCOUNT_NOT_CONFIRMED',causalProof:false}}]});
+    const req={accountId,listingId,periodStart:'2025-01-08',periodEnd:'2025-01-14',reference:'Promoção declarada em relatório',confirmed:true};
+    expect((await call('growth.pricing.discountRecord',{...req,accountId:other})).ok).toBe(false);
+    const discount=await call('growth.pricing.discountRecord',req);expect(discount.ok).toBe(true);
+    expect((await call('growth.pricing.discountRecord',req)).ok).toBe(false);
+    expect((await call('growth.pricing.report',{accountId,end})).result).toMatchObject({listings:[{pricingStudy:{discountStatus:'PROFIT_NOT_RECONCILED'}}]});
+    const id=(discount.result as {id:string}).id;
+    expect((await call('growth.pricing.discountRevoke',{accountId,id,reason:'Registro revisado',confirmed:true})).ok).toBe(true);
+    expect((await call('growth.pricing.report',{accountId,end})).result).toMatchObject({discountEvidence:[],listings:[{pricingStudy:{discountStatus:'DISCOUNT_NOT_CONFIRMED'}}]});
+    db.db.prepare('UPDATE listing_snapshots SET evidence_json=? WHERE id=?').run(evidence('2025-01-08','2025-01-14','active'),'price-now');
+    expect((await call('growth.pricing.report',{accountId,end})).result).toMatchObject({listings:[{pricingStudy:{classification:'INSUFFICIENT_EVIDENCE',arcElasticityProxy:null}}]});
+    expect((await call('growth.pricing.report',{accountId:other,end})).result).toMatchObject({status:'DISABLED',listings:[]});
+  });
+});
 describe('Growth E12 — inteligência comercial',()=>{
   const accountId='market-test',other='market-other';
   const policy={enabled:true,features:['hunter','underserved','trends','crossChannel','newCompetitors','complaints'],days:7,minSearches:100,minOffers:3,minSearchesPerOffer:10,trendIncreasePct:20,minReviewSample:10,minComplaintPct:15,minSearchRuns:1};
