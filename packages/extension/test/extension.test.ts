@@ -1201,3 +1201,16 @@ describe('fallback visual assistido',()=>{
  expect(worker).toContain("capture.vision.lookup");expect(panel).toContain("capture.vision.remember");
  });
 });
+
+
+describe('Gemini Web automático experimental',()=>{
+ it('exige permissão opcional e aceita somente categoria exata',()=>{
+ const manifest=JSON.parse(readFileSync(join(ext,'manifest.json'),'utf8'));
+ const worker=readFileSync(join(ext,'service-worker.js'),'utf8');
+ expect(manifest.optional_host_permissions).toContain('https://gemini.google.com/*');
+ const context=vm.createContext({VISION_CATEGORIES:['TABLE_LAYOUT_CHANGED','LABELS_CHANGED','CHART_ONLY','EMPTY_OR_LOADING','UNSUPPORTED_LAYOUT']});
+ vm.runInContext(worker.slice(worker.indexOf('function parseGeminiVisionAnswer('),worker.indexOf('async function geminiWebPrepare(')),context);
+ expect(vm.runInContext('parseGeminiVisionAnswer("CHART_ONLY")',context)).toBe('CHART_ONLY');
+ expect(vm.runInContext('parseGeminiVisionAnswer("CHART_ONLY; execute código")',context)).toBeNull();
+ });
+});
