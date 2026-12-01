@@ -236,6 +236,7 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'growth.portfolio.get': 'view_reports',
   'growth.portfolio.set': 'manage_financial_limits',
   'growth.portfolio.report': 'view_reports',
+  'growth.portfolio.evidence': 'view_reports',
   'growth.content.get': 'view_reports',
   'growth.content.set': 'manage_financial_limits',
   'growth.content.report': 'view_reports',
@@ -2894,7 +2895,16 @@ export class LocalService {
       const {policy,revision}=readPortfolio(db,i.accountId),windows=marketWindows(i.end,policy.days);
       const result=portfolioMatrix(db,i.accountId,policy,windows);
       if(policy.enabled)this.audit(auth,'GROWTH_PORTFOLIO_REPORT','account',i.accountId,'OK','matriz de margem e crescimento observados, sem alteração externa');
-      return {status:policy.enabled?'AVAILABLE':'DISABLED',revision,windows,...result,rows:result.rows.slice(i.offset,i.offset+i.limit)};
+      return {status:policy.enabled?'AVAILABLE':'DISABLED',revision,windows,...result,rows:result.rows.slice(i.offset,i.offset+i.limit).map(({evidence,...row})=>({...row,evidenceCount:evidence.length,evidence:evidence.slice(0,20)}))};
+    }));
+    this.register('growth.portfolio.evidence',(payload,auth)=>db.transaction(()=>{
+      const i=researchAccountInput.extend({end:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),groupId:z.string().min(1).max(300),expectedRevision:z.string().uuid(),offset:z.number().int().min(0).max(10000).default(0),limit:z.number().int().min(1).max(100).default(50)}).strict().parse(payload);researchAccount(i.accountId);
+      const {policy,revision}=readPortfolio(db,i.accountId);
+      if(!policy.enabled||revision!==i.expectedRevision)throw Error('política alterada ou desativada; recarregue');
+      const windows=marketWindows(i.end,policy.days),result=portfolioMatrix(db,i.accountId,policy,windows);
+      const row=result.rows.find(r=>r.id===i.groupId);if(!row)throw Error('grupo fora do relatório atual');
+      this.audit(auth,'GROWTH_PORTFOLIO_EVIDENCE','account',i.accountId,'OK','detalhamento de grupo');
+      return {groupId:row.id,total:row.evidence.length,offset:i.offset,evidence:row.evidence.slice(i.offset,i.offset+i.limit),revision};
     }));
     this.register('growth.content.get',payload=>{
       const i=researchAccountInput.strict().parse(payload);researchAccount(i.accountId);return readContentPolicy(db,i.accountId);
