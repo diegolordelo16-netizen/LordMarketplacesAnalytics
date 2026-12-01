@@ -805,6 +805,23 @@ describe('capacidades adicionais 3.10.3', () => {
     expect(JSON.parse(info.accounts[0].progress_json).pages[1].listingIds).toEqual(['MLB123452']);
   });
 
+  it('confirma a conta detectada antes de permitir seu aprendizado', async () => {
+    const accountId = 'mercado_livre:ui:teste';
+    const account = { accountId, marketplace: 'mercado_livre', displayName: 'Loja detectada', handle: 'Loja detectada', confidence: 0.6, verifiedByUser: false };
+    const route = { accountId, origin: 'https://vendedores.mercadolivre.com.br', route: '/anuncios', pageKind: 'seller_listings' };
+    expect((await call('account.upsert', account)).ok).toBe(true);
+    expect((await call('navigation.observe', route)).ok).toBe(false);
+    expect((await call('account.confirmDetected', { accountId })).ok).toBe(false);
+    expect((await call('account.setActive', { accountId, isActive: false })).ok).toBe(true);
+    expect((await call('account.confirmDetected', { accountId, confirmed: true })).ok).toBe(false);
+    expect((await call('account.setActive', { accountId, isActive: true })).ok).toBe(true);
+    expect((await call('account.confirmDetected', { accountId, confirmed: true })).ok).toBe(true);
+    expect((await call('account.list')).result).toEqual([expect.objectContaining({
+      id: accountId, display_name: account.displayName, detection_confidence: 0.6, verified_by_user: 1,
+    })]);
+    expect((await call('navigation.observe', route)).result).toEqual({ ok: true });
+  });
+
   it('aprende somente rotas estruturais de contas verificadas, com isolamento e exclusão',async()=>{
     seedImportAccount('acct-learn-a');seedImportAccount('acct-learn-b');
     const accountId='acct-learn-a',origin='https://vendedores.mercadolivre.com.br';
@@ -4082,5 +4099,22 @@ describe('Growth — importação de pedidos',()=>{
  const logs=db.rows("SELECT * FROM audit_log WHERE action='GROWTH_ORDER_IMPORT_PREVIEW'");
  expect(logs).toHaveLength(1);expect(logs[0]).toMatchObject({account_id:accountId,actor_user_id:expect.any(String)});
  expect(JSON.stringify(logs)).not.toContain(a);expect(JSON.stringify(logs)).not.toContain(b);
+ });
+});
+
+describe('Capture vision — memória de diagnóstico',()=>{
+ it('exige conta confirmada, opt-in, autenticação e isola padrões por conta',async()=>{
+ const accountId='vision-test-a',other='vision-test-b',origin='https://www.mercadolivre.com.br';seedImportAccount(accountId);seedImportAccount(other);
+ db.db.prepare('UPDATE accounts SET verified_by_user=1 WHERE id IN (?,?)').run(accountId,other);
+ const ctx={accountId,origin,layoutHash:'a'.repeat(64),pageKind:'seller_listings'};
+ expect((await call('capture.vision.lookup',ctx)).result).toMatchObject({enabled:false,diagnosis:null});
+ const set=await call('capture.vision.set',{accountId,origin,expectedRevision:null,enabled:true,confirmed:true});expect(set.ok).toBe(true);
+ expect((await call('capture.vision.remember',{...ctx,diagnosis:'TABLE_LAYOUT_CHANGED',confirmed:true})).ok).toBe(true);
+ expect((await call('capture.vision.lookup',ctx)).result).toMatchObject({enabled:true,diagnosis:'TABLE_LAYOUT_CHANGED'});
+ expect((await call('capture.vision.lookup',{...ctx,accountId:other})).result).toMatchObject({enabled:false,diagnosis:null});
+ expect((await call('capture.vision.remember',{...ctx,diagnosis:'ARBITRARY_CODE',confirmed:true})).ok).toBe(false);
+ expect((await call('capture.vision.lookup',ctx,false)).ok).toBe(false);
+ expect((await call('capture.vision.lookup',{...ctx,origin:'https://example.com'})).ok).toBe(false);
+ expect(db.row("SELECT actor_user_id FROM audit_log WHERE action='CAPTURE_VISION_REMEMBER' AND account_id=?",accountId)).toMatchObject({actor_user_id:expect.any(String)});
  });
 });

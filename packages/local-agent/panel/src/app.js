@@ -1147,7 +1147,7 @@ async function viewAccounts() {
     </div>
     <div class="actions"><button class="btn primary" data-act="account-save">Salvar conta</button></div>
     <p class="muted small">Conta cadastrada manualmente fica identificada como confirmada pelo usuário. A captura precisa ocorrer em uma página autenticada compatível.</p>`)
-    + card('Contas cadastradas', table(['Loja','Marketplace','Confiança','Status','Ação'], (accounts || []).map(a => `<tr><td>${esc(a.display_name)}</td><td>${esc(a.marketplace)}</td><td>${Math.round((a.detection_confidence || 0)*100)}%</td><td>${a.is_active ? badge('Ativa','ok') : badge('Inativa','bad')}</td><td><button class="btn tiny" data-act="account-toggle" data-id="${esc(a.id)}" data-enabled="${a.is_active ? '1':'0'}">${a.is_active ? 'Desativar' : 'Ativar'}</button></td></tr>`), 'Nenhuma conta cadastrada.'))
+    + card('Contas cadastradas', table(['Loja','Marketplace','Confiança','Status','Ação'], (accounts || []).map(a => `<tr><td>${esc(a.display_name)}</td><td>${esc(a.marketplace)}</td><td>${Math.round((a.detection_confidence || 0)*100)}%</td><td>${a.is_active ? badge(a.verified_by_user ? 'Ativa e confirmada' : 'Ativa · requer confirmação', a.verified_by_user ? 'ok' : 'warn') : badge('Inativa','bad')}</td><td>${a.is_active && !a.verified_by_user ? `<button class="btn tiny" data-act="account-confirm" data-id="${esc(a.id)}" data-name="${esc(a.display_name)}">Confirmar esta loja</button> ` : ''}<button class="btn tiny" data-act="account-toggle" data-id="${esc(a.id)}" data-enabled="${a.is_active ? '1':'0'}">${a.is_active ? 'Desativar' : 'Ativar'}</button></td></tr>`), 'Nenhuma conta cadastrada.'))
     + card('Catálogo de produtos', `
       <div class="form-grid"><label>Nome <input id="cp-name"></label><label>Marca <input id="cp-brand"></label><label>Modelo <input id="cp-model"></label><label>Categoria <input id="cp-category"></label></div>
       <button class="btn" data-act="catalog-product-add">Cadastrar produto</button>
@@ -1359,8 +1359,8 @@ async function viewBrowserSync() {
   ]);
   const memory=state.accountId?await api('navigation.summary',{accountId:state.accountId}).catch(error=>({error:error.message})):null;
   const navigationCard=card('Inteligência de navegação',!memory?'<p class="muted">Selecione uma loja para consultar sua memória.</p>':memory.error?'<p>'+esc(memory.error)+'</p>':
-    '<p><strong>'+memory.routes.length+'</strong> rotas demonstradas · <strong>'+memory.transitions.length+'</strong> transições observadas · <strong>'+memory.actions.length+'</strong> tipos de ações internas.</p>'
-    +'<p class="muted small">Use o painel lateral para ensinar ou apagar a memória. A extensão prioriza apenas links de leitura reconhecidos. Contagem de observações não é garantia de cobertura.</p>'
+    '<p><strong>'+memory.routes.length+'</strong> rotas aprendidas · <strong>'+memory.transitions.length+'</strong> transições observadas · <strong>'+memory.actions.length+'</strong> tipos de ações internas.</p>'
+    +'<p class="muted small">Use Capturar e aprender no painel lateral para registrar a rota de uma coleta bem-sucedida. Nas próximas varreduras, a extensão prioriza essas rotas quando os links estiverem visíveis.</p>'
     +table(['Área','Rota','Demonstrações','Última observação'],memory.routes.map(r=>'<tr><td>'+esc(r.page_kind)+'</td><td>'+esc(r.origin+r.route)+'</td><td>'+esc(r.observations)+'</td><td>'+dt(r.last_seen_at)+'</td></tr>'),'Nenhuma rota demonstrada.')
     +table(['Origem','Destino','Observações'],memory.transitions.map(r=>'<tr><td>'+esc(r.from_route)+'</td><td>'+esc(r.to_route)+'</td><td>'+esc(r.observations)+'</td></tr>'),'Nenhuma transição observada.')
     +table(['Rota','Ação observada','Observações'],memory.actions.map(r=>'<tr><td>'+esc(r.route)+'</td><td>'+esc(r.action_kind)+'</td><td>'+esc(r.observations)+'</td></tr>'),'Nenhuma ação interna observada.'));
@@ -2227,11 +2227,41 @@ function renderNav() {
       <span class="nav-icon" aria-hidden="true">${view.icon === '↗' ? '<span class="icon-trend">→</span>' : view.icon}</span><span>${esc(view.label)}</span>
     </button>`;
   };
-  nav.innerHTML = `<div class="nav-label">Painel</div>${PRIMARY_VIEWS.map(item).join('')}
+  nav.innerHTML = `<div id="nav-groups"><div class="nav-label">Painel</div>${PRIMARY_VIEWS.map(item).join('')}
     <div class="nav-label nav-label-modules">Módulos</div>
     ${groups.map(([label, keys]) => `<details class="nav-group" data-group="${esc(label)}" ${openGroups.has(label) || keys.includes(state.view) ? 'open' : ''}>
       <summary>${esc(label)}</summary><div>${keys.map(item).join('')}</div>
-    </details>`).join('')}`;
+    </details>`).join('')}</div>
+    <div id="nav-results" hidden>
+      <p id="nav-search-status" class="nav-search-status" role="status"></p>
+      <div id="nav-result-items"></div>
+    </div>`;
+  filterNav();
+}
+
+function filterNav() {
+  const normalize = value => value.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('pt-BR');
+  const query = normalize($('#nav-search').value).trim();
+  const groups = $('#nav-groups');
+  const results = $('#nav-results');
+  groups.hidden = Boolean(query);
+  results.hidden = !query;
+  if (!query) return;
+
+  const terms = query.split(/\s+/);
+  const nameMatches = [];
+  const groupMatches = [];
+  for (const button of groups.querySelectorAll('.nav-item')) {
+    const name = normalize(VIEWS[button.dataset.view].label);
+    const group = button.closest('[data-group]')?.dataset.group || '';
+    if (terms.every(term => name.includes(term))) nameMatches.push(button);
+    else if (terms.every(term => (name + ' ' + normalize(group)).includes(term))) groupMatches.push(button);
+  }
+  const matches = [...nameMatches, ...groupMatches];
+  $('#nav-search-status').textContent = matches.length
+    ? `${matches.length} ${matches.length === 1 ? 'funcionalidade encontrada' : 'funcionalidades encontradas'}`
+    : 'Nenhuma funcionalidade encontrada.';
+  $('#nav-result-items').replaceChildren(...matches.map(button => button.cloneNode(true)));
 }
 
 let viewRenderSequence = 0;
@@ -3188,6 +3218,7 @@ const ACTIONS = {
   nav: (d) => {
     if (!Object.hasOwn(VIEWS, d.view)) return;
     state.view = d.view;
+    $('#nav-search').value = '';
     $('.nav-toggle').setAttribute('aria-expanded', 'false');
     renderNav();
     renderView();
@@ -3201,6 +3232,12 @@ const ACTIONS = {
     await bootAccountSelector(); renderView();
   },
   'account-toggle': async (d) => { await run(() => api('account.setActive', { accountId: d.id, isActive: d.enabled !== '1' }), 'Status da conta atualizado.'); await bootAccountSelector(); renderView(); },
+  'account-confirm': async (d) => {
+    if (!confirm(`Confirme que ${d.name} é a loja que você está usando no painel do vendedor.`)) return;
+    await run(() => api('account.confirmDetected', { accountId: d.id, confirmed: true }), 'Conta confirmada para as próximas capturas.');
+    await bootAccountSelector();
+    await renderView();
+  },
   'catalog-product-add': async () => {
     const name = $('#cp-name').value.trim(); if (!name) throw new Error('Informe o nome do produto.');
     await run(() => api('catalog.product.upsert', { accountId: state.accountId, name, brand: $('#cp-brand').value.trim() || null, model: $('#cp-model').value.trim() || null, category: $('#cp-category').value.trim() || null }), 'Produto cadastrado.'); renderView();
@@ -4338,6 +4375,21 @@ async function bootAccountSelector() {
 // ------------------------------------------------------------------ boot
 async function boot() {
   renderNav();
+  const search = $('#nav-search');
+  search.addEventListener('input', filterNav);
+  search.addEventListener('keydown', event => {
+    if (event.isComposing || !search.value.trim()) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      search.value = '';
+      filterNav();
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      $('#nav-result-items .nav-item')?.click();
+    }
+  });
   const menu = $('.nav-toggle');
   menu.addEventListener('click', () => menu.setAttribute('aria-expanded', menu.getAttribute('aria-expanded') === 'false' ? 'true' : 'false'));
   document.addEventListener('keydown', event => {

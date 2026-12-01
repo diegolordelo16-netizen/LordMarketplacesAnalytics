@@ -27,6 +27,8 @@
    * rejeitado pelo schema de captura.
    */
   function detectPageKind(url) {
+    // A navegação do menu adiciona #from=seller-menu à rota de anúncios.
+    if (/^https:\/\/vendedores\.mercadolivre\.com\.br\/anuncios\/?(?:[?#]|$)/i.test(url)) return 'seller_listings';
     // Rotas editoriais do vendedor precedem o ID do anúncio. URLs públicas
     // /items/MLB... continuam sendo detalhe de produto, não lista do vendedor.
     if (/\/(moderador|mis-publicaciones)(\/|$)/i.test(url)) return 'seller_listings';
@@ -287,23 +289,46 @@
   function captureListingList() {
     const rows = [];
     const filterContext = visibleFilterPeriodContext();
-    const candidates = document.querySelectorAll(
+    const candidates = Array.from(document.querySelectorAll(
       '[data-testid="item-row"], .ui-search-layout__item, .andes-list__item, tr[data-item-id]',
-    );
-    for (const row of candidates) {
+    ), row => ({ row }));
+    // A tabela atual exibe o identificador como "#123…" na coluna Publicação.
+    // Limita o fallback a essa coluna, sem inferir IDs a partir de preços ou métricas.
+    const brazilianSeller = /^https:\/\/vendedores\.mercadolivre\.com\.br\//i.test(location.href);
+    const tables = brazilianSeller ? document.querySelectorAll('table, [role="table"], [role="grid"]') : [];
+    for (const table of tables) {
+      const header = table.querySelector('thead tr, [role="row"]:has([role="columnheader"])');
+      if (!header) continue;
+      const columns = Array.from(header.querySelectorAll('th, [role="columnheader"]'));
+      const publication = columns.findIndex(cell => /^publicação$/i.test(cell.textContent.trim()));
+      const price = columns.findIndex(cell => /^preço$/i.test(cell.textContent.trim()));
+      if (publication < 0 || price < 0) continue;
+      for (const row of table.querySelectorAll('tbody tr, [role="row"]')) {
+        const cells = row.querySelectorAll(':scope > td, :scope > [role="cell"], :scope > [role="gridcell"]');
+        if (cells[publication] && cells[price]) candidates.push({ row, publication: cells[publication], price: cells[price] });
+      }
+    }
+    for (const { row, publication, price: priceCell } of candidates) {
       if (rows.length >= MAX_LISTINGS) break;
       if (!window.MI_DOM.isVisible(row)) continue;
       const link = Array.from(row.querySelectorAll('a[href]')).find(el => window.MI_DOM.isVisible(el) && window.MI_DOM.extractExternalId(el.href));
-      const id = window.MI_DOM.extractExternalId(row.getAttribute('data-item-id') || '') || (link && window.MI_DOM.extractExternalId(link.href));
+      const printedId = publication && window.MI_DOM.isVisible(publication)
+        ? String(publication.innerText ?? '').match(/(?:^|\n)\s*#\s*(\d{5,14})\s*(?=\n|$)/)?.[1]
+        : null;
+      const id = window.MI_DOM.extractExternalId(row.getAttribute('data-item-id') || '') || (link && window.MI_DOM.extractExternalId(link.href)) || (printedId && `MLB${printedId}`);
       if (!id || rows.some(item => item.listingId === String(id).toUpperCase())) continue;
-      const titleNode = row.querySelector('h2, .ui-search-item__title, a');
-      const priceNode = row.querySelector('.andes-money-amount__fraction');
+      const titleNode = (publication || row).querySelector('h2, h3, .ui-search-item__title, a');
+      const priceNode = (priceCell || row).querySelector('.andes-money-amount__fraction');
       const title = titleNode && window.MI_DOM.isVisible(titleNode) ? titleNode.textContent?.replace(/\s+/g, ' ').trim() : '';
       const priceText = priceNode && window.MI_DOM.isVisible(priceNode) ? priceNode.textContent : '';
       const item = { listingId: String(id).toUpperCase() };
       if (title) item.title = title.slice(0, 2000);
       const money=window.MI_DOM.visibleMoneyParts?.(priceNode);
-      const price = typeof window.MI_DOM.visibleMoneyParts==='function' ? money?.value??null : priceText ? window.MI_DOM.parseNumberPtBr(priceText) : null;
+      const visiblePrice = priceCell && window.MI_DOM.isVisible(priceCell)
+        ? String(priceCell.innerText ?? '').match(/^\s*R\$\s*([\d.]+,\d{2})(?!\d)/)?.[1]
+        : null;
+      const price = visiblePrice ? window.MI_DOM.parseNumberPtBr(visiblePrice)
+        : money?.value ?? (!window.MI_DOM.visibleMoneyParts && priceText ? window.MI_DOM.parseNumberPtBr(priceText) : null);
       if (price !== null && price >= 0) item.price = price;
       for (const [field, key] of [['stockAvailable','stock'],['units','units'],['visits','visits'],['orders','orders']]) {
         const found = window.MI_DOM.findValueByLabel(row, LABELS[key]);

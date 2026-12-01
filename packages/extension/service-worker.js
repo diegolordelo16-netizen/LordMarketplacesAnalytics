@@ -1319,6 +1319,56 @@ async function diagnose() {
 }
 
 // Learning is explicitly requested by the extension panel, never by a webpage.
+// Geometria somente: nenhuma leitura de texto, valores, formulários ou pixels.
+function visualLayoutGeometry(){
+  const vw=innerWidth,vh=innerHeight;if(vw<1||vh<1)return [];
+  const selectors=[['TABLE','table,[role="table"],[role="grid"]'],['ROW','tr,[role="row"]'],['HEADING','h1,h2,h3,[role="heading"]'],['CHART','canvas,svg[role="img"],[role="figure"]'],['PANEL','section,article,[role="region"]'],['TAB','[role="tab"]']];
+  const out=[];
+  for(const [kind,selector] of selectors)for(const e of Array.from(document.querySelectorAll(selector)).slice(0,100)){
+    if(out.length>=80)return out;
+    const r=e.getBoundingClientRect(),style=getComputedStyle(e);
+    if(!e.getClientRects().length||style.visibility==='hidden'||style.display==='none'||r.width<8||r.height<8||r.right<=0||r.bottom<=0||r.left>=vw||r.top>=vh)continue;
+    const x=Math.round(Math.max(0,r.left)/vw*100),y=Math.round(Math.max(0,r.top)/vh*100),right=Math.round(Math.min(vw,r.right)/vw*100),bottom=Math.round(Math.min(vh,r.bottom)/vh*100);
+    if(right>x&&bottom>y)out.push({kind,x,y,w:right-x,h:bottom-y});
+  }
+  return out;
+}
+async function visualContext(tabId){
+  const tab=await chrome.tabs.get(tabId),ctx=await navigationPage(tabId);
+  if(!tab.active||!['seller_dashboard','seller_listings','seller_ads','seller_inventory'].includes(ctx.pageKind))throw Error('área comercial de leitura na aba ativa necessária');
+  const result=await chrome.scripting.executeScript({target:{tabId},func:visualLayoutGeometry});
+  const layout=result[0]?.result;
+  if(!Array.isArray(layout)||!layout.length)throw Error('nenhuma estrutura visual reconhecida');
+  const after=await navigationPage(tabId),current=await chrome.tabs.get(tabId);
+  if(!current.active||current.url!==tab.url||JSON.stringify(after)!==JSON.stringify(ctx))throw Error('aba mudou durante diagnóstico');
+  const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([ctx.route,layout]))))].map(v=>v.toString(16).padStart(2,'0')).join('');
+  return {tabId,windowId:tab.windowId,accountId:ctx.accountId,origin:ctx.origin,pageKind:ctx.pageKind,layoutHash:hash,layout};
+}
+async function prepareVisualFallback(tabId){
+  try{
+    const ctx=await visualContext(tabId),payload={accountId:ctx.accountId,origin:ctx.origin,pageKind:ctx.pageKind,layoutHash:ctx.layoutHash};
+    const cfg=await callService('capture.vision.lookup',payload);
+    if(!cfg?.ok||!cfg.result?.enabled)return null;
+    return {...ctx,diagnosis:cfg.result.diagnosis};
+  }catch{return null;}
+}
+async function learnCapturedRoute(tabId, snapshot) {
+  if (!snapshot || !AUTHORIZED_AREA_KINDS.has(snapshot.pageKind)) return null;
+  try {
+    const url = new URL(snapshot.url);
+    const { accountId, origin, route, pageKind } = await navigationPage(tabId);
+    if (accountId !== snapshot.accountId || origin !== url.origin || route !== url.pathname || pageKind !== snapshot.pageKind) {
+      return { ok: false, message: 'A aba mudou durante a captura.' };
+    }
+    const saved = await callService('navigation.observe', { accountId, origin, route, pageKind });
+    return saved?.ok && saved.result?.ok
+      ? { ok: true }
+      : { ok: false, message: saved?.error?.message || 'O serviço não registrou a rota.' };
+  } catch (error) {
+    return { ok: false, message: error.message };
+  }
+}
+
 async function navigationPage(tabId){
   const tab=await chrome.tabs.get(tabId);
   const marketplace=marketplaceOf(tab.url||'');
@@ -1621,10 +1671,30 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           : null;
         sendResponse(verified??recorded);return;
       }
+      if(message.method==='vision.context'||message.method==='vision.screenshot'){
+        const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
+        if(!tab?.id)throw Error('abra a aba comercial');
+        if(message.method==='vision.context'){
+          const ctx=await navigationPage(tab.id);
+          if(!['seller_dashboard','seller_listings','seller_ads','seller_inventory'].includes(ctx.pageKind))throw Error('área comercial não suportada');
+          const config=await callService('capture.vision.get',{accountId:ctx.accountId,origin:ctx.origin});
+          sendResponse(config?.ok?{ok:true,result:{accountId:ctx.accountId,origin:ctx.origin,config:config.result}}:config);return;
+        }
+        if(message.payload?.confirmed!==true)throw Error('confirme a captura local para revisão');
+        const ctx=await prepareVisualFallback(tab.id);
+        if(!ctx||ctx.accountId!==message.payload.accountId||ctx.layoutHash!==message.payload.layoutHash)throw Error('contexto alterado ou diagnóstico desligado');
+        const png=await chrome.tabs.captureVisibleTab(tab.windowId,{format:'png'});
+        const after=await prepareVisualFallback(tab.id);
+        if(!after||after.layoutHash!==ctx.layoutHash||after.accountId!==ctx.accountId||!png.startsWith('data:image/png;base64,')||png.length>12000000)throw Error('imagem indisponível, grande demais ou contexto alterado');
+        sendResponse({ok:true,result:{png}});return;
+      }
       if (message.method === 'capture.activeTab') {
         const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
         if (!tab?.id) throw new Error('nenhuma aba ativa');
-        sendResponse(await captureTab(tab.id));
+        const captured = await captureTab(tab.id);
+        if (captured.ok) captured.learning = await learnCapturedRoute(tab.id, captured.snapshot);
+        else if(captured.error==='nenhum dado visível para capturar nesta página')captured.visual=await prepareVisualFallback(tab.id);
+        sendResponse(captured);
         return;
       }
       if (message.method === 'capture.scanAuthorizedAreas') {
