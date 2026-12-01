@@ -1214,3 +1214,20 @@ describe('Gemini Web automático experimental',()=>{
  expect(vm.runInContext('parseGeminiVisionAnswer("CHART_ONLY; execute código")',context)).toBeNull();
  });
 });
+
+
+describe('descoberta de perfis autenticados',()=>{
+ it('recusa página pública, login, identidade divergente e ID de outro marketplace',()=>{
+ const worker=readFileSync(join(ext,'service-worker.js'),'utf8');
+ const context=vm.createContext({URL,AUTHORIZED_AREA_KINDS:new Set(['seller_listings'])});
+ vm.runInContext(worker.slice(worker.indexOf('const SELLER_PORTALS='),worker.indexOf('let discoveryRunning=')),context);
+ const tab={url:'https://seller.shopee.com.br/portal/product/list'};
+ const info={ok:true,url:tab.url,marketplace:'shopee',pageKind:'seller_listings',accountId:'shopee:ui:abcd1234',accountHandle:'Loja A',loginRequired:false,challenge:false};
+ Object.assign(context,{tab,info});
+ expect(vm.runInContext('detectedSellerIdentity(tab,info,"shopee")',context)).toMatchObject({accountId:info.accountId});
+ expect(vm.runInContext('detectedSellerIdentity(tab,{...info,loginRequired:true},"shopee")',context)).toBeNull();
+ expect(vm.runInContext('detectedSellerIdentity(tab,{...info,challenge:true},"shopee")',context)).toBeNull();
+ expect(vm.runInContext('detectedSellerIdentity(tab,{...info,accountId:"amazon:ui:abcd"},"shopee")',context)).toBeNull();
+ expect(vm.runInContext('detectedSellerIdentity({url:"https://shopee.com.br/product/1/2"},info,"shopee")',context)).toBeNull();
+ });
+});
