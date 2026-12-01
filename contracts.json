@@ -1,4 +1,10 @@
 {
+  "control.emergency.get": {},
+  "control.emergency.set": {"paused":"boolean","expectedRevision":"uuid|null","confirmed":true},
+  "control.user.get": {"userId":"existing user"},
+  "control.user.set": {"userId":"non-admin user","expectedRevision":"uuid|null","denied":"subset of role permissions","confirmed":true},
+  "control.policy.history": {"accountId":"active account","limit":"1..100"},
+  "control.policy.restore": {"accountId":"active account","expectedRevision":"uuid","historyId":"positive audit id","confirmed":true},
   "control.policy.get": {"accountId":"active account"},
   "control.policy.set": {"accountId":"active account","expectedRevision":"uuid|null","policy":"validated Growth policy","confirmed":true},
   "control.simulate": {"accountId":"active account","expectedRevision":"uuid","incrementalGmvCents":"positive integer","marginPct":"-100..100","extraCostCents":"nonnegative integer"},
