@@ -4192,3 +4192,17 @@ it('aprende estratégia apenas com recibo persistido da conta e do layout',async
  expect((await call('capture.vision.lookup',ctx)).result).toMatchObject({rule});
  expect((await call('capture.vision.learn',{...ctx,rule:'RETRY_DOM',captureId:runId})).ok).toBe(false);
 });
+
+
+it('aprende perfil semântico com registro real e impede reutilização de recibo em outro perfil',async()=>{
+ const accountId='vision-semantic-test',origin='https://vendedores.mercadolivre.com.br';seedImportAccount(accountId);
+ const layoutHash='e'.repeat(64),ctx={accountId,origin,layoutHash,pageKind:'seller_listings'},rule='SEMANTIC_GRID';
+ expect((await call('capture.vision.set',{accountId,origin,expectedRevision:null,enabled:true,confirmed:true})).ok).toBe(true);
+ expect((await call('capture.vision.remember',{...ctx,diagnosis:'TABLE_LAYOUT_CHANGED',confirmed:true})).ok).toBe(true);
+ const now=new Date().toISOString();const receipt=await call('capture.ingest',{accountId,marketplace:'mercado_livre',pageKind:'seller_listings',url:origin+'/anuncios',sourceClass:'A_PRIMARY_UI',referenceAt:now,collectedAt:now,method:'vision:'+rule+':'+layoutHash,listings:[{listingId:'MLB123456',price:42,stockAvailable:3}]});
+ expect(receipt.ok).toBe(true);const captureId=(receipt.result as {runId:string}).runId;
+ expect((await call('capture.vision.learn',{...ctx,rule,captureId})).ok).toBe(true);
+ expect((await call('capture.vision.lookup',ctx)).result).toMatchObject({rule});
+ expect((await call('capture.vision.learn',{...ctx,rule:'SEMANTIC_TABLE',captureId})).ok).toBe(false);
+ expect((await call('capture.vision.learn',{...ctx,layoutHash:'f'.repeat(64),rule,captureId})).ok).toBe(false);
+});
