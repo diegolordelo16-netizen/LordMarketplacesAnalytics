@@ -48,6 +48,7 @@ import { listingSeoEvidence } from './ai/agent-evidence';
 import { revenueDrivers } from './growth/revenue-drivers';
 import { growthOpportunity } from './growth/growth-opportunity';
 import { financialOpportunity } from './growth/financial-opportunity';
+import { adsPolicySchema,adsPolicyKey,readAdsPolicy,hourlyBucketsSchema,hourlyStudy,adsIntelligence } from './growth/ads-intelligence';
 import { pricingPolicySchema,pricingKey,readPricing,observedPriceStudy,reconciledPriceProfit,competitivePriceStudy } from './growth/pricing-analytics';
 import { defaultGrowthPolicy, growthPolicySchema, growthPreset, moduleAllowed, GROWTH_MODULES, type GrowthPolicy } from './growth/control-policy';
 import { emergencySchema, restrictionRecordSchema, restrictionsSchema, RESTRICTABLE_PERMISSIONS, STOPPED_METHODS, effectivePermission } from './control/operation-policy';
@@ -230,6 +231,11 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'competitor.monitoring.history': 'view_reports',
   'competitor.stats': 'view_reports',
   'market.categorySnapshot': 'manage_market_intelligence',
+  'growth.ads.get': 'view_reports',
+  'growth.ads.set': 'manage_financial_limits',
+  'growth.ads.hourlyRecord': 'manage_market_intelligence',
+  'growth.ads.hourlyRevoke': 'manage_market_intelligence',
+  'growth.ads.report': 'view_reports',
   'growth.pricing.get': 'view_reports',
   'growth.pricing.set': 'manage_financial_limits',
   'growth.pricing.discountRecord': 'manage_market_intelligence',
@@ -1027,7 +1033,7 @@ export class LocalService {
     this.register('control.audit.list',payload=>{
       const i=z.object({accountId:z.string().min(1).max(200).optional(),userId:z.string().min(1).max(200).optional(),method:z.string().min(1).max(100).optional(),result:z.string().min(1).max(80).optional(),from:z.string().datetime().optional(),to:z.string().datetime().optional(),correlationId:z.string().uuid().optional(),limit:z.number().int().min(1).max(200).default(100),beforeId:z.number().int().positive().optional()}).strict().parse(payload??{});
       if(i.from&&i.to&&i.from>i.to)throw Error('período inválido');
-      return db.rows("SELECT a.id,a.at,a.actor_user_id,a.actor_role,u.display_name actor_name,a.action,a.entity,a.entity_id,a.account_id,a.result,a.reason,a.correlation_id,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_MONITOR_SET','CONTROL_LEARNING_SET','GROWTH_MARKET_POLICY','GROWTH_MARKET_RECORD','GROWTH_MARKET_REVOKE','GROWTH_PRICING_POLICY','GROWTH_DISCOUNT_RECORD','GROWTH_DISCOUNT_REVOKE','CONTROL_AI_SET') THEN a.before_json END before_json,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_MONITOR_SET','CONTROL_LEARNING_SET','GROWTH_MARKET_POLICY','GROWTH_MARKET_RECORD','GROWTH_MARKET_REVOKE','GROWTH_PRICING_POLICY','GROWTH_DISCOUNT_RECORD','GROWTH_DISCOUNT_REVOKE','CONTROL_AI_SET','CONTROL_ACTION_RESERVED','CONTROL_BROWSER_CLICK','SCHEDULE_COMMAND','CONTROL_MONITOR_RUN','GROWTH_SIMULATE') THEN a.after_json END after_json FROM audit_log a LEFT JOIN users u ON u.id=a.actor_user_id WHERE a.action IN ('IPC_COMMAND','GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_MONITOR_SET','CONTROL_LEARNING_SET','GROWTH_MARKET_POLICY','GROWTH_MARKET_RECORD','GROWTH_MARKET_REVOKE','GROWTH_PRICING_POLICY','GROWTH_DISCOUNT_RECORD','GROWTH_DISCOUNT_REVOKE','CONTROL_AI_SET','CONTROL_ACTION_RESERVED','CONTROL_BROWSER_CLICK','SCHEDULE_COMMAND','CONTROL_MONITOR_RUN','GROWTH_SIMULATE') AND (? IS NULL OR a.account_id=?) AND (? IS NULL OR a.actor_user_id=? OR (a.action IN ('SCHEDULE_COMMAND','CONTROL_ACTION_RESERVED','CONTROL_MONITOR_RUN') AND json_extract(a.after_json,'$.initiatorUserId')=?)) AND (? IS NULL OR a.entity_id=? OR a.action=?) AND (? IS NULL OR a.result=?) AND (? IS NULL OR a.at>=?) AND (? IS NULL OR a.at<=?) AND (? IS NULL OR a.correlation_id=?) AND (? IS NULL OR a.id<?) ORDER BY a.id DESC LIMIT ?",i.accountId??null,i.accountId??null,i.userId??null,i.userId??null,i.userId??null,i.method??null,i.method??null,i.method??null,i.result??null,i.result??null,i.from??null,i.from??null,i.to??null,i.to??null,i.correlationId??null,i.correlationId??null,i.beforeId??null,i.beforeId??null,i.limit);
+      return db.rows("SELECT a.id,a.at,a.actor_user_id,a.actor_role,u.display_name actor_name,a.action,a.entity,a.entity_id,a.account_id,a.result,a.reason,a.correlation_id,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_MONITOR_SET','CONTROL_LEARNING_SET','GROWTH_MARKET_POLICY','GROWTH_MARKET_RECORD','GROWTH_MARKET_REVOKE','GROWTH_PRICING_POLICY','GROWTH_DISCOUNT_RECORD','GROWTH_DISCOUNT_REVOKE','GROWTH_ADS_POLICY','GROWTH_ADS_HOURLY_RECORD','GROWTH_ADS_HOURLY_REVOKE','CONTROL_AI_SET') THEN a.before_json END before_json,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_MONITOR_SET','CONTROL_LEARNING_SET','GROWTH_MARKET_POLICY','GROWTH_MARKET_RECORD','GROWTH_MARKET_REVOKE','GROWTH_PRICING_POLICY','GROWTH_DISCOUNT_RECORD','GROWTH_DISCOUNT_REVOKE','GROWTH_ADS_POLICY','GROWTH_ADS_HOURLY_RECORD','GROWTH_ADS_HOURLY_REVOKE','CONTROL_AI_SET','CONTROL_ACTION_RESERVED','CONTROL_BROWSER_CLICK','SCHEDULE_COMMAND','CONTROL_MONITOR_RUN','GROWTH_SIMULATE') THEN a.after_json END after_json FROM audit_log a LEFT JOIN users u ON u.id=a.actor_user_id WHERE a.action IN ('IPC_COMMAND','GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_MONITOR_SET','CONTROL_LEARNING_SET','GROWTH_MARKET_POLICY','GROWTH_MARKET_RECORD','GROWTH_MARKET_REVOKE','GROWTH_PRICING_POLICY','GROWTH_DISCOUNT_RECORD','GROWTH_DISCOUNT_REVOKE','GROWTH_ADS_POLICY','GROWTH_ADS_HOURLY_RECORD','GROWTH_ADS_HOURLY_REVOKE','CONTROL_AI_SET','CONTROL_ACTION_RESERVED','CONTROL_BROWSER_CLICK','SCHEDULE_COMMAND','CONTROL_MONITOR_RUN','GROWTH_SIMULATE') AND (? IS NULL OR a.account_id=?) AND (? IS NULL OR a.actor_user_id=? OR (a.action IN ('SCHEDULE_COMMAND','CONTROL_ACTION_RESERVED','CONTROL_MONITOR_RUN') AND json_extract(a.after_json,'$.initiatorUserId')=?)) AND (? IS NULL OR a.entity_id=? OR a.action=?) AND (? IS NULL OR a.result=?) AND (? IS NULL OR a.at>=?) AND (? IS NULL OR a.at<=?) AND (? IS NULL OR a.correlation_id=?) AND (? IS NULL OR a.id<?) ORDER BY a.id DESC LIMIT ?",i.accountId??null,i.accountId??null,i.userId??null,i.userId??null,i.userId??null,i.method??null,i.method??null,i.method??null,i.result??null,i.result??null,i.from??null,i.from??null,i.to??null,i.to??null,i.correlationId??null,i.correlationId??null,i.beforeId??null,i.beforeId??null,i.limit);
     });
 
     // ------------------------------------------------------------ settings & gemini
@@ -2865,6 +2871,48 @@ export class LocalService {
     // ------------------------------------------------------------ mercado, VOC, growth
     const researchAccount=(accountId:string)=>{if(!db.row('SELECT id FROM accounts WHERE id=? AND is_active=1',accountId))throw Error('conta ativa necessária');};
     const researchAccountInput=z.object({accountId:z.string().min(1).max(200)});
+    this.register('growth.ads.get',payload=>{
+      const i=researchAccountInput.strict().parse(payload);researchAccount(i.accountId);return readAdsPolicy(db,i.accountId);
+    });
+    this.register('growth.ads.set',(payload,auth)=>db.transaction(()=>{
+      if(auth?.role!=='super_admin')throw Error('super_admin necessário');
+      const i=researchAccountInput.extend({expectedRevision:z.string().uuid().nullable(),policy:adsPolicySchema,confirmed:z.literal(true)}).strict().parse(payload);researchAccount(i.accountId);
+      const before=readAdsPolicy(db,i.accountId);if(before.revision!==i.expectedRevision)throw Error('revisão alterada');
+      const after={revision:randomUUID(),policy:i.policy};saveControlSetting(adsPolicyKey(i.accountId),after,auth.userId);
+      controlRevision(auth,'GROWTH_ADS_POLICY','account',i.accountId,before,after,i.accountId);return after;
+    }));
+    const adsDay=z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+    this.register('growth.ads.hourlyRecord',(payload,auth)=>db.transaction(()=>{
+      if(!auth)throw Error('usuário autenticado necessário');
+      const i=researchAccountInput.extend({campaignRef:z.string().min(1).max(200),periodStart:adsDay,periodEnd:adsDay,reference:z.string().trim().min(5).max(500),buckets:hourlyBucketsSchema,confirmedCosts:z.literal(true),confirmed:z.literal(true)}).strict().parse(payload);researchAccount(i.accountId);
+      const {policy}=readAdsPolicy(db,i.accountId);
+      if(!policy.enabled||!policy.features.includes('hours'))throw Error('módulo de horários desativado');
+      const w=marketWindows(i.periodEnd,policy.days);if(w.currentStart!==i.periodStart)throw Error('janela encerrada e compatível necessária');
+      const campaigns=db.rows<{parent_external_id:string|null}>("SELECT DISTINCT parent_external_id FROM capture_detail_snapshots WHERE account_id=? AND kind='AD_CAMPAIGN' AND external_id=?",i.accountId,i.campaignRef);
+      if(campaigns.length!==1)throw Error('campanha ausente ou ambígua na conta');
+      const id=randomUUID();
+      db.db.prepare('INSERT INTO growth_ads_hourly(id,account_id,campaign_ref,period_start,period_end,reference,buckets_json,created_at,created_by) VALUES(?,?,?,?,?,?,?,?,?)').run(id,i.accountId,i.campaignRef,i.periodStart,i.periodEnd,redactPII(i.reference),JSON.stringify(i.buckets),nowIso(),auth.userId);
+      controlRevision(auth,'GROWTH_ADS_HOURLY_RECORD','campaign',i.campaignRef,null,{id,periodStart:i.periodStart,periodEnd:i.periodEnd,sourceClass:'F_USER_INPUT',bucketCount:i.buckets.length},i.accountId);
+      return {id,sourceClass:'F_USER_INPUT'};
+    }));
+    this.register('growth.ads.hourlyRevoke',(payload,auth)=>db.transaction(()=>{
+      if(!auth)throw Error('usuário autenticado necessário');
+      const i=researchAccountInput.extend({id:z.string().uuid(),reason:z.string().trim().min(5).max(500),confirmed:z.literal(true)}).strict().parse(payload);researchAccount(i.accountId);
+      if(db.db.prepare('UPDATE growth_ads_hourly SET revoked_at=?,revoked_by=? WHERE account_id=? AND id=? AND revoked_at IS NULL').run(nowIso(),auth.userId,i.accountId,i.id).changes!==1)throw Error('evidência inexistente ou revogada');
+      controlRevision(auth,'GROWTH_ADS_HOURLY_REVOKE','growth_ads_hourly',i.id,null,{reason:redactPII(i.reason)},i.accountId);return {revoked:true};
+    }));
+    this.register('growth.ads.report',(payload,auth)=>db.transaction(()=>{
+      const i=researchAccountInput.extend({end:adsDay,offset:z.number().int().min(0).max(1000).default(0),limit:z.number().int().min(1).max(200).default(100)}).strict().parse(payload);researchAccount(i.accountId);
+      const {policy,revision}=readAdsPolicy(db,i.accountId),windows=marketWindows(i.end,policy.days);
+      if(!policy.enabled)return {status:'DISABLED',revision,windows,campaigns:[],listings:[],hourly:[],totalCampaigns:0,totalListings:0,availableCampaigns:0,availableListings:0,totalHourly:0,remoteWritesEnabled:false};
+      const previousDay=(value:string)=>new Date(Date.parse(value+'T00:00:00Z')-86400000).toISOString().slice(0,10);
+      const result=adsIntelligence(db,i.accountId,policy,{from:windows.currentStart,to:previousDay(windows.end)},{from:windows.previousStart,to:previousDay(windows.currentStart)});
+      const hourlyRows=policy.features.includes('hours')?db.rows<{id:string;campaign_ref:string;reference:string;buckets_json:string;created_by:string}>('SELECT id,campaign_ref,reference,buckets_json,created_by FROM growth_ads_hourly WHERE account_id=? AND period_start=? AND period_end=? AND revoked_at IS NULL ORDER BY campaign_ref LIMIT 1001',i.accountId,windows.currentStart,windows.end):[];
+      if(hourlyRows.length>1000)throw Error('mais de 1000 campanhas horárias nesta janela');
+      const hourly=hourlyRows.slice(i.offset,i.offset+i.limit).map(({buckets_json,...row})=>({...row,sourceClass:'F_USER_INPUT',buckets:hourlyStudy(hourlyBucketsSchema.parse(JSON.parse(buckets_json)),policy)}));
+      this.audit(auth,'GROWTH_ADS_REPORT','account',i.accountId,'OK','sinais observacionais e hipóteses limitadas; sem escrita externa');
+      return {status:'AVAILABLE',revision,windows,...result,availableCampaigns:result.campaigns.length,availableListings:result.listings.length,campaigns:result.campaigns.slice(i.offset,i.offset+i.limit),listings:result.listings.slice(i.offset,i.offset+i.limit),totalHourly:hourlyRows.length,hourly};
+    }));
     this.register('growth.pricing.get',payload=>{
       const i=researchAccountInput.strict().parse(payload);researchAccount(i.accountId);return readPricing(db,i.accountId);
     });
@@ -3520,7 +3568,7 @@ export class LocalService {
       const i=z.object({accountId:z.string().min(1),from:z.string().datetime(),to:z.string().datetime(),kind:z.enum(['AD','AD_CAMPAIGN']).optional(),externalId:z.string().max(200).optional()}).strict().parse(payload);
       const account=operationAccount(i.accountId);
       if(i.from>i.to||Date.parse(i.to)-Date.parse(i.from)>366*86400000)throw new Error('intervalo inválido');
-      const rows=db.rows<Record<string,unknown>>(`SELECT * FROM capture_detail_snapshots WHERE account_id=? AND marketplace=? AND kind IN ('AD','AD_CAMPAIGN') AND captured_at>=? AND captured_at<=? AND (? IS NULL OR kind=?) AND (? IS NULL OR external_id=?) ORDER BY captured_at DESC,id DESC LIMIT 501`,account.id,account.marketplace,i.from,i.to,i.kind??null,i.kind??null,i.externalId??null,i.externalId??null);
+      const rows=db.rows<Record<string,unknown>>(`SELECT s.*,c.net_attributed_revenue_cents joined_net_revenue,c.costs_json joined_costs,c.source_reference joined_source_reference FROM capture_detail_snapshots s LEFT JOIN campaign_profit_observations c ON c.snapshot_id=s.id AND c.account_id=s.account_id WHERE s.account_id=? AND s.marketplace=? AND s.kind IN ('AD','AD_CAMPAIGN') AND s.captured_at>=? AND s.captured_at<=? AND (? IS NULL OR s.kind=?) AND (? IS NULL OR s.external_id=?) ORDER BY s.captured_at DESC,s.id DESC LIMIT 501`,account.id,account.marketplace,i.from,i.to,i.kind??null,i.kind??null,i.externalId??null,i.externalId??null);
       const seen=new Set<string>();
       const items=[];
       for(const r of rows.slice(0,500)){
@@ -3529,10 +3577,11 @@ export class LocalService {
         const metrics=parseJsonObject(String(r.metrics_json)),context=parseJsonObject(String(r.context_json)),window=observedWindow(context);
         const spend=knownNumber(metrics,'adSpend'),revenue=knownNumber(metrics,'adAttributedRevenue');
         const verified=window!==null&&r.source_class==='A_PRIMARY_UI'&&!parseJsonObject(String(r.evidence_json)).coverageWarnings;
-        const rec=verified&&r.kind==='AD_CAMPAIGN'?db.row<{net_attributed_revenue_cents:number;costs_json:string;source_reference:string}>(`SELECT net_attributed_revenue_cents,costs_json,source_reference FROM campaign_profit_observations WHERE snapshot_id=? AND account_id=?`,r.id,account.id):null;
+        const rec=verified&&r.kind==='AD_CAMPAIGN'&&typeof r.joined_net_revenue==='number'&&typeof r.joined_costs==='string'?{net_attributed_revenue_cents:r.joined_net_revenue,costs_json:r.joined_costs,source_reference:r.joined_source_reference}:null;
         const costs=rec?parseJsonObject(rec.costs_json):null;
         const profit=rec&&spend!==null&&costs&&campaignCostKeys.every(k=>knownNumber(costs,k)!==null)?rec.net_attributed_revenue_cents-Math.round(spend*100)-campaignCostKeys.reduce((s,k)=>s+Number(costs[k]),0):null;
-        items.push({...r,metrics,context,window,verified,profitCents:profit,profitSource:rec?.source_reference??null,signal:profit!==null&&profit<0?'REPORTED_NEGATIVE_ATTRIBUTED_PROFIT':verified&&spend!==null&&spend>0&&revenue!==null&&revenue<spend?'REVIEW_SPEND':null});
+        const {joined_net_revenue,joined_costs,joined_source_reference,...publicRow}=r;
+        items.push({...publicRow,metrics,context,window,verified,profitCents:profit,profitSource:rec?.source_reference??null,signal:profit!==null&&profit<0?'REPORTED_NEGATIVE_ATTRIBUTED_PROFIT':verified&&spend!==null&&spend>0&&revenue!==null&&revenue<spend?'REVIEW_SPEND':null});
       }
       const snapshots=db.rows<Record<string,unknown>>(`SELECT * FROM account_snapshots WHERE account_id=? AND marketplace=? AND page_kind IN ('seller_ads','seller_dashboard','seller_orders') AND captured_at>=? AND captured_at<=? ORDER BY captured_at DESC,id DESC LIMIT 501`,account.id,account.marketplace,i.from,i.to);
       const pick=(metric:string,kinds:string[])=>snapshots.find(s=>kinds.includes(String(s.page_kind))&&knownNumber(parseJsonObject(String(s.metrics_json)),metric)!==null);
@@ -3543,12 +3592,19 @@ export class LocalService {
       const listingCandidates=[];
       if(!i.kind&&!i.externalId){
         const latest=db.rows<Record<string,unknown>>(`SELECT * FROM (SELECT s.*,l.external_id,l.title,l.sku_id,ROW_NUMBER() OVER(PARTITION BY s.listing_id ORDER BY s.captured_at DESC,s.id DESC) rn FROM listing_snapshots s JOIN listings l ON l.id=s.listing_id AND l.account_id=s.account_id WHERE s.account_id=? AND s.captured_at>=? AND s.captured_at<=?) WHERE rn=1 ORDER BY captured_at DESC,id LIMIT 501`,account.id,i.from,i.to);
+        const requested=latest.slice(0,500).flatMap(row=>{const w=observedWindow(parseJsonObject(String(row.evidence_json)));return w?[{listingId:row.listing_id,start:w.from+'T00:00:00.000Z',end:w.to+'T23:59:59.999Z'}]:[];});
+        const financeByWindow=new Map<string,Record<string,unknown>[]>();
+        if(requested.length){
+          const tuples=requested.map(()=>'(?,?,?)').join(',');
+          const records=db.rows<Record<string,unknown>>('WITH wanted(listing_id,period_start,period_end) AS (VALUES '+tuples+') SELECT r.* FROM realized_profit_snapshots r JOIN wanted w ON w.listing_id=r.listing_id AND w.period_start=r.period_start AND w.period_end=r.period_end WHERE r.account_id=?',...requested.flatMap(w=>[w.listingId,w.start,w.end]),account.id);
+          for(const row of records){const key=JSON.stringify([row.listing_id,row.period_start,row.period_end]),list=financeByWindow.get(key)??[];list.push(row);financeByWindow.set(key,list);}
+        }
         for(const row of latest.slice(0,500)){
           const m=parseJsonObject(String(row.metrics_json)),window=observedWindow(parseJsonObject(String(row.evidence_json)));
           if(!window||row.source_class!=='A_PRIMARY_UI')continue;
           const spend=knownNumber(m,'adSpend'),revenue=knownNumber(m,'adAttributedRevenue'),stock=knownNumber(m,'stockAvailable'),orders=knownNumber(m,'adAttributedOrders');
           if(spend===null||spend<=0||revenue===null||stock===null||stock<=0||orders===null||orders<=0||revenue<=spend)continue;
-          const records=db.rows<Record<string,unknown>>('SELECT * FROM realized_profit_snapshots WHERE account_id=? AND listing_id=? AND period_start=? AND period_end=?',account.id,row.listing_id,window.from+'T00:00:00.000Z',window.to+'T23:59:59.999Z');
+          const records=financeByWindow.get(JSON.stringify([row.listing_id,window.from+'T00:00:00.000Z',window.to+'T23:59:59.999Z']))??[];
           const r=records[0];
           if(records.length!==1||!r||parseJsonObject(String(r.evidence_json)).costFieldsConfirmed!==true||profitFields.some(k=>knownNumber(r,k)===null))continue;
           const profit=Number(r.net_revenue_cents)-profitFields.slice(1).reduce((s,k)=>s+Number(r[k]),0);
