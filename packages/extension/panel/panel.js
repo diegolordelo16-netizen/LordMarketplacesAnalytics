@@ -258,6 +258,16 @@ async function flush() {
 }
 
 
+async function discoverAccounts(scan){
+ const buttons=[$('discover-accounts'),$('discover-scan')],out=$('discover-out');
+ buttons.forEach(b=>b.disabled=true);out.textContent='Conferindo lojas autenticadas…';
+ try{
+  const r=await call('capture.discoverSellerTabs',{marketplace:$('discover-market').value,scan});
+  if(!r?.ok){out.textContent=r?.error?.message||'Falha na descoberta.';return;}
+  out.textContent=(r.result.outcomes??[]).map(o=>(MP_LABEL[o.marketplace]||o.marketplace)+' · '+(o.accountHandle?o.accountHandle+' · ':'')+o.status+(o.message?' — '+o.message:'')).join(' | ')||'Nenhuma loja detectada.';
+  await loadSyncAccounts();await loadRecentSyncBatches();
+ }finally{buttons.forEach(b=>b.disabled=false);}
+}
 async function syncAllAccounts() {
   const button = $('sync-all');
   const out = $('sync-out');
@@ -745,6 +755,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('capture-areas').addEventListener('click', () => void captureAreas());
   $('flush').addEventListener('click', () => void flush());
   $('sync-all').addEventListener('click', () => void syncAllAccounts());
+  $('discover-accounts').addEventListener('click',()=>void discoverAccounts(false));
+  $('discover-scan').addEventListener('click',()=>void discoverAccounts(true));
   $('sync-schedule-add').addEventListener('click', () => void createSyncSchedule());
   $('sync-refresh').addEventListener('click', () => void loadSyncSchedules());
   $('sync-cadence').addEventListener('change', () => $('sync-custom-wrap').toggleAttribute('hidden', $('sync-cadence').value !== 'custom'));
