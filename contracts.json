@@ -1692,5 +1692,15 @@
     "event": "bounded agent event",
     "origin": "optional exact HTTPS origin",
     "count": "optional integer 0..500"
+  },
+  "browser.agent.plan": {
+    "jobId": "uuid",
+    "ownerId": "user id",
+    "accountId": "verified account id or null",
+    "goal": "goal category",
+    "categories": "2..6 observed categories",
+    "controls": "bounded semantic counts",
+    "mode": "WEB_CHECK or API",
+    "confirmed": true
   }
 }

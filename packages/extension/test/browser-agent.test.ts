@@ -7,15 +7,16 @@ const code=worker.slice(worker.indexOf('const BROWSER_AGENT_KEY='),worker.indexO
 const origin='https://example.com',root=origin+'/home',sales=origin+'/sales';
 function fixture(){
  const storage:Record<string,any>={},tabs=new Map<number,any>(),events:string[]=[];
- const control={permission:true,owner:'user-a',marketplace:'',account:'store-a',captureCount:0,failCapture:false,failInspection:false};
+ const control={permission:true,owner:'user-a',marketplace:'',account:'store-a',captureCount:0,failCapture:false,failInspection:false,links:[sales,origin+'/checkout','https://other.com/sales'],webSent:false,apiCalls:0,apiAnswer:'LISTINGS',webAvailable:false,webAnswer:'LISTINGS'};
  let seq=0;
- const ctx={URL,TextEncoder,crypto:{subtle:webcrypto.subtle,randomUUID},setTimeout:(f:()=>void)=>f(),
-  chrome:{storage:{local:{get:async(k:string)=>({[k]:structuredClone(storage[k])}),set:async(o:Record<string,any>)=>Object.assign(storage,structuredClone(o))}},permissions:{contains:async()=>control.permission},tabs:{get:async(id:number)=>{if(!tabs.has(id))throw Error('missing');return tabs.get(id);},create:async({url}:any)=>{const t={id:++seq,url,active:false,status:'complete'};tabs.set(t.id,t);return t;},remove:async(id:number)=>{tabs.delete(id);}},scripting:{executeScript:async()=>{if(control.failInspection)throw Error('offline');return [{result:{blocked:false,links:[sales,origin+'/checkout','https://other.com/sales'],shape:[['MAIN','',2]]}}];}}},
+ const ctx={URL,TextEncoder,visionRunning:false,GEMINI_VISION_URL:'https://gemini.google.com/app',geminiWebRead:()=>null,crypto:{subtle:webcrypto.subtle,randomUUID},setTimeout:(f:()=>void)=>f(),
+  chrome:{storage:{local:{get:async(k:string)=>({[k]:structuredClone(storage[k])}),set:async(o:Record<string,any>)=>Object.assign(storage,structuredClone(o))}},permissions:{contains:async({origins}:any)=>origins[0].includes('gemini.google.com')?control.webAvailable:control.permission},tabs:{get:async(id:number)=>{if(!tabs.has(id))throw Error('missing');return tabs.get(id);},create:async({url}:any)=>{const t={id:++seq,url,active:false,status:'complete'};tabs.set(t.id,t);return t;},remove:async(id:number)=>{tabs.delete(id);}},scripting:{executeScript:async({func}:any)=>{if(func.name==='browserAgentWebPrepare')return [{result:true}];if(func.name==='browserAgentWebSend'){control.webSent=true;return [{result:{sent:true}}];}if(func.name==='geminiWebRead')return [{result:control.webAnswer}];if(control.failInspection)throw Error('offline');return [{result:{blocked:false,links:control.links,shape:[['MAIN','',2]],controls:{menus:2,buttons:3,fields:4,filters:1}}}];}}},
+  callHttp:async()=>{control.apiCalls++;return {ok:true,result:{ok:true,category:control.apiAnswer}};},
   callService:async(method:string,p:any)=>{if(method==='account.list')return {ok:true,result:[{id:'store-a',is_active:1,verified_by_user:1}]};if(p.ownerId&&p.ownerId!==control.owner)return {ok:false};events.push(p.event);return {ok:true,result:{ok:true,ownerId:control.owner}};},
   waitForTabComplete:async()=>{},marketplaceOf:()=>control.marketplace,AUTHORIZED_AREA_KINDS:new Set(['seller_dashboard']),readCapturePageInfo:async(id:number)=>({ok:true,accountId:control.account,pageKind:'seller_dashboard',url:tabs.get(id).url,filterSignature:''}),
   captureTab:async()=>{control.captureCount++;if(control.failCapture)throw Error('uncertain');return {ok:true};},
   api:{} as Record<string,(...args:any[])=>any>};
- runInNewContext(code+'\nObject.assign(api,{browserAgentUrl,browserAgentPlan,browserAgentCommand,browserAgentTick});',ctx);
+ runInNewContext(code+'\nObject.assign(api,{browserAgentUrl,browserAgentPlan,browserAgentCommand,browserAgentTick,browserAgentParsePlan,browserAgentControls,browserAgentPrompt});',ctx);
  return {storage,tabs,events,control,api:ctx.api};
 }
 async function start(f:ReturnType<typeof fixture>,accountId?:string){
@@ -49,5 +50,36 @@ describe('autonomous browser agent 4.0.8',()=>{
  });
  it('stops locally even after the service user changes',async()=>{
   const f=fixture();await start(f);f.control.owner='other';await expect(f.api.browserAgentCommand!('status')).rejects.toThrow();await f.api.browserAgentCommand!('stop');expect(f.storage['mi.browserAgent.v1'].job.status).toBe('STOPPED');
+ });
+});
+
+describe('4.0.9 guided planning',()=>{
+ it('ranks custom objectives locally and rejects any nonliteral model output',()=>{
+  const {api}=fixture();expect(api.browserAgentPlan!([sales,origin+'/inventory'],[origin],[],'CUSTOM',[],'inventory')).toEqual([origin+'/inventory',sales]);
+  expect(api.browserAgentParsePlan!('SALES',['SALES','STOCK'])).toBe('SALES');
+  expect(api.browserAgentParsePlan!('SALES; click checkout',['SALES','STOCK'])).toBeNull();
+  expect(api.browserAgentParsePlan!('ADS',['SALES','STOCK'])).toBeNull();
+  expect(api.browserAgentControls!({menus:999,buttons:-1,fields:4,filters:1})).toEqual({menus:120,buttons:0,fields:4,filters:1});
+ });
+ async function guided(f:ReturnType<typeof fixture>,web:boolean,accountId?:string){
+  f.control.links=[sales,origin+'/products'];
+  await f.api.browserAgentCommand!('siteAdd',{origin,confirmed:true});
+  await f.api.browserAgentCommand!('start',{goal:'ALL',seeds:[root],maxPages:2,confirmed:true,confirmedExternal:true,aiWeb:web,aiApi:true,maxAi:1,accountId});
+ }
+ it('uses Web first and does not use API after an uncertain Web submission',async()=>{
+  const f=fixture();f.control.webAvailable=true;await guided(f,true);await f.api.browserAgentTick!();
+  expect(f.control.webSent).toBe(true);expect(f.control.apiCalls).toBe(0);
+  expect((await f.api.browserAgentCommand!('status')).job.results[0]).toMatchObject({planSource:'WEB',category:'LISTINGS'});
+  const g=fixture();g.control.webAvailable=true;g.control.webAnswer='unrecognized';await guided(g,true);await g.api.browserAgentTick!();
+  expect(g.control.webSent).toBe(true);expect(g.control.apiCalls).toBe(0);expect((await g.api.browserAgentCommand!('status')).job.results[0].planSource).toBe('UNCERTAIN');
+ });
+ it('uses permitted API fallback and validates memory only after confirmed capture',async()=>{
+  const f=fixture();f.control.marketplace='mercado_livre';await guided(f,true,'store-a');await f.api.browserAgentTick!();
+  let s=await f.api.browserAgentCommand!('status');expect(f.control.apiCalls).toBe(1);expect(s.job.results[0]).toMatchObject({planSource:'API',category:'LISTINGS'});expect(s.memory[0].validatedCategory).toBeUndefined();
+  await f.api.browserAgentTick!();s=await f.api.browserAgentCommand!('status');expect(s.memory.find((m:any)=>m.url===root).validatedCategory).toBe('LISTINGS');expect(f.control.apiCalls).toBe(1);
+ });
+ it('requires explicit consent before enabling external planning',async()=>{
+  const f=fixture();await f.api.browserAgentCommand!('siteAdd',{origin,confirmed:true});
+  await expect(f.api.browserAgentCommand!('start',{goal:'ALL',seeds:[root],maxPages:1,confirmed:true,aiApi:true,maxAi:1})).rejects.toThrow('confirme o planejamento externo');
  });
 });

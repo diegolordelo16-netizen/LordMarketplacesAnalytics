@@ -364,6 +364,7 @@ export const IPC_METHODS = [
   'agent.workspace.feedback',
   'agent.workspace.models',
   'browser.agent.event',
+  'browser.agent.plan',
   'agent.workspace.learning',
   'agent.memory',
   'agent.budget',

@@ -833,8 +833,8 @@ async function renderBrowserAgent(){
  const s=r.result,j=s.job,sites=$('agent-sites'),selected=sites.value;
  sites.replaceChildren(...s.sites.map(origin=>{const option=document.createElement('option');option.value=origin;option.textContent=origin;return option;}));
  if(s.sites.includes(selected))sites.value=selected;
- out.textContent=j?j.status+' · '+j.seen.length+'/'+j.maxPages+' páginas · '+j.queue.length+' na fila · '+j.results.filter(r=>r.state==='CAPTURED').length+' capturas confirmadas':'Nenhuma tarefa iniciada.';
- $('agent-log').textContent=[...(j?.results??[]).slice(-15).map(v=>v.state+' · '+v.url+(v.layoutChanged?' · layout alterado':'')),...s.log.slice(-10).map(v=>v.at+' · '+v.event+(v.origin?' · '+v.origin:''))].join('\n');
+ out.textContent=j?j.status+' · '+j.seen.length+'/'+j.maxPages+' páginas · '+j.queue.length+' na fila · '+j.results.filter(r=>r.state==='CAPTURED').length+' capturas confirmadas · '+(j.aiUsed??0)+'/'+(j.maxAi??0)+' planejamentos externos':'Nenhuma tarefa iniciada.';
+ $('agent-log').textContent=[...(j?.results??[]).slice(-15).map(v=>v.state+' · '+v.url+(v.layoutChanged?' · layout alterado':'')+(v.controls?' · '+JSON.stringify(v.controls):'')+(v.planSource?' · plano '+v.planSource+(v.category?' / '+v.category:''):'')),...s.log.slice(-10).map(v=>v.at+' · '+v.event+(v.origin?' · '+v.origin:''))].join('\n');
  const busy=j&&['RUNNING','PAUSED'].includes(j.status);
  $('agent-start').disabled=!!busy;$('agent-pause').disabled=j?.status!=='RUNNING';$('agent-resume').disabled=j?.status!=='PAUSED';$('agent-stop').disabled=!busy;
 }
@@ -853,10 +853,14 @@ document.addEventListener('DOMContentLoaded',async()=>{
   await browserAgentPanelAction('siteAdd',{origin,confirmed:true});
  });
  $('agent-site-remove').addEventListener('click',()=>{const origin=$('agent-sites').value;if(origin&&confirm('Remover '+origin+' do escopo do agente? Permissões usadas por outros recursos não serão alteradas.'))void browserAgentPanelAction('siteRemove',{origin,confirmed:true});});
- $('agent-start').addEventListener('click',()=>{
+ $('agent-start').addEventListener('click',async()=>{
   const seeds=$('agent-seeds').value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
   if(!confirm('Iniciar navegação autônoma somente leitura nas origens autorizadas?'))return;
-  void browserAgentPanelAction('start',{seeds,goal:$('agent-goal').value,accountId:$('agent-account').value||null,maxPages:Number($('agent-limit').value),scroll:$('agent-scroll').checked,confirmed:true});
+  const aiWeb=$('agent-ai-web').checked,aiApi=$('agent-ai-api').checked,maxAi=Number($('agent-max-ai').value);
+  const confirmedExternal=maxAi>0&&(aiWeb||aiApi)?confirm('Autoriza enviar ao Gemini somente categorias e contagens estruturais? A API pode gerar custo.'):false;
+  if(maxAi>0&&(aiWeb||aiApi)&&!confirmedExternal)return;
+  if(maxAi>0&&aiWeb&&!await chrome.permissions.request({origins:['https://gemini.google.com/*']}).catch(()=>false)){ $('agent-state').textContent='Permissão Gemini Web não concedida.';return; }
+  void browserAgentPanelAction('start',{seeds,goal:$('agent-goal').value,custom:$('agent-custom').value,menus:$('agent-menus').checked,aiWeb,aiApi,maxAi,confirmedExternal,accountId:$('agent-account').value||null,maxPages:Number($('agent-limit').value),scroll:$('agent-scroll').checked,confirmed:true});
  });
  for(const action of ['pause','resume','stop'])$('agent-'+action).addEventListener('click',()=>void browserAgentPanelAction(action));
  $('agent-refresh').addEventListener('click',()=>void renderBrowserAgent());
