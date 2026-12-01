@@ -1514,6 +1514,19 @@ let adsAccount='',adsEnd='',adsOffset=0;
 const CONTENT_FEATURES=[['reverseEngineering','Referências de anúncios'],['coverAudit','Auditoria de capa'],['intent','Intenção de busca'],['attributeSales','Atributos e conversão']];
 const CONTENT_LIMITS=[['days','Dias por janela'],['maxItems','Máximo de itens'],['minReferenceSamples','Amostra mínima da referência'],['maxObservedOrder','Posição máxima observada'],['minImageWidth','Largura mínima (px)'],['minImageHeight','Altura mínima (px)'],['minAspect','Proporção mínima'],['maxAspect','Proporção máxima'],['minLuma','Luminosidade mínima'],['maxLuma','Luminosidade máxima'],['minContrast','Contraste mínimo'],['minListingsPerAttribute','Anúncios mínimos por grupo'],['minVisits','Visitas mínimas']];
 let contentAccount='',contentEnd='';
+const IMM_LIMITS=[['minAgeDays','Idade mínima (dias)'],['maxAgeHours','Idade máxima da posição (horas)'],['reviewThresholdCents','Capital para revisão (centavos)'],['maxSkus','Máximo de SKUs'],['maxHorizonDays','Horizonte máximo (dias)'],['minMarginPct','Margem mínima (%)']];
+let immAccount='',immOffset=0;
+async function viewImmobilized(){
+ const accountId=state.accountId;if(!accountId)return card('Capital imobilizado','<p>Selecione uma loja.</p>');
+ if(immAccount!==accountId){immAccount=accountId;immOffset=0;}
+ const cfg=await api('growth.immobilized.get',{accountId}),p=cfg.policy;
+ const config=card('Capital imobilizado — política','<div id="imm-config" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision||'')+'"><label><input id="imm-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar</label><div class="form-grid">'+IMM_LIMITS.map(([k,t])=>'<label>'+esc(t)+'<input id="imm-'+k+'" type="number" step="any" value="'+esc(p[k])+'"></label>').join('')+'</div><button class="btn" data-act="imm-save">Salvar política</button></div>');
+ const h=await api('growth.immobilized.history',{accountId,offset:immOffset,limit:20});
+ const history=card('Histórico de estudos','<button class="btn" data-act="imm-prev" '+(immOffset===0?'disabled':'')+'>Anterior</button> <button class="btn" data-act="imm-next" '+(!h.hasMore?'disabled':'')+'>Próximo</button>'+table(['Data','Usuário','Operação','Registro'],h.rows.map(x=>'<tr><td>'+esc(x.at)+'</td><td>'+esc(x.actor_user_id)+'</td><td>'+esc(x.action)+'</td><td><details><summary>Ver registro</summary><pre>'+esc(JSON.stringify(x.after,null,2))+'</pre></details></td></tr>'),'Sem histórico.'));
+ if(!p.enabled)return config+history;
+ const example=[{skuId:'ID interno',positionRevision:'UUID da posição E27',reference:'Inventário conferido',lots:[{lotKey:'LOTE-1',receivedOn:'2025-01-01',units:10}],scenario:{units:5,horizonDays:30,netPriceCents:5000,otherCostsPerUnitCents:1000,allOtherCostsConfirmed:true}}];
+ return config+card('Lotes e cenário de giro','<div id="imm-input" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision)+'"><p>Cadastre primeiro a posição única e o custo vigente em Capital em estoque (E27). Copie o ID do SKU e a revisão da posição. Informe todos os lotes restantes na data da posição, não compras históricas já vendidas. Idade por data UTC; custo vigente, não custo histórico. Cenário opcional, sem previsão de vendas. Valores em centavos.</p><label>Itens em JSON<textarea id="imm-items" rows="12" placeholder="'+esc(JSON.stringify(example,null,2))+'"></textarea></label><label><input id="imm-complete" type="checkbox"> Confirmei todos os lotes restantes por SKU na posição referenciada</label><label><input id="imm-distinct" type="checkbox"> Confirmei lotes e saldos distintos</label><button class="btn" data-act="imm-run">Analisar e registrar</button></div>')+'<div id="imm-result"></div>'+history;
+}
 const REP_METRICS={complaints:'Pedidos com reclamação (%)',sellerCancellations:'Cancelamentos do vendedor (%)',lateDispatch:'Despachos atrasados (%)',responseWithinSla:'Respostas no SLA (%)',rating:'Avaliação média (1–5)'};
 let repAccount='',repOffset=0;
 async function viewReputation(){
@@ -1909,6 +1922,7 @@ const VIEWS = {
   adsIntelligence:{label:'Inteligência Ads',icon:'↗',render:viewAdsIntelligence},
   contentIntelligence:{label:'Inteligência de conteúdo',icon:'◎',render:viewContentIntelligence},
   portfolioMatrix:{label:'Matriz de portfólio',icon:'▦',render:viewPortfolioMatrix},
+  immobilizedCapital:{label:'Capital imobilizado',icon:'↗',render:viewImmobilized},
   reputationIntelligence:{label:'Inteligência de reputação',icon:'↗',render:viewReputation},
   freightIntelligence:{label:'Inteligência de frete',icon:'↗',render:viewFreight},
   seasonality:{label:'Inteligência de sazonalidade',icon:'↗',render:viewSeasonality},
@@ -2091,6 +2105,24 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'imm-save':async()=>{
+    const e=$('#imm-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');const policy={enabled:$('#imm-enabled').checked};
+    for(const [k] of IMM_LIMITS){const v=$('#imm-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}
+    if(!confirm('Salvar política?'))return;await api('growth.immobilized.set',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,policy,confirmed:true});await renderView();
+  },
+  'imm-prev':async()=>{immOffset=Math.max(0,immOffset-20);await renderView();},
+  'imm-next':async()=>{immOffset+=20;await renderView();},
+  'imm-run':async()=>{
+    const e=$('#imm-input'),root=$('#imm-result');if(!e||!root||e.dataset.account!==state.accountId)throw Error('Loja mudou');
+    if(!$('#imm-complete').checked||!$('#imm-distinct').checked)throw Error('Confirme os lotes');
+    const input={items:JSON.parse($('#imm-items').value),completeLotsConfirmed:true,distinctLotsConfirmed:true};
+    if(!confirm('Registrar estudo declarado e autoria?'))return;
+    const r=await api('growth.immobilized.run',{accountId:e.dataset.account,expectedRevision:e.dataset.revision,input,confirmed:true});
+    if(!root.isConnected||e.dataset.account!==state.accountId)return;
+    const f=v=>v===null||v===undefined?'—':num(v,2),m=v=>v===null||v===undefined?'—':'R$ '+num(v/100,2);
+    const labels={VALUED:'Avaliado',POSITION_REVISION_CHANGED:'Revisão alterada',MISSING_POSITION:'Posição ausente',STALE_POSITION:'Posição vencida',DUPLICATE_BALANCE:'Saldo duplicado',MISSING_COST:'Custo ausente',LOT_BALANCE_MISMATCH:'Lotes não conciliados',LOT_AFTER_POSITION:'Lote posterior à posição',VALUE_OUT_OF_RANGE:'Valor fora do limite'};
+    root.innerHTML=card('Capital envelhecido','<p>Total da conta (somente escopo completo): '+m(r.totalAgedCapitalCents)+' | '+num(r.valuedSkus)+' SKUs avaliados de '+num(r.totalSkus)+'.</p>'+table(['SKU','Situação','Idade média','Unidades antigas','Capital antigo','Revisar','Margem cenário %','Capital liberado cenário'],r.rows.map(x=>'<tr><td>'+esc(x.sku)+'</td><td>'+esc(labels[x.status]||x.status)+'</td><td>'+f(x.weightedAgeDays)+'</td><td>'+f(x.agedUnits)+'</td><td>'+m(x.agedCapitalCents)+'</td><td>'+(x.review?'Sim':'—')+'</td><td>'+f(x.scenario?.marginPct)+'</td><td>'+m(x.scenario?.releasedCapitalCents)+'</td></tr>'),'Sem dados.')+'<details><summary>Lotes, custos, cenários e referências</summary><pre>'+esc(JSON.stringify(r,null,2))+'</pre></details>');
+  },
   'rep-save':async()=>{
     const e=$('#rep-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
     const read=id=>{const v=$(id).value.trim();if(!v)throw Error('Preencha os limites');return Number(v);};

@@ -3873,3 +3873,24 @@ describe('Growth E43 — inteligência de reputação',()=>{
  expect((await call('growth.reputation.run',args)).ok).toBe(false);
  });
 });
+
+describe('Growth E47 — capital imobilizado',()=>{
+ it('reconcilia lotes com posição E27, bloqueia duplicidades e isola conta',async()=>{
+ const accountId='imm-a',other='imm-b';seedImportAccount(accountId);seedImportAccount(other);
+ const a=(await call('catalog.sku.upsert',{accountId,sku:'IMM-A'})).result as {id:string};
+ expect((await call('growth.stockCapital.set',{accountId,expectedRevision:null,policy:{enabled:true,maxAgeHours:24,maxSkus:100,reviewThresholdCents:1000},confirmed:true})).ok).toBe(true);
+ expect((await call('finance.costs.upsert',{accountId,skuId:a.id,unitCostCents:100})).ok).toBe(true);
+ const pos={units:10,observedAt:new Date().toISOString(),poolKey:'ERP-IMM',reference:'inventário',unit:'UNIT',uniqueBalanceConfirmed:true};
+ const record=await call('growth.stockCapital.position',{accountId,skuId:a.id,position:pos,expectedRevision:null,reason:'conferência',confirmed:true});expect(record.ok).toBe(true);
+ const cfg=(await call('growth.immobilized.get',{accountId})).result as {policy:Record<string,unknown>};
+ const policy={...cfg.policy,enabled:true};const saved=await call('growth.immobilized.set',{accountId,expectedRevision:null,policy,confirmed:true});expect(saved.ok).toBe(true);
+ const input={items:[{skuId:a.id,positionRevision:(record.result as {revision:string}).revision,reference:'inventário',lots:[{lotKey:'A',receivedOn:new Date(Date.now()-120*86400000).toISOString().slice(0,10),units:10}]}],completeLotsConfirmed:true,distinctLotsConfirmed:true};
+ const args={accountId,expectedRevision:(saved.result as {revision:string}).revision,input,confirmed:true};
+ expect((await call('growth.immobilized.run',args)).result).toMatchObject({complete:true,totalAgedCapitalCents:1000,valuedSkus:1});
+ expect((await call('growth.immobilized.run',{...args,input:{...input,items:[{...input.items[0],lots:[]}]}})).result).toMatchObject({complete:false,totalAgedCapitalCents:null,valuedSkus:0});
+ expect((await call('growth.immobilized.run',{...args,accountId:other})).ok).toBe(false);
+ expect((await call('growth.immobilized.history',{accountId})).result).toMatchObject({rows:[{action:'GROWTH_IMMOBILIZED_RUN',actor_user_id:expect.any(String)},{action:'GROWTH_IMMOBILIZED_RUN'},{action:'GROWTH_IMMOBILIZED_POLICY'}]});
+ expect((await call('growth.immobilized.set',{accountId,expectedRevision:args.expectedRevision,policy:{...policy,enabled:false},confirmed:true})).ok).toBe(true);
+ expect((await call('growth.immobilized.run',args)).ok).toBe(false);
+ });
+});
