@@ -1661,5 +1661,29 @@
     "legacyModel": "optional known Gemini model",
     "confirmed": true
   },
-  "agent.workspace.models": {}
+  "agent.workspace.models": {},
+  "ai.providers.adaptive.set": {
+    "policy": {
+      "costOptimization": "boolean",
+      "qualityFloor": "0..100",
+      "recovery": "boolean",
+      "degradationPoints": "5..80",
+      "minimumSamples": "3..100"
+    },
+    "confirmed": true
+  },
+  "ai.providers.benchmark.schedule": {
+    "id": "uuid or legacy",
+    "task": "arithmetic | extraction | missing | vision",
+    "legacyModel": "optional known Gemini model",
+    "intervalMinutes": "15..10080",
+    "confirmed": true
+  },
+  "ai.providers.benchmark.remove": {
+    "id": "uuid",
+    "confirmed": true
+  },
+  "agent.workspace.learning": {
+    "accountId": "string"
+  }
 }
