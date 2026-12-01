@@ -1505,6 +1505,25 @@ const MARKET_LIMITS=[['days','Dias por janela'],['minSearches','Buscas mínimas'
 const MARKET_METRICS=[['searches','Buscas no período'],['activeOffers','Ofertas ativas no fim do período'],['reviewsSample','Avaliações de concorrentes examinadas'],['complaintReviews','Avaliações com reclamações']];
 const MARKET_CHANNELS=['mercado_livre','shopee','amazon'];
 let marketResearchEnd='',marketResearchOffset=0,marketResearchAccount='';
+const PRICING_FEATURES=[['elasticity','Elasticidade observacional'],['competitivePrice','Vantagem de preço'],['priceWar','Quedas paralelas de preços'],['discountWaste','Desconto e lucro observado']];
+const PRICING_LIMITS=[['days','Dias por janela'],['maxListings','Máximo de anúncios'],['minUnits','Unidades mínimas'],['minVisits','Visitas mínimas'],['minUnitPriceChangePct','Variação unitária mínima (%)'],['maxCompetitorAgeDays','Idade máxima de observação (dias)'],['minRivals','Concorrentes mínimos'],['rivalDropPct','Queda mínima concorrente (%)'],['minPriceGapPct','Diferença mínima de preço (%)']];
+let pricingAccount='',pricingEnd='',pricingOffset=0;
+async function viewPricingAnalytics(){
+ const accountId=state.accountId;
+ if(!accountId)return card('Inteligência de preço','<p>Selecione uma loja.</p>');
+ if(pricingAccount!==accountId){pricingAccount=accountId;pricingEnd='';pricingOffset=0;}
+ const end=pricingEnd||new Date().toISOString().slice(0,10),config=await api('growth.pricing.get',{accountId}),p=config.policy;
+ const report=await api('growth.pricing.report',{accountId,end,offset:pricingOffset,limit:100}),w=report.windows;
+ const money=n=>Number.isSafeInteger(n)?brl(n):'—',number=n=>typeof n==='number'&&Number.isFinite(n)?num(n,2):'—';
+ const settings=card('Inteligência de preço — configuração','<div id="pricing-config" data-account="'+esc(accountId)+'" data-revision="'+esc(config.revision||'')+'"><label><input id="pricing-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar análise de preços</label>'+PRICING_FEATURES.map(([k,t])=>'<label><input type="checkbox" data-pricing-feature="'+k+'" '+(p.features.includes(k)?'checked':'')+'> '+esc(t)+'</label>').join('')+'<div class="form-grid">'+PRICING_LIMITS.map(([k,t])=>'<label>'+esc(t)+'<input type="number" min="0" step="any" id="pricing-limit-'+k+'" value="'+esc(p[k])+'"></label>').join('')+'</div><button class="btn" data-act="pricing-save">Salvar configuração</button></div>');
+ if(!p.enabled)return settings+card('Módulo desativado','<p>Nenhuma alteração de preço será executada.</p>');
+ const filter=card('Períodos encerrados','<div class="form-row"><label>Fim exclusivo UTC<input type="date" id="pricing-report-end" value="'+esc(end)+'"></label><button class="btn" data-act="pricing-filter">Consultar</button></div><p>Anterior: '+esc(w.previousStart)+' até '+esc(w.currentStart)+' · Atual: '+esc(w.currentStart)+' até '+esc(w.end)+'</p><p>Resultados: '+num(report.availableListings??0)+' de '+num(report.totalListings)+' anúncios. '+(report.truncated?'Escopo concorrente excedeu 5000 relações.':'')+'</p><button class="btn" data-act="pricing-prev" '+(pricingOffset===0?'disabled':'')+'>Anterior</button> <button class="btn" data-act="pricing-next" '+(pricingOffset+100>=(report.availableListings??0)?'disabled':'')+'>Próximo</button>');
+ const studied=card('Receita unitária e quantidade vendida','<p>GMV por unidade é um preço realizado aproximado, não preço de tabela. Elasticidade arco é uma associação observacional, não efeito causal de preço.</p>'+table(['Anúncio','GMV/unidade anterior → atual','Variação (%)','Unidades (%)','Elasticidade proxy','Desconto','Variação de lucro'],report.listings.map(x=>{const z=x.pricingStudy||{};return '<tr><td>'+esc(x.label)+'<br><small>'+esc(x.id)+'</small></td><td>'+money(z.previousUnitGmvCents)+' → '+money(z.currentUnitGmvCents)+'</td><td>'+number(z.unitGmvChangePct)+'</td><td>'+number(z.unitsChangePct)+'</td><td>'+number(z.arcElasticityProxy)+'</td><td>'+esc(z.discountStatus||'—')+'</td><td>'+money(z.profitDeltaCents)+'</td></tr>';}),'Sem observações comparáveis.'));
+ const discount=p.features.includes('discountWaste')?card('Descontos declarados','<p>Registre promoções realmente praticadas na janela atual. A queda de receita unitária e lucro conciliado não comprova desperdício causal.</p><div id="discount-entry" data-account="'+esc(accountId)+'" class="form-grid"><label>Anúncio (ID interno)<input id="discount-listing"></label><label>Início UTC<input id="discount-start" type="date" value="'+esc(w.currentStart)+'"></label><label>Fim inclusivo UTC<input id="discount-end" type="date" value="'+new Date(Date.parse(w.end+'T00:00:00Z')-86400000).toISOString().slice(0,10)+'"></label><label>Referência da promoção<input id="discount-reference" maxlength="500"></label></div><button class="btn" data-act="discount-record">Registrar promoção</button>'+table(['Anúncio','Referência','Autor','Ação'],report.discountEvidence.slice(0,200).map(x=>'<tr><td>'+esc(x.listing_id)+'</td><td>'+esc(x.reference)+'</td><td>'+esc(x.created_by)+'</td><td><button class="btn" data-act="discount-revoke" data-id="'+esc(x.id)+'" data-account="'+esc(accountId)+'">Revogar</button></td></tr>'),'Sem promoções declaradas.')+'<p>Até 200 evidências exibidas.</p>'):'';
+ const competitors=p.features.includes('competitivePrice')?card('Preço competitivo','<p>Preço próprio do cadastro local; sua atualização não comprova data de preço. Frete ausente torna o total indisponível.</p>'+table(['Produto','Concorrente','Total próprio','Total concorrente','Diferença (%)','Classificação'],report.comparisons.slice(0,200).map(x=>'<tr><td>'+esc(x.ownTitle)+'</td><td>'+esc(x.rivalTitle)+'</td><td>'+money(x.ownTotalCents)+'</td><td>'+money(x.rivalTotalCents)+'</td><td>'+number(x.gapPct)+'</td><td>'+esc(x.status)+'</td></tr>'),'Sem relações comparáveis.')+'<p>Até 200 relações exibidas.</p>'):'';
+ const war=p.features.includes('priceWar')?card('Alerta de quedas paralelas','<p>Reduções em concorrentes aprovados, sem provar coordenação ou guerra de preços.</p>'+table(['Produto','Canal','Concorrentes elegíveis','Reduções','Classificação'],report.parallelDeclines.slice(0,200).map(x=>'<tr><td>'+esc(x.ownTitle)+'</td><td>'+esc(x.marketplace)+'</td><td>'+num(x.eligible)+'</td><td>'+num(x.declines.length)+'</td><td>'+esc(x.status)+'</td></tr>'),'Sem observações elegíveis.')+'<p>Até 200 grupos exibidos.</p>'):'';
+ return settings+filter+(p.features.some(x=>x==='elasticity'||x==='discountWaste')?studied:'')+discount+competitors+war;
+}
 async function viewMarketResearch(){
  const accountId=state.accountId;
  if(!accountId)return card('Inteligência comercial','<p>Selecione uma loja.</p>');
@@ -1576,6 +1595,7 @@ const VIEWS = {
   systemHealth: { label:'Saúde do sistema', icon:'✓', render:viewSystemHealth },
   growthOpportunities: { label: 'Oportunidades de crescimento', icon: '↗', render: viewGrowthOpportunities },
   marketResearch:{label:'Inteligência comercial',icon:'◎',render:viewMarketResearch},
+  pricingAnalytics:{label:'Inteligência de preço',icon:'$',render:viewPricingAnalytics},
   revenueRadar: { label: 'Radar de vendas perdidas', icon: '◎', render: viewRevenueRadar },
   exec: { label: 'Visão executiva', icon: '◧', render: viewExec },
   prestart: { label: 'Pré-Start & Diagnóstico', icon: '✓', render: viewPrestart },
@@ -1741,6 +1761,25 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'pricing-save':async()=>{
+    const e=$('#pricing-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
+    const policy={enabled:$('#pricing-enabled').checked,features:[...e.querySelectorAll('[data-pricing-feature]:checked')].map(x=>x.dataset.pricingFeature)};
+    for(const [k] of PRICING_LIMITS){const raw=$('#pricing-limit-'+k).value.trim();if(!raw)throw Error('Preencha os limites');policy[k]=Number(raw);}
+    if(!confirm('Salvar política de precificação?'))return;
+    await api('growth.pricing.set',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,policy,confirmed:true});pricingOffset=0;toast('Política registrada.');if(e.isConnected)await renderView();
+  },
+  'pricing-filter':async()=>{pricingEnd=$('#pricing-report-end').value;pricingOffset=0;await renderView();},
+  'pricing-prev':async()=>{pricingOffset=Math.max(0,pricingOffset-100);await renderView();},
+  'pricing-next':async()=>{pricingOffset+=100;await renderView();},
+  'discount-record':async()=>{
+    const e=$('#discount-entry');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
+    if(!confirm('Confirma desconto realmente praticado nesta janela?'))return;
+    await api('growth.pricing.discountRecord',{accountId:e.dataset.account,listingId:$('#discount-listing').value.trim(),periodStart:$('#discount-start').value,periodEnd:$('#discount-end').value,reference:$('#discount-reference').value,confirmed:true});toast('Promoção registrada.');if(e.isConnected)await renderView();
+  },
+  'discount-revoke':async d=>{
+    if(d.account!==state.accountId)throw Error('Loja mudou');const reason=prompt('Motivo da revogação:');if(!reason)return;
+    await api('growth.pricing.discountRevoke',{accountId:d.account,id:d.id,reason,confirmed:true});toast('Evidência revogada.');await renderView();
+  },
   'market-save':async()=>{
     const e=$('#market-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
     const policy={enabled:$('#market-enabled').checked,features:[...e.querySelectorAll('[data-market-feature]:checked')].map(x=>x.dataset.marketFeature)};
