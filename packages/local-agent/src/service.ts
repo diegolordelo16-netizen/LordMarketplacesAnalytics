@@ -160,6 +160,7 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'gemini.clearKey': 'manage_gemini_key',
   'account.upsert': 'manage_accounts',
   'account.list': 'view_reports',
+  'account.observeSellerId': 'manage_accounts',
   'account.setActive': 'manage_accounts',
   'account.confirmDetected': 'manage_accounts',
   'user.list': 'manage_users',
@@ -1241,11 +1242,24 @@ export class LocalService {
     });
 
     this.register('account.list', () =>
-      db.rows<{ id: string; marketplace: string; display_name: string; verified_by_user: number; detection_confidence: number; is_active: number }>(
-        'SELECT id, marketplace, display_name, verified_by_user, detection_confidence, is_active FROM accounts ORDER BY marketplace, display_name',
+      db.rows<{ id: string; marketplace: string; display_name: string; handle: string|null; official_seller_id: string|null; verified_by_user: number; detection_confidence: number; is_active: number }>(
+        "SELECT a.id,a.marketplace,a.display_name,a.handle,a.verified_by_user,a.detection_confidence,a.is_active,json_extract(s.value_json,'$.officialSellerId') AS official_seller_id FROM accounts a LEFT JOIN settings s ON s.key='seller_identity:'||a.id ORDER BY a.marketplace,a.display_name",
       ),
     );
 
+    this.register('account.observeSellerId',(payload,auth)=>db.transaction(()=>{
+      if(!auth)throw Error('usuário autenticado necessário');
+      const i=z.object({accountId:z.string().min(1).max(256),marketplace:z.enum(['mercado_livre','shopee','amazon']),officialSellerId:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{2,63}$/),origin:z.string().url()}).strict().parse(payload);
+      const allowed={mercado_livre:'https://vendedores.mercadolivre.com.br',shopee:'https://seller.shopee.com.br',amazon:'https://sellercentral.amazon.com.br'};
+      if(i.origin!==allowed[i.marketplace]||!i.accountId.startsWith(i.marketplace+':ui:')||!db.row('SELECT id FROM accounts WHERE id=? AND marketplace=? AND is_active=1',i.accountId,i.marketplace))throw Error('origem ou conta não autorizada');
+      const key='seller_identity:'+i.accountId;
+      const prior=db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?',key);
+      if(prior&&JSON.parse(prior.value_json).officialSellerId!==i.officialSellerId)throw Error('ID oficial mudou; associação bloqueada');
+      const duplicate=db.row("SELECT a.id FROM accounts a JOIN settings s ON s.key='seller_identity:'||a.id WHERE a.marketplace=? AND a.id<>? AND json_extract(s.value_json,'$.officialSellerId')=?",i.marketplace,i.accountId,i.officialSellerId);
+      if(duplicate)throw Error('ID oficial já associado a outra conta');
+      if(!prior){const after={officialSellerId:i.officialSellerId,origin:i.origin,source:'VISIBLE_LABEL'};saveControlSetting(key,after,auth.userId);controlRevision(auth,'ACCOUNT_SELLER_ID_OBSERVED','account',i.accountId,null,after,i.accountId);}
+      return {ok:true,officialSellerId:i.officialSellerId};
+    }));
     this.register('account.confirmDetected', (payload, auth) => {
       const { accountId } = z.object({ accountId: z.string().min(1).max(256), confirmed: z.literal(true) }).strict().parse(payload);
       const changed = db.db.prepare('UPDATE accounts SET verified_by_user = 1, updated_at = ? WHERE id = ? AND is_active = 1 AND verified_by_user = 0')
