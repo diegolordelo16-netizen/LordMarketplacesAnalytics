@@ -47,3 +47,36 @@ F: painel Ads existente carrega conciliação da campanha com JOIN e conciliaç�
 ## Etapa 15 — candidata 3.24.0
 Quatro eixos: referências de concorrentes aprovados que aparecem entre os primeiros cartões das amostras públicas (não vendas comprovadas); comparação de título, atributos, descrições e promoções observadas; auditoria objetiva de capa identificada inequivocamente, com dimensões naturais, proporção e, quando canvas permite, média de luminosidade e desvio padrão global de luminância; hipóteses lexicais de intenção de busca usando dicionários configuráveis; associação de atributos de catálogo à conversão por categoria, marketplace, filtros e janela com amostra mínima em ambos os grupos. Não prova eficácia de conteúdo, ranking integral, intenção real ou causalidade.
 Extensão registra novas medidas opcionais nos JSON existentes, sem contornar CORS e sem inventar pixels. Não identifica capa quando há ambiguidade. Dados do catálogo local não constituem histórico garantido de atributos. Configuração por loja, funções individuais, limites, autoria e relatórios locais. F: busca em lote de evidências de conteúdo, mapas de agrupamento, reutilização do seletor de janelas Ads e índices de conteúdo/catálogo; limites explícitos de registros. Migração 060, UI, contratos e testes. Etapas 16–20 (25 eixos) continuam pendentes, além de ampliações e homologação externa.
+
+## Entregas atômicas restantes (E/F)
+Cada ID vira uma entrega independente ou agrupamento pequeno somente quando compartilhar um requisito inseparável. Portão obrigatório: implementação útil de ponta a ponta, opt-in por conta, configuração e limites, fonte de evidência, auditoria de autoria, contratos, painel, testes unitários e IPC, CI Linux/Windows verde antes da integração. Dados reais e benchmarks em hardware do operador são homologações separadas. Não contar uma função parcial como encerrada.
+| Tarefa | Função | Critério de aceite |
+|---|---|---|
+| E25 | Matriz de portfólio | Quadrantes por crescimento de pedidos e margem líquida conciliada; grupo produto/SKU/anúncio; amostra, conflitos, rastreabilidade |
+| E26 | Previsão SKU | Série de janelas explícitas não sobrepostas por SKU; ausência não é zero; backtest temporal contra baseline; faixa empírica; bloqueio por erro |
+| E27 | Capital em estoque | Estoque único por SKU e custo vigente; duplicidades e unidades desconhecidas bloqueiam total |
+| E28 | Kits e afinidade | Pedidos com itens efetivamente comprados juntos; suporte, confiança, lift e margem do kit; sem inferir afinidade de totais |
+| E29 | Lacunas de sortimento | Mapeamento de categorias/atributos e pesquisa comparável, demanda observada e ausência no catálogo |
+| E30 | Ciclo de vida | Histórico verificável, critérios de lançamento/crescimento/maturidade/declínio e sinais de confiança |
+| E31 | Simulador digital | Cenários com premissas de preço, custos, tráfego, conversão, estoque e gasto; sensibilidade e limites; sem previsão causal |
+| E34 | Metas | Metas comerciais por período, conta e escopo, acompanhamento e histórico de revisões |
+| E35 | Memória lucrativa | Evidências antes/depois, resultado financeiro conciliado, estratégia e escopo, sem inferência causal |
+| E40 | Lançamentos | Acompanhamento de coortes de anúncios recém-lançados, amostra e resultado econômico |
+| E24 | Simulador de busca | Cenários condicionais com exposição/cliques/conversão; parâmetros e limites explícitos |
+| E36 | Share of search | Amostras de SERP comparáveis por termo, canal e período, cobertura conhecida e metodologia |
+| E37 | Buy Box | Observação explícita da oferta em destaque; histórico e sinais por preço/frete/estoque |
+| E38 | Força comercial | Indicadores normalizados e pesos editáveis; cobertura mínima; composição transparente |
+| E39 | Benchmark | Comparação por pares e períodos equivalentes; amostra e indicadores verificados |
+| E41 | Sazonalidade | Séries não sobrepostas e ciclos completos, baseline e avaliação retrospectiva |
+| E42 | Frete | Comparação por região/modalidade, efeito econômico observado e simulação |
+| E43 | Reputação | Evolução de métricas de atendimento e reputação, alertas por amostra |
+| E47 | Capital imobilizado | Estoque/custo/idade comprovados, cenário de giro e margem; sem duplicar saldo |
+| E50 | Saúde comercial | Sinais calibrados de risco com cobertura, limites, validação retrospectiva |
+| E44 | Recompra | Pedidos deduplicados e identificador pseudonimizado estável; janela e elegibilidade |
+| E45 | Coortes | Primeira compra observável, censura da janela, retenção por mês e amostra |
+| E46 | Fornecedores | Cadastro, lead time real, custo, qualidade e entregas por fornecedor |
+| E48 | Expansão | Cenários econômicos de novo canal com taxas, logística e investimento explícitos |
+| E49 | Regiões | Demanda/vendas agregadas por região, margem e cobertura; sem PII |
+F acompanha cada entrega (consultas em lote, índices adequados, limites, regressão). Ao fechar cada conjunto, medir desempenho reproduzível em base sintética, documentar volume e método. Não declarar benchmarks reais sem execução.
+## E25 — candidata independente 3.24.1
+Matriz por produto, SKU ou anúncio, opt-in por conta, janelas comerciais UTC encerradas, crescimento de pedidos e margem líquida sobre receita líquida conciliada. Quatro quadrantes, alerta de prejuízo e insuficiência. Cada grupo inclui todos os anúncios atualmente cadastrados; vínculo de catálogo histórico não verificado. Exige mesmas assinaturas de filtros em todos os anúncios e períodos, duas observações elegíveis por anúncio, mínimo de pedidos em cada período e registro financeiro único por anúncio sem sobreposição, com todos os custos confirmados e receita conciliada. Soma somente conjuntos completos; não confundir com cobertura integral da plataforma. Valores declarados permanecem identificados. Sem ação remota. Interface, política com revisão e autoria, evidência paginada, teste de regressão e unitários. F: reutilização de seletor de janelas e conciliação existentes, consulta em lote, limites e paginação de resposta. A publicação exige CI própria. E26–E49 da tabela ainda não concluídas.
