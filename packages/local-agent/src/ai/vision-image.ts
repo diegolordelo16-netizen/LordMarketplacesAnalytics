@@ -2,7 +2,7 @@ import {deflateSync} from 'node:zlib';
 import {z} from 'zod';
 
 const kinds=['TABLE','ROW','HEADING','CHART','PANEL','TAB'] as const;
-export const visionLayoutSchema=z.array(z.object({kind:z.enum(kinds),x:z.number().int().min(0).max(99),y:z.number().int().min(0).max(99),w:z.number().int().min(1).max(100),h:z.number().int().min(1).max(100)}).strict().refine(b=>b.x+b.w<=100&&b.y+b.h<=100)).min(1).max(80);
+export const visionLayoutSchema=z.array(z.object({kind:z.enum(kinds),x:z.number().int().min(0).max(99),y:z.number().int().min(0).max(99),w:z.number().int().min(1).max(100),h:z.number().int().min(1).max(100)}).strict().refine(b=>b.x+b.w<=100&&b.y+b.h<=100)).max(80);
 export type VisionLayout=z.infer<typeof visionLayoutSchema>;
 const colors:Record<typeof kinds[number],number[]>={TABLE:[71,85,105],ROW:[148,163,184],HEADING:[15,118,110],CHART:[124,58,237],PANEL:[37,99,235],TAB:[180,83,9]};
 function crc32(b:Buffer){let c=0xffffffff;for(const v of b){c^=v;for(let i=0;i<8;i++)c=(c>>>1)^((c&1)?0xedb88320:0);}return (c^0xffffffff)>>>0;}
