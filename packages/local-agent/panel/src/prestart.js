@@ -40,15 +40,33 @@
     return sessionStorage.getItem('mi.token') ?? '';
   }
 
+  // The panel and extension can outlive the service session. Recover only from
+  // the existing same-origin endpoint, and retry at most one rejected request.
+  let recovery = null;
+  async function synchronizeToken() {
+    if (!recovery) recovery = recoverToken().finally(() => { recovery = null; });
+    const token = await recovery;
+    if (token) state.token = token;
+    return token;
+  }
+
   async function api(path, options = {}) {
-    const res = await fetch(path, {
+    if (!state.token && !await synchronizeToken()) throw Error('Sessão local indisponível.');
+    const request = () => fetch(path, {
       ...options,
+      cache: 'no-store',
       headers: {
-        authorization: `Bearer ${state.token}`,
         'content-type': 'application/json',
         ...(options.headers ?? {}),
+        authorization: `Bearer ${state.token}`,
       },
     });
+    const sent = state.token;
+    let res = await request();
+    if (res.status === 401) {
+      const fresh = await synchronizeToken();
+      if (fresh && fresh !== sent) res = await request();
+    }
     const body = await res.json().catch(() => ({}));
     if (!res.ok || body.ok === false) {
       const message = body?.error?.message ?? `HTTP ${res.status}`;
@@ -150,11 +168,7 @@
   /** Entrega token, porta e pasta da extensão para a extensão, se ela estiver viva. */
   async function handTokenToExtension() {
     try {
-      await fetch('/api/prestart/handshake', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${state.token}` },
-        body: JSON.stringify({ token: state.token, port: Number(location.port) || 47811 }),
-      });
+      await api('/api/prestart/handshake', { method: 'POST', body: JSON.stringify({ port: Number(location.port) || 47811 }) });
     } catch {
       /* serviço fora do ar: nada a repassar */
     }
@@ -188,11 +202,12 @@
         'beforeend',
         `<div class="ps-line"><span class="ps-dot ok"></span> host nativo: ${esc(hostCheck?.detail ?? '—')}</div>
          <div class="ps-line"><span class="ps-dot ${extState}"></span> extensão: ${
-           state.extensionConnected ? 'conectada (ping recebido)' : 'sem ping da extensão ainda'
+           status?.connected ? 'conectada (ping recebido)' : 'sem ping da extensão ainda'
          }</div>
          <div class="ps-line"><span class="ps-dot ${diagState}"></span> ${diagLine}</div>`,
       );
-      setExtBadge(status?.connected === true);
+      state.extensionConnected = status?.connected === true;
+      setExtBadge(state.extensionConnected);
     } catch (err) {
       out.innerHTML = `<div class="ps-bad">Falha: ${esc(err.message)}</div>`;
     }
@@ -303,7 +318,8 @@
           if (connected) toast('Extensão conectada.', 'ok');
         }
       } catch {
-        /* silencioso: o selo só muda quando há resposta */
+        state.extensionConnected = false;
+        setExtBadge(false);
       }
     }, 4000);
   }
@@ -317,6 +333,7 @@
     try {
       const result = await api('/api/token');
       const token = result?.token ?? '';
+      if (token) { state.token = token; sessionStorage.setItem('mi.token', token); }
       const port = result?.port ?? (location.port || '—');
       $('#ps-cred-port').textContent = String(port);
       $('#ps-cred-token').textContent = token || '—';
@@ -343,7 +360,8 @@
    */
   async function recoverToken() {
     try {
-      const res = await fetch('/api/token');
+      const res = await fetch('/api/token', { cache: 'no-store' });
+      if (!res.ok) return '';
       const body = await res.json();
       const token = body?.result?.token;
       if (!token) return '';
@@ -355,7 +373,8 @@
   }
 
   async function boot() {
-    state.token = readToken() || (await recoverToken());
+    state.token = readToken();
+    await synchronizeToken();
     if (!state.token) {
       $('#ps-checks').innerHTML =
         '<div class="note bad">Não foi possível falar com o serviço local. Abra pelo atalho do Menu Iniciar.</div>';
@@ -376,6 +395,8 @@
           sessionStorage.setItem('mi.token', rotated.token);
         }
         await loadCredentials();
+        await handTokenToExtension();
+        await testPing();
         $('#ps-cred-out').innerHTML =
           '<div class="ps-ok">Token novo gerado. O token anterior deixou de valer.</div>';
       } catch (err) {
@@ -403,6 +424,7 @@
     $('#ps-go').addEventListener('click', goDashboard);
     $('#ps-dock-go').addEventListener('click', goDashboard);
 
+    await handTokenToExtension();
     refresh();
     startLogPolling();
     watchExtension();
