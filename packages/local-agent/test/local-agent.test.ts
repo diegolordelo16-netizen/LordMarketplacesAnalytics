@@ -3540,7 +3540,7 @@ describe('Growth E29 — lacunas de sortimento',()=>{
  const method='mesmo método declarado',id='00000000-0000-4000-8000-000000000051',foreign='00000000-0000-4000-8000-000000000052';
  const insert=db.db.prepare('INSERT INTO growth_market_research(id,account_id,topic,topic_key,marketplace,method,period_start,period_end,evidence_ref,metrics_json,created_at,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)');
  const actor=db.row<{id:string}>('SELECT id FROM users ORDER BY id LIMIT 1')!.id;
- for(const [rid,account] of [[id,accountId],[foreign,other]])insert.run(rid,account,'capacete azul','capacete azul','mercado_livre',method,from,to,'relatório de pesquisa',JSON.stringify({searches:1000,activeOffers:20,reviewsSample:null,complaintReviews:null,themes:[]}),new Date().toISOString(),actor);
+ for(const [rid,account] of [[id,accountId],[foreign,other]] as const)insert.run(rid,account,'capacete azul','capacete azul','mercado_livre',method,from,to,'relatório de pesquisa',JSON.stringify({searches:1000,activeOffers:20,reviewsSample:null,complaintReviews:null,themes:[]}),new Date().toISOString(),actor);
  const product=(await call('catalog.product.upsert',{accountId,name:'Capacete',category:'Capacetes'})).result as {id:string};
  const sku=(await call('catalog.sku.upsert',{accountId,productId:product.id,sku:'SORT-A',attributes:{cor:'preto'}})).result as {id:string};
  const mapping={marketplace:'mercado_livre',method,from,to,catalogReference:'ERP revisado',catalogCompleteConfirmed:true,mappings:[{researchId:id,category:'Capacetes',attributes:[{key:'cor',value:'azul'}]}]};
