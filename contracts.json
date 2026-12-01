@@ -1685,5 +1685,12 @@
   },
   "agent.workspace.learning": {
     "accountId": "string"
+  },
+  "browser.agent.event": {
+    "jobId": "uuid",
+    "ownerId": "optional user id",
+    "event": "bounded agent event",
+    "origin": "optional exact HTTPS origin",
+    "count": "optional integer 0..500"
   }
 }

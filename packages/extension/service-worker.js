@@ -301,6 +301,7 @@ chrome.action.onClicked.addListener(async (tab) => {
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === 'mi.flush') void flushQueue();
+  if (alarm.name === 'mi.heartbeat') void browserAgentTick().catch(()=>{});
 });
 
 /** Envia um pedido ao host nativo. Lança se o host não estiver instalado. */
@@ -1978,12 +1979,177 @@ async function runDueCompetitorSchedule(){
   });
 }
 
+
+// --- Browser agent 4.0.8: bounded, read-only, site-scoped exploration. ---
+const BROWSER_AGENT_KEY='mi.browserAgent.v1';
+const BROWSER_AGENT_GOALS=new Set(['ALL','SALES','LISTINGS','ADS','STOCK','SERVICE','RESEARCH']);
+const BROWSER_AGENT_READ=/(?:^|\/)(?:resumo|summary|dashboard|home|vendas|sales|orders|order|pedidos|anuncios|listings|products|product|produtos|publicaciones|mis-publicaciones|inventory|estoque|stock|datacenter|metrics|metricas|analytics|reports|report|performance|ads|publicidade|advertising|product_ads|promocoes|questions|perguntas|reputation|reputacao|returns|devolucoes|complaints|reclamacoes|catalog|catalogo|search|results|help|docs|documentation|pricing|about|categories|category|collections|collection)(?:\/|$)/i;
+const BROWSER_AGENT_DENY=/(?:^|[\/_-])(?:edit|editar|modify|update|delete|remove|logout|signout|login|signin|checkout|payment|payments|pagamento|bank|banking|billing|password|senha|auth|oauth|account|accounts|profile|settings|admin|token|secret|download|export|publish|publicar|create|criar|cancel|cancelar|approve|confirm|transfer|transferencia)(?:[\/_-]|$)/i;
+let browserAgentWork=Promise.resolve();
+let browserAgentTickBusy=false;
+function browserAgentLock(fn){
+ const next=browserAgentWork.then(fn);browserAgentWork=next.catch(()=>{});return next;
+}
+function browserAgentUrl(raw,origins,explicit=false){
+ try{
+  if(typeof raw!=='string'||raw.length>600)return null;
+  const u=new URL(raw);
+  if(['#menu-user','#from=seller-menu'].includes(u.hash))u.hash='';
+  if(u.protocol!=='https:'||u.username||u.password||u.port||!origins.includes(u.origin)||u.search||u.hash||u.pathname.includes('%')||BROWSER_AGENT_DENY.test(u.pathname)||/[^A-Za-z0-9/_\-.]/.test(u.pathname))return null;
+  if(!explicit&&u.pathname!=='/'&&!BROWSER_AGENT_READ.test(u.pathname))return null;
+  return u.href;
+ }catch{return null;}
+}
+function browserAgentOrigin(raw){
+ try{const u=new URL(raw);return u.protocol==='https:'&&!u.port&&!u.username&&!u.password&&u.origin===raw&&u.hostname.includes('.')?u.origin:null;}catch{return null;}
+}
+function browserAgentPriority(url,goal){
+ const path=new URL(url).pathname;
+ const rules={SALES:/vendas|sales|orders?|pedidos|report|metric/i,LISTINGS:/anuncios|listings|products?|produtos|catalog/i,ADS:/ads|publicidade|advertising/i,STOCK:/inventory|estoque|stock/i,SERVICE:/questions|perguntas|reputation|reputacao|returns|devolucoes|complaints|reclamacoes/i,RESEARCH:/search|results|catalog|docs|help|pricing/i};
+ return goal==='ALL'?1:rules[goal]?.test(path)?3:0;
+}
+function browserAgentPlan(links,origins,seen,goal,memory=[]){
+ const known=new Set(memory.filter(m=>m.captured===true).map(m=>m.url));
+ return [...new Set((Array.isArray(links)?links:[]).map(u=>browserAgentUrl(u,origins)).filter(u=>u&&!seen.includes(u)))].sort((a,b)=>browserAgentPriority(b,goal)-browserAgentPriority(a,goal)||Number(known.has(b))-Number(known.has(a))||a.localeCompare(b)).slice(0,100);
+}
+// Runs in the isolated world: no credentials, raw page text, inputs, screenshots,
+// executable selectors or external model commands. Only semantic geometry and links.
+function browserAgentInspect(allowScroll){
+ const visible=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>0&&r.height>0&&s.visibility!=='hidden'&&s.display!=='none'&&!e.closest('[hidden],[aria-hidden="true"]');};
+ const blocked=!!document.querySelector('input[type="password"],iframe[src*="captcha" i],iframe[src*="challenge" i],form[action*="login" i],form[action*="signin" i]');
+ if(blocked)return {blocked:true,links:[],shape:[]};
+ if(allowScroll){
+  for(const el of [...document.querySelectorAll('nav details,aside details,[role="navigation"] details')].slice(0,12)){if(visible(el))el.open=true;}
+  window.scrollBy({top:Math.min(innerHeight,900),behavior:'instant'});
+ }
+ const shape=[...document.querySelectorAll('main,nav,aside,table,[role="grid"],[role="table"],canvas,svg,[role="tablist"],details,h1,h2,h3')].filter(visible).slice(0,120).map(e=>[e.tagName,e.getAttribute('role')||'',Math.min(50,e.children.length)]);
+ const links=[...document.querySelectorAll('a[href]')].filter(visible).slice(0,300).map(e=>e.href);
+ return {blocked:false,links,shape};
+}
+async function browserAgentLoad(){
+ const v=(await chrome.storage.local.get(BROWSER_AGENT_KEY))[BROWSER_AGENT_KEY];
+ return v&&v.version===1?v:{version:1,ownerId:null,sites:[],job:null,memory:[],log:[]};
+}
+async function browserAgentSave(s){await chrome.storage.local.set({[BROWSER_AGENT_KEY]:s});}
+async function browserAgentEvent(job,event,origin,count){
+ const r=await callService('browser.agent.event',{jobId:job.id,...(job.ownerId?{ownerId:job.ownerId}:{}),event,...(origin?{origin}:{}),...(Number.isInteger(count)?{count}:{})});
+ if(!r?.ok||r.result?.ok!==true||typeof r.result.ownerId!=='string')throw Error('sessão, permissão ou parada de emergência impediu a navegação');
+ return r.result.ownerId;
+}
+function browserAgentLog(s,event,origin){
+ s.log.push({at:new Date().toISOString(),jobId:s.job?.id??null,event,...(origin?{origin}:{})});s.log=s.log.slice(-300);
+}
+async function browserAgentOwner(s){
+ const owner=await browserAgentEvent({id:s.job?.id??crypto.randomUUID(),ownerId:s.ownerId},'STATUS');
+ if(s.ownerId&&s.ownerId!==owner)throw Error('sessão de outro usuário');
+ s.ownerId=owner;return owner;
+}
+async function browserAgentPermission(origin){return chrome.permissions.contains({origins:[origin+'/*']});}
+async function browserAgentClose(job){
+ if(!job.tabId)return;
+ const tab=await chrome.tabs.get(job.tabId).catch(()=>null);
+ if(tab&&!tab.active&&(tab.url===job.current||tab.pendingUrl===job.current))await chrome.tabs.remove(job.tabId).catch(()=>{});
+ job.tabId=null;
+}
+async function browserAgentCommand(action,input={}){
+ return browserAgentLock(async()=>{
+  const s=await browserAgentLoad();
+  if(action==='stop'&&s.job){try{await browserAgentEvent(s.job,'STOP');}catch{browserAgentLog(s,'STOP_LOCAL_OFFLINE');}s.job.status='STOPPED';await browserAgentClose(s.job);browserAgentLog(s,'STOP');await browserAgentSave(s);return {stopped:true};}
+  await browserAgentOwner(s);
+  if(action==='status')return s;
+  if(action==='siteAdd'||action==='siteRemove'){
+   const origin=browserAgentOrigin(input.origin);if(!origin||input.confirmed!==true)throw Error('confirme uma origem HTTPS exata');
+   if(s.job&&['RUNNING','PAUSED'].includes(s.job.status))throw Error('encerre o trabalho antes de alterar sites');
+   if(action==='siteAdd'&&!await browserAgentPermission(origin))throw Error('permissão do navegador ausente');
+   if(action==='siteAdd'&&!s.sites.includes(origin)&&s.sites.length>=20)throw Error('limite de 20 origens');
+   await browserAgentEvent({id:crypto.randomUUID(),ownerId:s.ownerId},action==='siteAdd'?'SITE_GRANT':'SITE_REVOKE',origin);
+   s.sites=action==='siteAdd'?[...new Set([...s.sites,origin])]:s.sites.filter(v=>v!==origin);
+   browserAgentLog(s,action,origin);await browserAgentSave(s);return s;
+  }
+  if(action==='start'){
+   if(input.confirmed!==true||!BROWSER_AGENT_GOALS.has(input.goal)||!Number.isInteger(input.maxPages)||input.maxPages<1||input.maxPages>100||!Array.isArray(input.seeds)||!input.seeds.length||input.seeds.length>10)throw Error('objetivo, URLs e limite de 1 a 100 páginas necessários');
+   if(s.job&&['RUNNING','PAUSED'].includes(s.job.status))throw Error('já existe trabalho pendente');
+   const seeds=input.seeds.map(u=>browserAgentUrl(u,s.sites,true));if(seeds.some(u=>!u))throw Error('URL não autorizada, contém parâmetros ou área sensível');
+   for(const u of seeds)if(!await browserAgentPermission(new URL(u).origin))throw Error('permissão do site revogada');
+   const accountId=typeof input.accountId==='string'&&input.accountId.length<=200?input.accountId:null;
+   if(accountId){const r=await callService('account.list',{});if(!r?.ok||!r.result?.some(a=>a.id===accountId&&a.is_active&&a.verified_by_user))throw Error('confirme uma conta ativa antes de coletar');}
+   const job={id:crypto.randomUUID(),ownerId:s.ownerId,status:'RUNNING',goal:input.goal,accountId,maxPages:input.maxPages,scroll:input.scroll===true,queue:[...new Set(seeds)],seeds:[...new Set(seeds)],seen:[],results:[],current:null,tabId:null,attempts:0,startedAt:Date.now()};
+   await browserAgentEvent(job,'START',undefined,job.queue.length);s.job=job;browserAgentLog(s,'START');await browserAgentSave(s);return s;
+  }
+  if(!s.job)throw Error('nenhum trabalho');
+  const job=s.job;
+  if(action==='pause'){if(job.status!=='RUNNING')throw Error('trabalho não está ativo');await browserAgentEvent(job,'PAUSED');job.status='PAUSED';}
+  else if(action==='resume'){if(job.status!=='PAUSED')throw Error('trabalho não está pausado');if(job.captureStarted)throw Error('captura incerta: confira a fila e encerre o trabalho antes de iniciar outro');if(Date.now()-job.startedAt>86400000)throw Error('trabalho expirado; inicie outro');await browserAgentEvent(job,'RESUME');job.status='RUNNING';job.attempts=0;}
+  else throw Error('comando desconhecido');
+  browserAgentLog(s,action);await browserAgentSave(s);return s;
+ });
+}
+async function browserAgentTick(){
+ if(browserAgentTickBusy)return;browserAgentTickBusy=true;
+ try{await browserAgentLock(async()=>{
+  const s=await browserAgentLoad(),j=s.job;if(!j||j.status!=='RUNNING')return;
+  const finish=async(status,event)=>{j.status=status;await browserAgentClose(j);browserAgentLog(s,event);await browserAgentSave(s);};
+  if(Date.now()-j.startedAt>86400000){await finish('PAUSED','EXPIRED');return;}
+  if(j.seen.length>=j.maxPages||(!j.current&&!j.queue.length)){try{await browserAgentEvent(j,'COMPLETE',undefined,j.seen.length);}catch{await finish('PAUSED','SESSION_BLOCKED');return;}await finish('COMPLETE','COMPLETE');return;}
+  if(!j.current){j.current=j.queue.shift();j.attempts=0;await browserAgentSave(s);}
+  const url=j.current,origin=new URL(url).origin;
+  try{
+   await browserAgentEvent(j,'CHECK',origin);
+   if(!browserAgentUrl(url,s.sites,j.seeds.includes(url))||!await browserAgentPermission(origin)){await finish('PAUSED','PERMISSION_REVOKED');return;}
+   let tab=j.tabId?await chrome.tabs.get(j.tabId).catch(()=>null):null;
+   if(tab&&(tab.active||(tab.url!==url&&tab.pendingUrl!==url))){await finish('PAUSED','TAB_CHANGED');return;}
+   if(!tab){
+    await browserAgentEvent(j,'OPEN',origin);
+    tab=await chrome.tabs.create({url,active:false});if(!tab?.id)throw Error('aba não criada');j.tabId=tab.id;await browserAgentSave(s);
+   }
+   await waitForTabComplete(tab.id,url,15000);
+   const before=await chrome.tabs.get(tab.id);if(before.active||before.url!==url){await finish('PAUSED','TAB_CHANGED');return;}
+   await browserAgentEvent(j,'INSPECT',origin);
+   let inspected=(await chrome.scripting.executeScript({target:{tabId:tab.id},func:browserAgentInspect,args:[j.scroll]}))[0]?.result;
+   if(j.scroll&&!inspected?.blocked){await new Promise(r=>setTimeout(r,500));const second=(await chrome.scripting.executeScript({target:{tabId:tab.id},func:browserAgentInspect,args:[false]}))[0]?.result;if(second?.blocked)inspected=second;else if(second){inspected={...second,links:[...(inspected?.links??[]),...(second.links??[])]};}}
+   const after=await chrome.tabs.get(tab.id);
+   if(!inspected||after.active||after.url!==url||!await browserAgentPermission(origin)){await finish('PAUSED','CONTEXT_CHANGED');return;}
+   if(inspected.blocked){await browserAgentEvent(j,'BLOCKED',origin);await finish('PAUSED','LOGIN_OR_CHALLENGE');return;}
+   const digest=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(inspected.shape))))].map(v=>v.toString(16).padStart(2,'0')).join('');
+   let state='STRUCTURE_ONLY';
+   if(j.accountId&&marketplaceOf(url)){
+    const info=await readCapturePageInfo(tab.id);
+    if(info?.loginRequired||info?.challenge){await finish('PAUSED','LOGIN_OR_CHALLENGE');return;}
+    if(info?.accountId&&info.accountId!==j.accountId){await finish('PAUSED','ACCOUNT_CHANGED');return;}
+    if(info?.ok&&info.accountId===j.accountId&&AUTHORIZED_AREA_KINDS.has(info.pageKind)&&info.url===url&&!info.coverageWarnings?.includes('FILTRO_NAO_RECONHECIDO')){
+     // Recheck permission and owner immediately before the existing validated capture.
+     await browserAgentEvent(j,'CHECK',origin);
+     const now=await chrome.tabs.get(tab.id);if(now.active||now.url!==url||!await browserAgentPermission(origin)){await finish('PAUSED','CONTEXT_CHANGED');return;}
+     // Persist uncertain-write marker; never re-run an ambiguous capture after worker death.
+     if(j.captureStarted===url){await finish('PAUSED','CAPTURE_UNCERTAIN');return;}
+     j.captureStarted=url;await browserAgentSave(s);
+     const result=await captureTab(tab.id,{accountId:j.accountId,url:info.url,filterSignature:info.filterSignature});
+     state=result.ok?'CAPTURED':result.queued?'CAPTURE_PENDING':'NO_DATA';
+     await browserAgentEvent(j,result.ok?'CAPTURE':result.queued?'CAPTURE_PENDING':'UNKNOWN',origin);
+    }else{state='UNKNOWN';await browserAgentEvent(j,'UNKNOWN',origin);}
+   }
+   const previous=s.memory.find(m=>m.url===url);
+   s.memory=[...s.memory.filter(m=>m.url!==url),{url,hash:digest,observations:Math.min(1000000,(previous?.observations??0)+1),changes:(previous?.changes??0)+Number(!!previous&&previous.hash!==digest),captured:state==='CAPTURED',lastAt:Date.now()}].slice(-200);
+   j.results.push({url,state,layoutChanged:!!previous&&previous.hash!==digest});j.seen.push(url);
+   j.queue=browserAgentPlan([...j.queue,...inspected.links],s.sites,j.seen,j.goal,s.memory);
+   // Preserve explicitly approved seeds even if the URL is not a recognized read route.
+   for(const seed of j.seeds)if(!j.seen.includes(seed)&&!j.queue.includes(seed))j.queue.unshift(seed);
+   await browserAgentClose(j);j.current=null;j.captureStarted=null;j.attempts=0;browserAgentLog(s,state,origin);await browserAgentSave(s);
+  }catch(e){
+   j.attempts++;
+   if(j.captureStarted===url||j.attempts>=3){await finish('PAUSED',j.captureStarted===url?'CAPTURE_UNCERTAIN':'RETRY_LIMIT');return;}
+   await browserAgentClose(j);browserAgentLog(s,'RETRY',origin);await browserAgentSave(s);
+  }
+ });}finally{browserAgentTickBusy=false;}
+}
+// --- End browser agent 4.0.8 ---
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if(message?.type==='MI_FINAL_BROWSER_CLICK'){
     authorizeBrowserClick(message,sender).then(sendResponse).catch(()=>sendResponse({ok:false,error:{code:'BLOCKED_BY_GUARD',message:'clique final não autorizado'}}));
     return true;
   }
-  if (!message || message.type !== 'MI_CALL') return false;
+  if (!message || message.type !== 'MI_CALL' || typeof message.method!=='string') return false;
   const extensionOrigin = `chrome-extension://${chrome.runtime.id}/`;
   if (
     sender.id !== chrome.runtime.id ||
@@ -1995,6 +2161,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   void (async () => {
     try {
+      if(message.method.startsWith('browser.agent.')&&message.method!=='browser.agent.event'){
+        const action=message.method.slice('browser.agent.'.length);
+        const result=await browserAgentCommand(action,message.payload??{});
+        sendResponse({ok:true,result});if(['start','resume'].includes(action))void browserAgentTick().catch(()=>{});return;
+      }
       if(message.method==='competitor.executePublicPlan'){
         sendResponse({ok:true,result:await executePublicCompetitorPlan(message.payload??{})});return;
       }
