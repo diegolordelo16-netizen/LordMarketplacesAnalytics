@@ -3957,3 +3957,22 @@ describe('Growth E45 — análise de coortes',()=>{
  expect((await call('growth.cohorts.run',args)).ok).toBe(false);
  });
 });
+
+describe('Growth E46 — inteligência de fornecedores',()=>{
+ it('cadastra fornecedores, compara mesmo SKU, isola conta e audita autoria',async()=>{
+ const accountId='supplier-a',other='supplier-b';seedImportAccount(accountId);seedImportAccount(other);
+ const sku=(await call('catalog.sku.upsert',{accountId,sku:'SUP-A'})).result as {id:string};
+ const cfg=(await call('growth.suppliers.get',{accountId})).result as {policy:Record<string,unknown>};
+ const policy={...cfg.policy,enabled:true,suppliers:[{id:'A',name:'Empresa A',active:true},{id:'B',name:'Empresa B',active:true}]};
+ const saved=await call('growth.suppliers.set',{accountId,expectedRevision:null,policy,confirmed:true});expect(saved.ok).toBe(true);
+ const base={reference:'relatório agregado',receipt:{receivedUnits:100,landedCostCents:50000},inspection:{inspectedUnits:100,defectiveUnits:1},lead:{completedOrders:10,totalLeadDays:120},delivery:{dueOrders:10,onTimeOrders:9}};
+ const input={skuId:sku.id,from:'2025-01-01',to:'2025-02-01',method:'mesmo SKU e recorte',groups:[{...base,supplierId:'A'},{...base,supplierId:'B',receipt:{receivedUnits:100,landedCostCents:60000}}],comparableConfirmed:true,completeAggregatesConfirmed:true,allLandedCostsConfirmed:true};
+ const args={accountId,expectedRevision:(saved.result as {revision:string}).revision,input,confirmed:true};
+ expect((await call('growth.suppliers.run',args)).result).toMatchObject({eligibleSuppliers:2,lowestObservedCostCents:500,rows:[{costGapVsLowestEligibleCents:0},{costGapVsLowestEligibleCents:100}]});
+ const otherCfg=await call('growth.suppliers.set',{accountId:other,expectedRevision:null,policy,confirmed:true});expect(otherCfg.ok).toBe(true);
+ expect((await call('growth.suppliers.run',{...args,accountId:other,expectedRevision:(otherCfg.result as {revision:string}).revision})).ok).toBe(false);
+ expect((await call('growth.suppliers.history',{accountId})).result).toMatchObject({rows:[{action:'GROWTH_SUPPLIER_RUN',actor_user_id:expect.any(String)},{action:'GROWTH_SUPPLIER_POLICY'}]});
+ expect((await call('growth.suppliers.set',{accountId,expectedRevision:args.expectedRevision,policy:{...policy,enabled:false},confirmed:true})).ok).toBe(true);
+ expect((await call('growth.suppliers.run',args)).ok).toBe(false);
+ });
+});

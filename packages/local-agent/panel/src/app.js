@@ -1514,6 +1514,19 @@ let adsAccount='',adsEnd='',adsOffset=0;
 const CONTENT_FEATURES=[['reverseEngineering','Referências de anúncios'],['coverAudit','Auditoria de capa'],['intent','Intenção de busca'],['attributeSales','Atributos e conversão']];
 const CONTENT_LIMITS=[['days','Dias por janela'],['maxItems','Máximo de itens'],['minReferenceSamples','Amostra mínima da referência'],['maxObservedOrder','Posição máxima observada'],['minImageWidth','Largura mínima (px)'],['minImageHeight','Altura mínima (px)'],['minAspect','Proporção mínima'],['maxAspect','Proporção máxima'],['minLuma','Luminosidade mínima'],['maxLuma','Luminosidade máxima'],['minContrast','Contraste mínimo'],['minListingsPerAttribute','Anúncios mínimos por grupo'],['minVisits','Visitas mínimas']];
 let contentAccount='',contentEnd='';
+const SUPPLIER_LIMITS=[['maxDays','Período máximo (dias)'],['maxSuppliers','Máximo de fornecedores comparados'],['minReceivedUnits','Unidades recebidas mínimas'],['minInspectedUnits','Unidades inspecionadas mínimas'],['minCompletedOrders','Pedidos concluídos mínimos'],['minDueOrders','Pedidos previstos mínimos'],['maxUnitCostCents','Custo unitário máximo (centavos)'],['maxLeadDays','Prazo médio máximo (dias)'],['maxDefectPct','Defeitos máximos (%)'],['minOnTimePct','Entregas no prazo mínimas (%)']];
+let supplierAccount='',supplierOffset=0;
+async function viewSuppliers(){
+ const accountId=state.accountId;if(!accountId)return card('Fornecedores','<p>Selecione uma loja.</p>');
+ if(supplierAccount!==accountId){supplierAccount=accountId;supplierOffset=0;}
+ const cfg=await api('growth.suppliers.get',{accountId}),p=cfg.policy;
+ const config=card('Fornecedores — cadastro e política','<div id="supplier-config" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision||'')+'"><label><input id="supplier-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar</label><div class="form-grid">'+SUPPLIER_LIMITS.map(([k,t])=>'<label>'+esc(t)+'<input id="supplier-'+k+'" type="number" step="any" value="'+esc(p[k])+'"></label>').join('')+'</div><label>Cadastro JSON (id estável, nome empresarial, active true/false; sem dados pessoais)<textarea id="supplier-registry" rows="7" placeholder='+JSON.stringify('[]')+'>'+esc(JSON.stringify(p.suppliers,null,2))+'</textarea></label><p>Exemplo: [{&quot;id&quot;:&quot;F01&quot;,&quot;name&quot;:&quot;Empresa A&quot;,&quot;active&quot;:true}]. Preserve a chave e desative fornecedores antigos em vez de reutilizar IDs.</p><button class="btn" data-act="supplier-save">Salvar cadastro e política</button></div>');
+ const h=await api('growth.suppliers.history',{accountId,offset:supplierOffset,limit:20});
+ const history=card('Histórico de estudos','<button class="btn" data-act="supplier-prev" '+(supplierOffset===0?'disabled':'')+'>Anterior</button> <button class="btn" data-act="supplier-next" '+(!h.hasMore?'disabled':'')+'>Próximo</button>'+table(['Data','Usuário','Operação','Registro'],h.rows.map(x=>'<tr><td>'+esc(x.at)+'</td><td>'+esc(x.actor_user_id)+'</td><td>'+esc(x.action)+'</td><td><details><summary>Ver registro</summary><pre>'+esc(JSON.stringify(x.after,null,2))+'</pre></details></td></tr>'),'Sem histórico.'));
+ if(!p.enabled)return config+history;
+ const example=[{supplierId:'F01',reference:'Relatório agregado',receipt:{receivedUnits:100,landedCostCents:50000},inspection:{inspectedUnits:100,defectiveUnits:1},lead:{completedOrders:10,totalLeadDays:120},delivery:{dueOrders:10,onTimeOrders:9}}];
+ return config+card('Comparar fornecedores do mesmo SKU','<div id="supplier-input" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision)+'"><p>Agregados declarados no mesmo período e método. Recebimento: custo total posto no estoque e unidades recebidas. Qualidade: unidades inspecionadas e defeituosas. Prazo: pedidos concluídos e soma de dias até recebimento integral. Pontualidade: pedidos com entrega prevista no período (inclua vencidos não entregues) e entregues integralmente no prazo. Omita métricas desconhecidas; não use zero como substituto. Não é conciliação automática ERP.</p><label>ID interno do SKU<input id="supplier-sku"></label><label>Início UTC<input id="supplier-from" type="date"></label><label>Fim exclusivo<input id="supplier-to" type="date"></label><label>Método<input id="supplier-method"></label><label>Grupos em JSON<textarea id="supplier-groups" rows="12" placeholder="'+esc(JSON.stringify(example,null,2))+'"></textarea></label><label><input id="supplier-comparable" type="checkbox"> Confirmei SKU, período e definições equivalentes</label><label><input id="supplier-complete" type="checkbox"> Confirmei agregados completos e sem duplicidades por indicador</label><label><input id="supplier-costs" type="checkbox"> Confirmei todos os custos de aquisição no estoque sem dupla contagem</label><button class="btn" data-act="supplier-run">Comparar e registrar</button></div>')+'<div id="supplier-result"></div>'+history;
+}
 const COHORT_LIMITS=[['maxHistoryDays','Histórico máximo (dias)'],['minLookbackDays','Histórico anterior mínimo (dias)'],['followupMonths','Meses de seguimento'],['minCohortCustomers','Compradores mínimos por coorte'],['maxOrders','Máximo de pedidos']];
 let cohortAccount='',cohortOffset=0;
 async function viewCohorts(){
@@ -1961,6 +1974,7 @@ const VIEWS = {
   adsIntelligence:{label:'Inteligência Ads',icon:'↗',render:viewAdsIntelligence},
   contentIntelligence:{label:'Inteligência de conteúdo',icon:'◎',render:viewContentIntelligence},
   portfolioMatrix:{label:'Matriz de portfólio',icon:'▦',render:viewPortfolioMatrix},
+  supplierIntelligence:{label:'Inteligência de fornecedores',icon:'↗',render:viewSuppliers},
   cohorts:{label:'Análise de coortes',icon:'↗',render:viewCohorts},
   repeatPurchase:{label:'Inteligência de recompra',icon:'↗',render:viewRepeatPurchase},
   predictiveHealth:{label:'Saúde comercial preditiva',icon:'↗',render:viewPredictiveHealth},
@@ -2147,6 +2161,24 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'supplier-save':async()=>{
+    const e=$('#supplier-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');const policy={enabled:$('#supplier-enabled').checked,suppliers:JSON.parse($('#supplier-registry').value)};
+    for(const [k] of SUPPLIER_LIMITS){const v=$('#supplier-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}
+    if(!confirm('Salvar cadastro e política?'))return;await api('growth.suppliers.set',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,policy,confirmed:true});await renderView();
+  },
+  'supplier-prev':async()=>{supplierOffset=Math.max(0,supplierOffset-20);await renderView();},
+  'supplier-next':async()=>{supplierOffset+=20;await renderView();},
+  'supplier-run':async()=>{
+    const e=$('#supplier-input'),root=$('#supplier-result');if(!e||!root||e.dataset.account!==state.accountId)throw Error('Loja mudou');const v=k=>$('#supplier-'+k).value.trim();
+    if(!$('#supplier-comparable').checked||!$('#supplier-complete').checked||!$('#supplier-costs').checked)throw Error('Confirme as premissas');
+    const input={skuId:v('sku'),from:v('from'),to:v('to'),method:v('method'),groups:JSON.parse(v('groups')),comparableConfirmed:true,completeAggregatesConfirmed:true,allLandedCostsConfirmed:true};
+    if(!confirm('Registrar estudo e autoria?'))return;
+    const r=await api('growth.suppliers.run',{accountId:e.dataset.account,expectedRevision:e.dataset.revision,input,confirmed:true});
+    if(!root.isConnected||e.dataset.account!==state.accountId)return;
+    const f=v=>v===null||v===undefined?'—':num(v,2),m=v=>v===null||v===undefined?'—':'R$ '+num(v/100,2);
+    const labels={MEETS_LIMITS:'Atende limites',OUTSIDE_LIMITS:'Fora dos limites',INSUFFICIENT_EVIDENCE:'Evidência insuficiente'};
+    root.innerHTML=card('Comparação por fornecedor','<p>'+num(r.eligibleSuppliers)+' fornecedores atendem aos critérios. Diferença de custo observada somente entre elegíveis; não é economia futura garantida.</p>'+table(['Fornecedor','Custo unitário','Defeitos %','Prazo dias','No prazo %','Situação','Dif. custo'],r.rows.map(x=>'<tr><td>'+esc(x.supplierName)+'</td><td>'+m(x.unitCostCents)+'</td><td>'+f(x.defectPct)+'</td><td>'+f(x.leadDays)+'</td><td>'+f(x.onTimePct)+'</td><td>'+esc(labels[x.status]||x.status)+'</td><td>'+m(x.costGapVsLowestEligibleCents)+'</td></tr>'),'Sem dados.')+'<details><summary>Premissas e evidências</summary><pre>'+esc(JSON.stringify(r,null,2))+'</pre></details>');
+  },
   'cohort-save':async()=>{
     const e=$('#cohort-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');const policy={enabled:$('#cohort-enabled').checked};
     for(const [k] of COHORT_LIMITS){const v=$('#cohort-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}
