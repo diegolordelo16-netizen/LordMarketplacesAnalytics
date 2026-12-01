@@ -4030,7 +4030,8 @@ describe('Growth E/F — auditoria transversal de políticas IPC',()=>{
   ];
   for(const method of methods){
    const good=await call(method,{accountId});expect(good.ok,method).toBe(true);
-   expect(good.result,method).toMatchObject({revision:null,policy:{enabled:false}});
+   const shape=good.result as {config?:unknown};
+   expect(shape.config??good.result,method).toMatchObject({revision:null,policy:{enabled:false}});
    expect((await call(method,{accountId},false)).ok,method+' sem token').toBe(false);
    expect((await call(method,{accountId:inactive})).ok,method+' conta inativa').toBe(false);
    expect((await call(method,{accountId:'absent-growth-account'})).ok,method+' conta ausente').toBe(false);
