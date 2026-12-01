@@ -207,6 +207,7 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'capture.vision.learn': 'execute_task',
   'navigation.observe': 'execute_task',
   'browser.agent.event': 'execute_task',
+  'browser.agent.plan': 'execute_task',
   'navigation.list': 'execute_task',
   'navigation.graph': 'execute_task',
   'navigation.summary': 'view_reports',
@@ -1704,9 +1705,30 @@ export class LocalService {
       controlRevision(auth,'CAPTURE_VISION_RULE_LEARNED','account',i.accountId,null,{rule:i.rule,layoutHash:i.layoutHash,captureId:i.captureId},i.accountId);
       return {ok:true,rule:i.rule};
     }));
+    const browserPlanCategories=z.enum(['SALES','LISTINGS','ADS','STOCK','SERVICE','RESEARCH']);
+    this.register('browser.agent.plan',async(payload,auth)=>{
+      if(!auth||auth.technicalExecutor)throw Error('sessão de usuário necessária');
+      const i=z.object({jobId:z.string().uuid(),ownerId:z.string().min(1).max(200),accountId:z.string().min(1).max(200).nullable(),goal:z.enum(['ALL','CUSTOM','SALES','LISTINGS','ADS','STOCK','SERVICE','RESEARCH']),categories:z.array(browserPlanCategories).min(2).max(6).refine(v=>new Set(v).size===v.length),controls:z.object({menus:z.number().int().min(0).max(120),buttons:z.number().int().min(0).max(120),fields:z.number().int().min(0).max(120),filters:z.number().int().min(0).max(120)}).strict(),mode:z.enum(['WEB_CHECK','API']),confirmed:z.literal(true)}).strict().parse(payload);
+      if(i.ownerId!==auth.userId)throw Error('responsável pela navegação mudou');
+      const allowed=()=>!this.readEmergency().paused&&this.permitted(auth,'execute_task')&&effectiveAiLimits(db,i.accountId??undefined).enabled&&(!i.accountId||!!db.row('SELECT id FROM accounts WHERE id=? AND is_active=1 AND verified_by_user=1',i.accountId));
+      if(!allowed())throw Error('planejamento externo não autorizado');
+      if(i.mode==='WEB_CHECK'){this.audit(auth,'BROWSER_AGENT_PLAN_WEB','browser_agent',i.jobId,'OK');return {ok:true};}
+      if(!gemini.hasKey())return {ok:false,error:'NO_KEY'};
+      db.transaction(()=>{
+        const key='lord_control:browser_plan_api_attempts',row=db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?',key),now=Date.now();
+        const recent=z.array(z.number()).parse(row?JSON.parse(row.value_json):[]).filter(t=>t<=now&&now-t<86400000);
+        if(recent.length>=5||recent.some(t=>now-t<60000))throw Error('limite API de planejamento atingido');
+        saveControlSetting(key,[...recent,now],auth.userId);
+        this.audit(auth,'BROWSER_AGENT_PLAN_API','browser_agent',i.jobId,'STARTED');
+      });
+      const answer=await gemini.call({agentKey:'browser.plan',model:'gemini-2.5-flash-lite',...(i.accountId?{accountId:i.accountId}:{}),systemPrompt:'Priorize uma categoria de navegação dentre as opções fornecidas. Responda exclusivamente uma categoria literal. Não forneça comandos, URLs, valores ou instruções de clique.',userContent:JSON.stringify({goal:i.goal,categories:i.categories,controls:i.controls}),temperature:0,budget:{maxOutputTokens:32}});
+      const parsed=answer.ok?browserPlanCategories.safeParse(answer.text.trim()):null;
+      if(!allowed()||!parsed?.success||!i.categories.includes(parsed.data)){this.audit(auth,'BROWSER_AGENT_PLAN_API','browser_agent',i.jobId,'FAILED',answer.ok?'resposta inválida ou autorização alterada':answer.errorCode);return {ok:false,error:answer.ok?'INVALID_RESPONSE':answer.errorCode};}
+      this.audit(auth,'BROWSER_AGENT_PLAN_API','browser_agent',i.jobId,'OK',undefined,{category:parsed.data});return {ok:true,category:parsed.data};
+    });
     this.register('browser.agent.event',(payload,auth)=>{
       if(!auth||auth.technicalExecutor)throw Error('sessão de usuário necessária');
-      const i=z.object({jobId:z.string().uuid(),ownerId:z.string().max(200).optional(),event:z.enum(['START','STATUS','CHECK','OPEN','INSPECT','CAPTURE','CAPTURE_PENDING','UNKNOWN','BLOCKED','PAUSED','RESUME','STOP','COMPLETE','RETRY','SITE_GRANT','SITE_REVOKE']),origin:z.string().url().max(253).optional(),count:z.number().int().min(0).max(500).optional()}).strict().parse(payload);
+      const i=z.object({jobId:z.string().uuid(),ownerId:z.string().max(200).optional(),event:z.enum(['START','STATUS','CHECK','OPEN','INSPECT','PLAN_WEB','PLAN_API','PLAN_LOCAL','PLAN_UNKNOWN','DISCLOSURE','CAPTURE','CAPTURE_PENDING','UNKNOWN','BLOCKED','PAUSED','RESUME','STOP','COMPLETE','RETRY','SITE_GRANT','SITE_REVOKE']),origin:z.string().url().max(253).optional(),count:z.number().int().min(0).max(500).optional()}).strict().parse(payload);
       if(i.ownerId&&i.ownerId!==auth.userId)throw Error('responsável pela navegação mudou');
       if(i.origin){const u=new URL(i.origin);if(u.protocol!=='https:'||u.origin!==i.origin||u.port||u.username||u.password)throw Error('origem HTTPS exata necessária');}
       if(this.readEmergency().paused&&!['STATUS','STOP','PAUSED','SITE_REVOKE'].includes(i.event))throw Error('parada de emergência ativa');
