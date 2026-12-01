@@ -1138,7 +1138,7 @@ async function viewAccounts() {
     api('catalog.product.list', { accountId: state.accountId || undefined }).catch(() => []),
     api('catalog.sku.list', { accountId: state.accountId || undefined }).catch(() => []),
   ]);
-  return card('Cadastrar / atualizar conta', `
+  return card('Detecção automática de lojas', `<p>Abra o painel lateral da extensão no navegador, selecione o marketplace e use <strong>Detectar lojas</strong> ou <strong>Detectar e varrer</strong>. A identificação local é gerada automaticamente a partir da conta visível; não é necessário digitar um ID. Recarregue esta tela após a detecção.</p>`) + card('Cadastro manual avançado (alternativa)', `
     <div class="form-grid">
       <label>ID da conta <input id="ac-id" placeholder="ex.: ml:minhaloja"></label>
       <label>Marketplace <select id="ac-market"><option value="mercado_livre">Mercado Livre</option><option value="shopee">Shopee</option><option value="amazon">Amazon</option></select></label>
