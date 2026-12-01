@@ -1433,7 +1433,12 @@ function scopedControlCard(records,accountId){
 const HEALTH_FIELDS=[['staleMinutes','Tolerância de inatividade (minutos)'],['failureWindowHours','Janela de falhas (horas)'],['failureLimit','Limite de falhas'],['rssLimitMb','Memória residente (MB)']];
 async function viewSystemHealth(){
   const report=await api('control.health.get',{integrity:false});
-  return card('Lord Health — diagnóstico local','<p>Estado: '+esc(report.overall)+' · Serviço ativo há '+num(report.uptimeSeconds)+' segundos. A conectividade externa e a cobertura de dados não são comprovadas.</p><div class="actions"><button class="btn" data-act="health-refresh">Atualizar</button><button class="btn" data-act="health-integrity">Verificar integridade SQLite</button></div><div id="health-integrity-result" aria-live="polite"></div>'+table(['Componente','Estado','Valor','Orientação'],report.checks.map(c=>'<tr><td>'+esc(c.key)+'</td><td>'+esc(c.status)+'</td><td>'+esc(c.value??'—')+'</td><td>'+esc(c.detail)+'</td></tr>'))+'<p class="muted">Nenhuma gravação externa é repetida automaticamente.</p>')
+  const monitor=await api('control.monitor.get');
+  const history=await api('control.monitor.history',{limit:30});
+  const p=monitor.policy;
+  const monitorPanel=card('Monitoramento periódico', '<p>Funciona enquanto o serviço local está ativo. Desativado por padrão. Não executa nem repete alterações externas. A verificação de auditoria usa um selo local, não substitui o selo exportado e pode consumir recursos.</p><div id="monitor-editor" data-revision="'+esc(monitor.revision||'')+'"><label><input id="monitor-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar monitoramento automático</label><div class="form-grid"><label>Intervalo (minutos)<input type="number" min="5" max="1440" id="monitor-interval" value="'+esc(p.intervalMinutes)+'"></label><label>Histórico retido (10–1000)<input type="number" min="10" max="1000" id="monitor-retain" value="'+esc(p.retainRuns)+'"></label></div><label><input id="monitor-database" type="checkbox" '+(p.verifyDatabase?'checked':'')+'> Verificar integridade SQLite em cada ciclo</label><label><input id="monitor-audit" type="checkbox" '+(p.verifyAudit?'checked':'')+'> Verificar e renovar selo local</label><div class="actions"><button class="btn" data-act="monitor-save">Salvar monitoramento</button><button class="btn" data-act="monitor-run">Executar diagnóstico agora</button></div></div><p>Último resultado: '+esc(monitor.last?.status||'Ainda não executado')+'</p>'+table(['Data','Origem','Iniciador','Resultado','Detalhes'],history.map(h=>'<tr><td>'+dt(h.at)+'</td><td>'+esc(h.source)+'</td><td>'+esc(h.initiator_user_id||'—')+'</td><td>'+esc(h.status)+'</td><td><details><summary>Diagnóstico</summary><pre>'+esc(JSON.stringify(h.report,null,2))+'</pre></details></td></tr>'),'Sem histórico de execução.'));
+
+  return monitorPanel+card('Lord Health — diagnóstico local','<p>Estado: '+esc(report.overall)+' · Serviço ativo há '+num(report.uptimeSeconds)+' segundos. A conectividade externa e a cobertura de dados não são comprovadas.</p><div class="actions"><button class="btn" data-act="health-refresh">Atualizar</button><button class="btn" data-act="health-integrity">Verificar integridade SQLite</button></div><div id="health-integrity-result" aria-live="polite"></div>'+table(['Componente','Estado','Valor','Orientação'],report.checks.map(c=>'<tr><td>'+esc(c.key)+'</td><td>'+esc(c.status)+'</td><td>'+esc(c.value??'—')+'</td><td>'+esc(c.detail)+'</td></tr>'))+'<p class="muted">Nenhuma gravação externa é repetida automaticamente.</p>')
   +card('Limites de diagnóstico','<div id="health-config" data-revision="'+esc(report.revision||'')+'" class="form-grid">'+HEALTH_FIELDS.map(([k,t])=>'<label>'+esc(t)+'<input type="number" step="1" min="1" id="health-'+k+'" value="'+esc(report.thresholds[k])+'"></label>').join('')+'</div><button class="btn" data-act="health-save">Salvar limites</button>');
 }
 const AI_LIMIT_FIELDS=[['maxInputTokens','Tokens máximos de entrada por chamada'],['maxOutputTokens','Tokens máximos de saída por chamada'],['dailyTokenLimit','Limite estimado de tokens em 24h'],['dailyCostLimitUsd','Teto estimado de custo em 24h (US$)']];
@@ -1701,6 +1706,18 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'monitor-save':async()=>{
+    const e=$('#monitor-editor');if(!e)return;
+    const policy={enabled:$('#monitor-enabled').checked,intervalMinutes:Number($('#monitor-interval').value),retainRuns:Number($('#monitor-retain').value),verifyDatabase:$('#monitor-database').checked,verifyAudit:$('#monitor-audit').checked};
+    if(!confirm('Salvar configuração do monitor local?'))return;
+    await api('control.monitor.set',{expectedRevision:e.dataset.revision||null,policy,confirmed:true});
+    toast('Monitor configurado.');if(e.isConnected)await renderView();
+  },
+  'monitor-run':async()=>{
+    if(!confirm('Executar diagnóstico com as verificações salvas?'))return;
+    const result=await api('control.monitor.run',{confirmed:true});
+    toast('Diagnóstico: '+result.status);await renderView();
+  },
   'ai-limits-save':async()=>{
     const e=$('#ai-limits-editor');if(!e||e.dataset.account!==(state.accountId||''))throw Error('Loja mudou');
     const limits={enabled:$('#ai-limits-enabled').checked,model:$('#ai-limits-model').value||null};
