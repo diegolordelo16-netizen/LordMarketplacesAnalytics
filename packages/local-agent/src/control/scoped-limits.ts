@@ -17,7 +17,7 @@ export type ScopeRecord=z.infer<typeof scopeRecordSchema>;
 export const emptyScopeRule=():ScopeRule=>({denied:[],maxDailyBudgetIncreaseCents:null,maxWeeklyBudgetIncreaseCents:null,maxMonthlyBudgetIncreaseCents:null,maxActions24h:null});
 export function scopeKey(s:Scope){return 'lord_control:scope:'+JSON.stringify([s.kind,s.accountId,s.ref]);}
 export function scopeRecords(db:LocalDatabase):ScopeRecord[]{
- return db.rows<{value_json:string}>("SELECT value_json FROM settings WHERE key LIKE 'lord_control:scope:%' ORDER BY key LIMIT 10001").map(r=>scopeRecordSchema.parse(JSON.parse(r.value_json)));
+ return db.rows<{value_json:string}>("SELECT value_json FROM settings WHERE key GLOB 'lord_control:scope:*' ORDER BY key LIMIT 10001").map(r=>scopeRecordSchema.parse(JSON.parse(r.value_json)));
 }
 export type OperationScope={accountId:string;marketplace:string;listingId?:string;productId?:string;skuId?:string;category?:string;campaignRef?:string;agentKey?:string};
 export function matchesScope(s:Scope,c:OperationScope):boolean{
