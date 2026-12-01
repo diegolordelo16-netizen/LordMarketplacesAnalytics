@@ -44,8 +44,8 @@ function signature(context:Data,evidence:Data,w:Window){
  if(from.length!==1||to.length!==1||from[0]?.[1]!==w.from||to[0]?.[1]!==w.to)return null;
  return JSON.stringify(entries.filter(x=>!/^(start_date|date_from|data inicial|start date|end_date|date_to|data final|end date)$/.test(x[0]??'')).sort((a,b)=>(a[0]??'').localeCompare(b[0]??'')));
 }
-type Observation={id:string;key:string;label:string;capturedAt:string;signature:string;metrics:Data;raw:Data};
-function selectWindows(rows:Data[],a:Window,b:Window,kind:'campaign'|'listing'){
+export type Observation={id:string;key:string;label:string;capturedAt:string;signature:string;metrics:Data;raw:Data};
+export function selectWindows(rows:Data[],a:Window,b:Window,kind:'campaign'|'listing'){
  const current=new Map<string,Observation>(),previous=new Map<string,Observation>();
  for(const row of rows){
   if(row.source_class!=='A_PRIMARY_UI')continue;
