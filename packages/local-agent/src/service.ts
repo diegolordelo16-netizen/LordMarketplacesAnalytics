@@ -1189,7 +1189,7 @@ export class LocalService {
     this.register('settings.set', (payload, auth) => {
       const schema = z.object({ key: z.string().min(1).max(120), value: z.unknown() });
       const input = schema.parse(payload);
-      if(input.key.startsWith('lord_control:'))throw Error('use os métodos autorizados do Control Center');
+      if(input.key.startsWith('lord_control:')||input.key.startsWith('seller_identity:'))throw Error('use os métodos autorizados do Control Center');
       if(input.key.startsWith('growth_control:'))throw Error('use control.policy.set para alterar políticas Growth');
       if(input.key.startsWith('assisted_limits:'))throw Error('use operation.limits.set para confirmar limites de operação');
       if (/key|secret|token|password/i.test(input.key)) {
@@ -1462,7 +1462,7 @@ export class LocalService {
       const row=db.row<{value_json:string;updated_at:string}>('SELECT value_json,updated_at FROM settings WHERE key=?',visionMemoryKey(i));
       const policy=visionPolicy(i.accountId),allowed=effectiveAiLimits(db,i.accountId).enabled;
       const fresh=row&&Date.now()-Date.parse(row.updated_at)<=30*86400000;
-      const rule=db.row<{value_json:string;updated_at:string}>('SELECT value_json,updated_at FROM settings WHERE key=?','vision_rule:'+visionMemoryKey(i));
+      const rule=db.row<{value_json:string;updated_at:string}>('SELECT value_json,updated_at FROM settings WHERE key=?','lord_control:vision_rule:'+visionMemoryKey(i));
       return {enabled:true,automatic:policy.automatic&&allowed,apiFallback:policy.apiFallback&&allowed,diagnosis:fresh?visionDiagnosis.parse(JSON.parse(row.value_json)):null,rule:fresh&&rule&&Date.now()-Date.parse(rule.updated_at)<=30*86400000?z.enum(['EXPLICIT_LISTING_TABLE','RETRY_DOM']).parse(JSON.parse(rule.value_json)):null};
     });
     const rememberVisionDiagnosis=(i:z.infer<typeof visionContext>&{diagnosis:z.infer<typeof visionDiagnosis>;source:string},auth:AuthContext)=>{
@@ -1470,9 +1470,9 @@ export class LocalService {
       const prior=db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?',key);
       if(!prior&&(db.row<{n:number}>('SELECT COUNT(*) n FROM settings WHERE substr(key,1,?)=?',prefix.length,prefix)?.n??0)>=100){
         const oldest=db.row<{key:string}>('SELECT key FROM settings WHERE substr(key,1,?)=? ORDER BY updated_at,key LIMIT 1',prefix.length,prefix);
-        if(oldest){db.db.prepare('DELETE FROM settings WHERE key=?').run(oldest.key);db.db.prepare('DELETE FROM settings WHERE key=?').run('vision_rule:'+oldest.key);}
+        if(oldest){db.db.prepare('DELETE FROM settings WHERE key=?').run(oldest.key);db.db.prepare('DELETE FROM settings WHERE key=?').run('lord_control:vision_rule:'+oldest.key);}
       }
-      if(prior&&JSON.parse(prior.value_json)!==i.diagnosis)db.db.prepare('DELETE FROM settings WHERE key=?').run('vision_rule:'+key);
+      if(prior&&JSON.parse(prior.value_json)!==i.diagnosis)db.db.prepare('DELETE FROM settings WHERE key=?').run('lord_control:vision_rule:'+key);
       saveControlSetting(key,i.diagnosis,auth.userId);
       controlRevision(auth,'CAPTURE_VISION_REMEMBER','account',i.accountId,prior?JSON.parse(prior.value_json):null,{pageKind:i.pageKind,layoutHash:i.layoutHash,diagnosis:i.diagnosis,source:i.source},i.accountId);
       return {ok:true,diagnosis:i.diagnosis};
@@ -1516,7 +1516,7 @@ export class LocalService {
       const prior=db.row<{value_json:string;updated_at:string}>('SELECT value_json,updated_at FROM settings WHERE key=?',visionMemoryKey(i));
       if(!prior||Date.now()-Date.parse(prior.updated_at)>30*86400000)throw Error('diagnóstico ausente ou expirado');
       if(i.rule==='EXPLICIT_LISTING_TABLE'&&i.pageKind!=='seller_listings')throw Error('regra incompatível');
-      const key='vision_rule:'+visionMemoryKey(i);
+      const key='lord_control:vision_rule:'+visionMemoryKey(i);
       // The capture receipt is checked below against persisted source evidence.
       const receipt=db.row<{account_id:string;method:string;records_written:number;data_source_id:string}>('SELECT account_id,method,records_written,data_source_id FROM data_source_runs WHERE id=? AND status=?',i.captureId,'OK');
       const account=navigationAccount(i);
