@@ -32,7 +32,6 @@ import {
   noteExtensionAlive,
   noteExtensionHandshake,
   extensionDiagnosis,
-  extensionSessionToken,
   tailLog,
 } from './server/prestart';
 
@@ -346,7 +345,7 @@ export async function start(options: BootstrapOptions = {}): Promise<StartedApp>
         // A extensão chama aqui para dizer que está carregada.
         path: '/api/prestart/ping',
         methods: ['POST'],
-        requiresToken: false,
+        requiresToken: true,
         handler: ({ body }) => {
           const info = (body ?? {}) as {
             version?: string;
@@ -354,7 +353,7 @@ export async function start(options: BootstrapOptions = {}): Promise<StartedApp>
             tabTitle?: string;
             diagnosis?: unknown;
           };
-          noteExtensionAlive(info);
+          noteExtensionAlive({version:info.version,marketplace:info.marketplace,tabTitle:info.tabTitle,diagnosis:info.diagnosis});
           return { ok: true, receivedAt: new Date().toISOString() };
         },
       },
@@ -403,7 +402,7 @@ export async function start(options: BootstrapOptions = {}): Promise<StartedApp>
           ...extensionStatus(),
           diagnosis: extensionDiagnosis(),
           port: panel.port,
-          sessionToken: extensionSessionToken(),
+          sessionToken: app.token,
         }),
       },
       {
