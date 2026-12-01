@@ -1514,6 +1514,20 @@ let adsAccount='',adsEnd='',adsOffset=0;
 const CONTENT_FEATURES=[['reverseEngineering','Referências de anúncios'],['coverAudit','Auditoria de capa'],['intent','Intenção de busca'],['attributeSales','Atributos e conversão']];
 const CONTENT_LIMITS=[['days','Dias por janela'],['maxItems','Máximo de itens'],['minReferenceSamples','Amostra mínima da referência'],['maxObservedOrder','Posição máxima observada'],['minImageWidth','Largura mínima (px)'],['minImageHeight','Altura mínima (px)'],['minAspect','Proporção mínima'],['maxAspect','Proporção máxima'],['minLuma','Luminosidade mínima'],['maxLuma','Luminosidade máxima'],['minContrast','Contraste mínimo'],['minListingsPerAttribute','Anúncios mínimos por grupo'],['minVisits','Visitas mínimas']];
 let contentAccount='',contentEnd='';
+const REGIONAL_LIMITS=[['maxDays','Período máximo (dias)'],['minOrders','Pedidos mínimos'],['minVisits','Visitas mínimas'],['minCoveragePct','Cobertura geográfica mínima (%)'],['minMarginPct','Margem mínima (%)'],['minGapPp','Diferença mínima de participação (p.p.)']];
+const REGIONAL_LABELS={N:'Norte',NE:'Nordeste',CO:'Centro-Oeste',SE:'Sudeste',S:'Sul',UNKNOWN:'Não atribuído'};
+let regionalAccount='',regionalOffset=0;
+async function viewRegional(){
+ const accountId=state.accountId;if(!accountId)return card('Inteligência regional','<p>Selecione uma loja.</p>');
+ if(regionalAccount!==accountId){regionalAccount=accountId;regionalOffset=0;}
+ const cfg=await api('growth.regional.get',{accountId}),p=cfg.policy;
+ const config=card('Regiões — política','<div id="regional-config" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision||'')+'"><label><input id="regional-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar</label><div class="form-grid">'+REGIONAL_LIMITS.map(([k,t])=>'<label>'+esc(t)+'<input id="regional-'+k+'" type="number" step="any" value="'+esc(p[k])+'"></label>').join('')+'</div><button class="btn" data-act="regional-save">Salvar política</button></div>');
+ const h=await api('growth.regional.history',{accountId,offset:regionalOffset,limit:20});
+ const history=card('Histórico de estudos','<button class="btn" data-act="regional-prev" '+(regionalOffset===0?'disabled':'')+'>Anterior</button> <button class="btn" data-act="regional-next" '+(!h.hasMore?'disabled':'')+'>Próximo</button>'+table(['Data','Usuário','Operação','Registro'],h.rows.map(x=>'<tr><td>'+esc(x.at)+'</td><td>'+esc(x.actor_user_id)+'</td><td>'+esc(x.action)+'</td><td><details><summary>Ver registro</summary><pre>'+esc(JSON.stringify(x.after,null,2))+'</pre></details></td></tr>'),'Sem histórico.'));
+ if(!p.enabled)return config+history;
+ const example=Object.keys(REGIONAL_LABELS).map(region=>({region,orders:0,visits:null,netRevenueCents:0,totalCostsCents:0}));
+ return config+card('Analisar distribuição regional','<div id="regional-input" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision)+'"><p>Use totais independentes do mesmo relatório, seis grupos exclusivos e definição comum de região. Inclua UNKNOWN para pedidos/visitas não atribuídos. Não envie CEP, endereço ou dados de compradores. Visitas desconhecidas = null; zero só quando observado. Receita líquida incluindo frete recebido, todos os custos em centavos. Visitas não são demanda total do mercado; cobertura é atribuição geográfica, não capacidade logística.</p><label>ID interno do anúncio<input id="regional-listing"></label><label>Início UTC<input id="regional-from" type="date"></label><label>Fim exclusivo<input id="regional-to" type="date"></label><label>Escopo<input id="regional-scope"></label><label>Método<input id="regional-method"></label><label>Referência<input id="regional-reference"></label><label>Total independente em JSON<textarea id="regional-total" rows="5" placeholder="'+esc(JSON.stringify({orders:0,visits:null,netRevenueCents:0,totalCostsCents:0},null,2))+'"></textarea></label><label>Seis grupos em JSON<textarea id="regional-groups" rows="15" placeholder="'+esc(JSON.stringify(example,null,2))+'"></textarea></label><label><input id="regional-comparable" type="checkbox"> Confirmei escopo, período e definição regional equivalentes</label><label><input id="regional-costs" type="checkbox"> Confirmei custos completos sem dupla contagem</label><label><input id="regional-distinct" type="checkbox"> Confirmei grupos completos, distintos, totais independentes e zeros observados</label><label><input id="regional-attributable" type="checkbox"> Visitas e pedidos têm mesma base atribuível (necessário para conversão e sinal de oportunidade)</label><button class="btn" data-act="regional-run">Analisar e registrar</button></div>')+'<div id="regional-result"></div>'+history;
+}
 const EXPANSION_LIMITS=[['maxInvestmentCents','Investimento máximo (centavos)'],['maxMonthlyUnits','Volume mensal máximo'],['maxHorizonMonths','Horizonte máximo (meses)'],['minMarginPct','Margem mensal mínima (%)']];
 let expansionAccount='',expansionOffset=0;
 async function viewExpansion(){
@@ -1988,6 +2002,7 @@ const VIEWS = {
   adsIntelligence:{label:'Inteligência Ads',icon:'↗',render:viewAdsIntelligence},
   contentIntelligence:{label:'Inteligência de conteúdo',icon:'◎',render:viewContentIntelligence},
   portfolioMatrix:{label:'Matriz de portfólio',icon:'▦',render:viewPortfolioMatrix},
+  regionalIntelligence:{label:'Inteligência regional',icon:'↗',render:viewRegional},
   expansionIntelligence:{label:'Inteligência de expansão',icon:'↗',render:viewExpansion},
   supplierIntelligence:{label:'Inteligência de fornecedores',icon:'↗',render:viewSuppliers},
   cohorts:{label:'Análise de coortes',icon:'↗',render:viewCohorts},
@@ -2176,6 +2191,24 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'regional-save':async()=>{
+    const e=$('#regional-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');const policy={enabled:$('#regional-enabled').checked};
+    for(const [k] of REGIONAL_LIMITS){const v=$('#regional-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}
+    if(!confirm('Salvar política?'))return;await api('growth.regional.set',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,policy,confirmed:true});await renderView();
+  },
+  'regional-prev':async()=>{regionalOffset=Math.max(0,regionalOffset-20);await renderView();},
+  'regional-next':async()=>{regionalOffset+=20;await renderView();},
+  'regional-run':async()=>{
+    const e=$('#regional-input'),root=$('#regional-result');if(!e||!root||e.dataset.account!==state.accountId)throw Error('Loja mudou');const v=k=>$('#regional-'+k).value.trim();
+    if(!$('#regional-comparable').checked||!$('#regional-costs').checked||!$('#regional-distinct').checked)throw Error('Confirme as premissas');
+    const input={listingId:v('listing'),from:v('from'),to:v('to'),scope:v('scope'),method:v('method'),reference:v('reference'),total:JSON.parse(v('total')),groups:JSON.parse(v('groups')),comparableConfirmed:true,completeCostsConfirmed:true,distinctRegionsConfirmed:true,attributableVisitsConfirmed:$('#regional-attributable').checked};
+    if(!confirm('Registrar estudo e autoria?'))return;
+    const r=await api('growth.regional.run',{accountId:e.dataset.account,expectedRevision:e.dataset.revision,input,confirmed:true});
+    if(!root.isConnected||e.dataset.account!==state.accountId)return;
+    const f=v=>v===null||v===undefined?'—':num(v,2),m=v=>v===null||v===undefined?'—':'R$ '+num(v/100,2);
+    const labels={UNATTRIBUTED:'Não atribuído',COVERAGE_OR_RECONCILIATION_INSUFFICIENT:'Cobertura/conciliação insuficiente',INSUFFICIENT_SAMPLE:'Amostra insuficiente',BELOW_MARGIN:'Margem abaixo do limite',REVIEW_CANDIDATE:'Candidato à revisão',WITHIN_LIMITS:'Dentro dos limites'};
+    root.innerHTML=card('Distribuição e oportunidades regionais','<p>Cobertura pedidos: '+f(r.orderCoveragePct)+'% | visitas: '+f(r.visitCoveragePct)+'% | conciliação aritmética de pedidos/visitas/financeiro: '+[r.salesReconciled,r.visitsReconciled,r.financeReconciled].map(x=>x?'Sim':'Não').join(' / ')+'. Dados declarados; sinal de revisão não é previsão.</p>'+table(['Região','Pedidos','Visitas','Participação pedidos %','Participação visitas %','Conversão %','Lucro','Margem %','Diferença p.p.','Situação'],r.rows.map(x=>'<tr><td>'+esc(REGIONAL_LABELS[x.region])+'</td><td>'+f(x.orders)+'</td><td>'+f(x.visits)+'</td><td>'+f(x.orderSharePct)+'</td><td>'+f(x.visitSharePct)+'</td><td>'+f(x.conversionPct)+'</td><td>'+m(x.profitCents)+'</td><td>'+f(x.marginPct)+'</td><td>'+f(x.gapPp)+'</td><td>'+esc(labels[x.status])+'</td></tr>'),'Sem dados.')+'<details><summary>Premissas e evidências</summary><pre>'+esc(JSON.stringify(r,null,2))+'</pre></details>');
+  },
   'expansion-save':async()=>{
     const e=$('#expansion-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');const policy={enabled:$('#expansion-enabled').checked};
     for(const [k] of EXPANSION_LIMITS){const v=$('#expansion-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}
