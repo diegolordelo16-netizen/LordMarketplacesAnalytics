@@ -1,6 +1,6 @@
-# Marketplace Intelligence & Autonomous Operations — 3.24.27 candidata
+# Marketplace Intelligence & Autonomous Operations — 3.24.28 candidata
 
-Plataforma Local First para inteligência e operação de marketplaces. A candidata 3.24.27 acrescenta inteligência regional com demanda observada, vendas, margem e cobertura reconciliada. Atualize a extensão junto com o serviço: a publicação assistida exige o novo protocolo de revalidação. Consulte [Growth](docs/LORD-GROWTH-ROADMAP.md) e [Control Center](docs/LORD-GROWTH-CONTROL-CENTER.md). A entrega A/B continua incremental.
+Plataforma Local First para inteligência e operação de marketplaces. A candidata 3.24.28 acrescenta inteligência regional com demanda observada, vendas, margem e cobertura reconciliada. Atualize a extensão junto com o serviço: a publicação assistida exige o novo protocolo de revalidação. Consulte [Growth](docs/LORD-GROWTH-ROADMAP.md) e [Control Center](docs/LORD-GROWTH-CONTROL-CENTER.md). A entrega A/B continua incremental.
 
 ## Instalação e operação
 
@@ -50,3 +50,6 @@ Ausente não é zero; estimativas não são dados reais. Ações sensíveis exig
 
 ### Importação de pedidos Growth (recompra e coortes)
 CSV UTF-8 ou XLSX (primeira planilha), cabeçalhos exatos orderToken,buyerToken,orderedOn, todos como texto, datas AAAA-MM-DD UTC. Tokens HMAC-SHA256 externos e estáveis por conta; nunca envie identificadores reais, segredo ou dados pessoais. Prévia valida linhas, duplicidades e limites; arquivo não é persistido, histórico registra apenas metadados agregados e autoria. Confirme as premissas e execute o estudo após aplicar a prévia. Não é conector automático de marketplace.
+
+### Captura e Gemini web assistido
+A captura sem dados em áreas comerciais reconhecidas pode preparar uma imagem estrutural sem textos, após ativação por administrador para loja confirmada. Screenshot original opcional com activeTab e revisão local; não compartilhe dados pessoais ou informações não autorizadas. Copiar imagem abre Gemini web; operador cola, envia e registra classificação confirmada. Memória por loja/origem/tipo/hash da estrutura, 100 padrões, validade 30 dias, sem armazenar imagens. Não altera seletores nem aprende métricas automaticamente. A API existente continua disponível para análises textuais; fallback visual via API não incluído.
