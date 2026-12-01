@@ -605,6 +605,7 @@ describe('extensão: o worker executa de verdade', () => {
     let stored = structuredClone(items);
     const context = vm.createContext({
       QUEUE_KEY: 'fixture', MAX_QUEUE: 500,
+      recordDiagnostic: async () => undefined,
       chrome: { storage: { local: {
         get: async () => ({ fixture: structuredClone(stored) }),
         set: async (record: { fixture: typeof items }) => { stored = structuredClone(record.fixture); },
