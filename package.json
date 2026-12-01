@@ -1,7 +1,7 @@
 {
   "name": "marketplace-intelligence",
   "private": true,
-  "version": "3.24.19",
+  "version": "3.24.20",
   "description": "Marketplace Intelligence — operação local, análise e inteligência de marketplaces",
   "type": "module",
   "workspaces": [

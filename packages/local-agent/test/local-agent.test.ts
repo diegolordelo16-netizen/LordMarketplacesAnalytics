@@ -3894,3 +3894,26 @@ describe('Growth E47 — capital imobilizado',()=>{
  expect((await call('growth.immobilized.run',args)).ok).toBe(false);
  });
 });
+
+describe('Growth E50 — saúde comercial preditiva',()=>{
+ it('respeita prazo de captura, isola conta e preserva autoria e revisões',async()=>{
+ const accountId='pred-health-a',other='pred-health-b',listingId='pred-health-l1',at='2025-01-01T00:00:00.000Z';seedImportAccount(accountId);seedImportAccount(other);
+ db.db.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(listingId,accountId,'mercado_livre',listingId,'Anúncio','ACTIVE',at,at);
+ const end='2025-03-01',t=Date.parse(end+'T00:00:00Z'),day=86400000,values=[100,80,80,40,80,20,80,999];
+ for(let j=0;j<8;j++){
+  const from=new Date(t-(8-j)*7*day).toISOString().slice(0,10),to=new Date(t-(7-j)*7*day-day).toISOString().slice(0,10);
+  const captured=new Date(t-(7-j)*7*day+1000).toISOString();
+  db.db.prepare('INSERT INTO listing_snapshots(id,listing_id,account_id,captured_at,reference_at,metrics_json,source_class,evidence_json) VALUES(?,?,?,?,?,?,?,?)').run('pred-obs-'+j,listingId,accountId,captured,at,JSON.stringify({orders:values[j]}),'A_PRIMARY_UI',JSON.stringify({filtersAndPeriod:'start_date='+from+'|end_date='+to+'|status=all'}));
+ }
+ const cfg=(await call('growth.predictiveHealth.get',{accountId})).result as {policy:Record<string,unknown>};
+ const policy={...cfg.policy,enabled:true,backtestWeeks:4,minEvaluated:4,minAlerts:1,minEvents:1,minOrders:1,minCoverageBps:10000,weights:{orders:10000,conversion:0,returns:0},minPrecisionPct:50,minLiftPp:1};
+ const saved=await call('growth.predictiveHealth.set',{accountId,expectedRevision:null,policy,confirmed:true});expect(saved.ok).toBe(true);
+ const args={accountId,expectedRevision:(saved.result as {revision:string}).revision,input:{listingId,end},confirmed:true};
+ expect((await call('growth.predictiveHealth.run',args)).result).toMatchObject({status:'NO_RISK_SIGNAL',diagnostics:{evaluated:4,precisionPct:100,validated:true}});
+ const bad=await call('growth.predictiveHealth.set',{accountId:other,expectedRevision:null,policy,confirmed:true});expect(bad.ok).toBe(true);
+ expect((await call('growth.predictiveHealth.run',{...args,accountId:other,expectedRevision:(bad.result as {revision:string}).revision})).ok).toBe(false);
+ expect((await call('growth.predictiveHealth.history',{accountId})).result).toMatchObject({rows:[{action:'GROWTH_PREDICTIVE_HEALTH_RUN',actor_user_id:expect.any(String)},{action:'GROWTH_PREDICTIVE_HEALTH_POLICY'}]});
+ expect((await call('growth.predictiveHealth.set',{accountId,expectedRevision:args.expectedRevision,policy:{...policy,enabled:false},confirmed:true})).ok).toBe(true);
+ expect((await call('growth.predictiveHealth.run',args)).ok).toBe(false);
+ });
+});
