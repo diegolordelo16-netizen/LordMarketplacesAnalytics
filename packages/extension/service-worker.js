@@ -390,12 +390,9 @@ async function callHttp(method, payload, timeoutMs=8000) {
 
 /** Chama o serviço local com fallback automático. */
 async function callService(method, payload) {
+  let result;
   try {
-    const result=await callNative(method,payload);
-    if(!PUBLIC_METHODS.has(method)&&result?.error?.code==='UNAUTHORIZED'){
-      const port=await discoverPort();if(port){await syncSession(port,true);return await callHttp(method,payload);}
-    }
-    return result;
+    result=await callNative(method,payload);
   } catch (nativeError) {
     try {
       return await callHttp(method, payload);
@@ -403,6 +400,10 @@ async function callService(method, payload) {
       throw new Error(`serviço local indisponível (${nativeError.message} | ${httpError.message})`);
     }
   }
+  if(!PUBLIC_METHODS.has(method)&&result?.error?.code==='UNAUTHORIZED'){
+    const port=await discoverPort();if(port){await syncSession(port,true);return callHttp(method,payload);}
+  }
+  return result;
 }
 
 let queueWork = Promise.resolve();
@@ -415,11 +416,18 @@ function withQueue(operation) {
 function enqueue(items) {
   return withQueue(async () => {
     const { [QUEUE_KEY]: queue = [] } = await chrome.storage.local.get(QUEUE_KEY);
-    if (queue.length + items.length > MAX_QUEUE) throw new Error('fila local cheia; envie as capturas pendentes');
-    await chrome.storage.local.set({ [QUEUE_KEY]: [...queue, ...items] });
+    const unique=items.filter(item=>!item.payload?.captureKey||!queue.some(q=>q.method===item.method&&q.payload?.accountId===item.payload.accountId&&q.payload?.captureKey===item.payload.captureKey));
+    if (queue.length + unique.length > MAX_QUEUE) throw new Error('fila local cheia; envie as capturas pendentes');
+    await chrome.storage.local.set({ [QUEUE_KEY]: [...queue, ...unique] });
   });
 }
 
+function acknowledgeCapture(item){
+ return withQueue(async()=>{
+  const queue=(await chrome.storage.local.get(QUEUE_KEY))[QUEUE_KEY]??[];
+  await chrome.storage.local.set({[QUEUE_KEY]:queue.filter(q=>!(q.method===item.method&&q.payload?.accountId===item.payload.accountId&&q.payload?.captureKey===item.payload.captureKey))});
+ });
+}
 function captureAccepted(response) {
   return response?.ok === true && response.result?.ok !== false;
 }
@@ -594,19 +602,21 @@ async function captureTabCore(tabId, expected = {}, recovery=null) {
     payload: { accountId: payload.accountId, sourceClass: 'A_PRIMARY_UI', items: customerVoice, captureKey, sourceUrl: payload.url, filterSignature:payload.filterSignature, ...(expected.spaFingerprint?{capturePageIdentity:expected.spaFingerprint}:{}) },
     account, queuedAt: now,
   });
+  // Persist before any IPC write: a terminated MV3 worker leaves a recoverable outbox.
+  try{await enqueue(pending);}catch(error){return {ok:false,error:error.message,snapshot};}
   try {
     await ensureAccount(payload.marketplace, payload.accountId, snapshot);
     let captureResult = null;
     if (payload.listings.length || payload.accountMetrics || payload.details.length || payload.chartPoints.length) {
       captureResult = await callService('capture.ingest', payload);
-      if (!captureAccepted(captureResult)) return { ok: false, error: captureResult.error?.message ?? captureResult.result?.errors?.[0] ?? 'falha no serviço', res: captureResult };
-      pending.shift();
+      if (!captureAccepted(captureResult)) return { ok: false, queued:true,error: captureResult.error?.message ?? captureResult.result?.errors?.[0] ?? 'falha no serviço', res: captureResult };
+      await acknowledgeCapture(pending.shift());
     }
     let voiceResult = null;
     if (customerVoice.length) {
       voiceResult = await callService('voc.ingestBatch', { accountId: payload.accountId, sourceClass: 'A_PRIMARY_UI', items: customerVoice, captureKey, sourceUrl: payload.url, filterSignature:payload.filterSignature, ...(expected.spaFingerprint?{capturePageIdentity:expected.spaFingerprint}:{}) });
-      if (!captureAccepted(voiceResult)) return { ok: false, error: voiceResult.error?.message ?? 'falha ao registrar avaliações/reclamações', res: voiceResult };
-      pending.shift();
+      if (!captureAccepted(voiceResult)) return { ok: false, queued:true,error: voiceResult.error?.message ?? 'falha ao registrar avaliações/reclamações', res: voiceResult };
+      await acknowledgeCapture(pending.shift());
     }
     if(recovery&&['SEMANTIC_TABLE','SEMANTIC_GRID'].includes(recovery.rule)&&captureResult?.result?.runId){
       const ctx=recovery.ctx;
@@ -614,8 +624,6 @@ async function captureTabCore(tabId, expected = {}, recovery=null) {
     }
     return { ok: true, res: captureResult, voice: voiceResult, snapshot };
   } catch (err) {
-    try { await enqueue(pending); }
-    catch (error) { return { ok: false, error: error.message, snapshot }; }
     return { ok: false, queued: true, error: err.message, snapshot };
   }
 }
