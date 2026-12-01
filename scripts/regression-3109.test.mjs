@@ -343,6 +343,7 @@ test('publicidade distingue receita ausente de zero e protege divisões',()=>{
 test('executor orçamento exige formulário exclusivo, confirmação e autorização sem replay',async()=>{
   const src=readFileSync(new URL('../packages/extension/content/mercado-livre.js',import.meta.url),'utf8');
   const snippet=src.slice(src.indexOf('let budgetDocumentNonce='),src.indexOf('async function publishApprovedChange'));
+  let preflightAllowed=true;
   let clicks=0,consent=true,ambiguous=false,challenge=false,accountId='store-a',extraField=false,target='',buttonOverride=false;
   class Input {
     constructor(){this.raw='10.00';}
@@ -383,7 +384,7 @@ test('executor orçamento exige formulário exclusivo, confirmação e autoriza�
   const roasForm={...form,elements:[roasField],querySelectorAll:()=>[roasButton]};
   const row={getAttribute:n=>n==='data-campaign-id'?'C1':null,querySelectorAll:selector=>selector==='select'?[statusField]:[field,roasField],contains:el=>el===form||el===statusForm||el===roasForm};
   const document={visibilityState:'visible',querySelector:()=>null,querySelectorAll:()=>ambiguous?[row,row]:[row]};
-  const ctx=vm.createContext({URL,Date,crypto:{randomUUID:()=> 'doc-1'},document,location:new URL(form.action),window:{MI_DOM:{isVisible:()=>true,hasChallenge:()=>challenge},confirm:()=>consent},currentPageKind:()=> 'seller_ads',visibleAccountIdentity:()=>({accountId}),isEditableVisible:()=>true,HTMLInputElement:Input,HTMLSelectElement:StatusSelect,Event:class{},setTimeout:fn=>fn()});
+  const ctx=vm.createContext({URL,Date,chrome:{runtime:{sendMessage:async m=>({ok:preflightAllowed,result:{allowed:preflightAllowed,executionId:m.id,expiresAt:new Date(Date.now()+5000).toISOString()}})}},crypto:{randomUUID:()=> 'doc-1'},document,location:new URL(form.action),window:{MI_DOM:{isVisible:()=>true,hasChallenge:()=>challenge},confirm:()=>consent},currentPageKind:()=> 'seller_ads',visibleAccountIdentity:()=>({accountId}),isEditableVisible:()=>true,HTMLInputElement:Input,HTMLSelectElement:StatusSelect,Event:class{},setTimeout:fn=>fn()});
   vm.runInContext(snippet,ctx);
   const grant=(id)=>({id,accountId:'store-a',campaignRef:'C1',sourcePath:form.action,documentNonce:'doc-1',beforeCents:1000,targetCents:1200,expiresAt:new Date(Date.now()+60000).toISOString()});
   const apply=async id=>{ctx.grant=grant(id);return vm.runInContext('applyCampaignBudget(grant)',ctx);};
@@ -395,6 +396,7 @@ test('executor orçamento exige formulário exclusivo, confirmação e autoriza�
   accountId='other';assert.equal((await apply('wrong')).outcome,'FAILED');accountId='store-a';
   consent=false;assert.equal((await apply('cancel')).outcome,'CANCELLED');consent=true;
   assert.equal(clicks,0);assert.equal(field.value,'10.00');
+  preflightAllowed=false;const denied=await apply('preflight-denied');assert.notEqual(denied.clicked,true);assert.equal(clicks,0);field.value='10.00';preflightAllowed=true;
   assert.equal((await apply('valid')).outcome,'NEEDS_VERIFICATION');assert.equal(field.value,'12.00');assert.equal(clicks,1);
   assert.equal((await apply('valid')).outcome,'FAILED');assert.equal(clicks,1);
   ctx.grant={...grant('pause'),beforeCents:1200,targetCents:1200,beforeStatus:'ACTIVE',targetStatus:'PAUSED'};
@@ -409,6 +411,7 @@ test('variação simples e duplicação assistidas recusam ambiguidade e repeti�
   const src=readFileSync(new URL('../packages/extension/content/mercado-livre.js',import.meta.url),'utf8');
   const snippet=src.slice(src.indexOf('let budgetDocumentNonce='),src.indexOf('async function publishApprovedChange'));
   const listing='MLB1234567',editUrl='https://vendedores.mercadolivre.com.br/vendas/anuncios/editar/'+listing,listUrl='https://vendedores.mercadolivre.com.br/vendas/anuncios';
+  let preflightAllowed=true;
   let clicks=0,consent=true,ambiguous=false,kind='seller_listing_edit',accountId='store-a',challenge=false,nestedOther=false,duplicateAlert='';
   class Input{
     constructor(label,type,value=''){this.label=label;this.type=type;this.raw=value;this.tagName='INPUT';}
@@ -424,7 +427,7 @@ test('variação simples e duplicação assistidas recusam ambiguidade e repeti�
   const dup={textContent:'Duplicar anúncio',disabled:false,getAttribute:()=>null,closest:selector=>selector==='form'?null:nestedOther?{}:row,click:()=>{clicks++;duplicateAlert='Anúncio MLB1234567 duplicado com sucesso. Novo anúncio: MLB9876543';}};
   const row={getAttribute:k=>k==='data-item-id'?listing:null,querySelectorAll:()=>[dup]};
   const document={visibilityState:'visible',querySelector:()=>null,querySelectorAll:s=>s==='form'?(ambiguous?[form,form]:[form]):s==='[data-item-id],[data-listing-id]'?(ambiguous?[row,row]:[row]):s.startsWith('[role="alert"]')&&duplicateAlert?[{textContent:duplicateAlert}]:[]};
-  const ctx=vm.createContext({URL,Date,MAX_LISTINGS:100,captureListingList:()=>({accountId,listings:[{listingId:listing,title:'Teste'}]}),crypto:{randomUUID:()=> 'doc-1'},document,location:new URL(editUrl),window:{MI_DOM:{isVisible:()=>true,hasChallenge:()=>challenge,collectionFilterState:()=>({signature:'',warnings:[]})},confirm:()=>consent},currentPageKind:()=>kind,currentExternalListingId:()=>listing,visibleAccountIdentity:()=>({accountId}),isEditableVisible:()=>true,HTMLInputElement:Input,Event:class{},setTimeout:fn=>fn()});
+  const ctx=vm.createContext({URL,Date,chrome:{runtime:{sendMessage:async m=>({ok:preflightAllowed,result:{allowed:preflightAllowed,executionId:m.id,expiresAt:new Date(Date.now()+5000).toISOString()}})}},MAX_LISTINGS:100,captureListingList:()=>({accountId,listings:[{listingId:listing,title:'Teste'}]}),crypto:{randomUUID:()=> 'doc-1'},document,location:new URL(editUrl),window:{MI_DOM:{isVisible:()=>true,hasChallenge:()=>challenge,collectionFilterState:()=>({signature:'',warnings:[]})},confirm:()=>consent},currentPageKind:()=>kind,currentExternalListingId:()=>listing,visibleAccountIdentity:()=>({accountId}),isEditableVisible:()=>true,HTMLInputElement:Input,Event:class{},setTimeout:fn=>fn()});
   vm.runInContext(snippet,ctx);
   const apply=(id,action,url,plan)=>{ctx.grant={id,context:{accountId:'store-a',externalListingId:listing,sourcePath:url,documentNonce:'doc-1',action},plan,expiresAt:new Date(Date.now()+60000).toISOString()};return vm.runInContext('applyListingOperation(grant)',ctx);};
   const plan={name:'Cor',option:'Azul',priceCents:1200,stock:5};
@@ -442,6 +445,7 @@ test('variação simples e duplicação assistidas recusam ambiguidade e repeti�
   assert.equal(duplicate.outcome,'NEEDS_VERIFICATION');
   assert.equal(duplicate.clicked,true);assert.equal(duplicate.baseline.listingIds[0],listing);assert.equal(duplicate.duplicateReceipt.newId,'MLB9876543');assert.equal(clicks,2);
   assert.equal((await apply('dup','DUPLICATE',listUrl,{originalTitle:'Teste'})).outcome,'FAILED');assert.equal(clicks,2);
+  preflightAllowed=false;assert.notEqual((await apply('dup-denied','DUPLICATE',listUrl,{originalTitle:'Teste'})).clicked,true);assert.equal(clicks,2);
 });
 
 test('conferência automática de orçamento lê documento distinto da mesma conta e fecha a aba temporária',async()=>{
@@ -655,4 +659,28 @@ test('painel Growth utiliza o escopo da conta e preserva valores ausentes',async
   assert.equal(calls[1][1].accountId,'loja-b');
   assert.match(html,/Anúncio B/);assert.doesNotMatch(html,/Não exibir/);
   assert.match(html,/<td>200<\/td>/);assert.match(html,/<td>12<\/td>/);
+});
+
+test('preflight do navegador vincula reserva à aba ativa, quadro principal e uso único',async()=>{
+  const src=readFileSync(new URL('../packages/extension/service-worker.js',import.meta.url),'utf8');
+  const snippet=src.slice(src.indexOf('const pendingBrowserClicks=new Map()'),src.indexOf('let processingPublishTasks = false;'));
+  assert.ok(snippet.includes('authorizeBrowserClick'));
+  const url='https://vendedores.mercadolivre.com.br/publicidade';
+  let active=true,tabUrl=url,calls=0;
+  const ctx=vm.createContext({Date,chrome:{runtime:{id:'extension-id'},tabs:{get:async()=>({active,url:tabUrl})}},callService:async(method,payload)=>{calls++;assert.equal(method,'control.browser.preflight');assert.equal(payload.token,'token-bound-to-claim');return {ok:true,result:{allowed:true,executionId:payload.id,expiresAt:new Date(Date.now()+5000).toISOString()}};}});
+  vm.runInContext(snippet,ctx);
+  vm.runInContext("pendingBrowserClicks.set('grant',{tabId:10,url:'"+url+"',kind:'CAMPAIGN',id:'grant',token:'token-bound-to-claim',used:false})",ctx);
+  const message={id:'grant',kind:'CAMPAIGN'};
+  const sender={id:'extension-id',frameId:0,tab:{id:10},url};
+  ctx.message=message;ctx.sender={...sender,frameId:1};
+  await assert.rejects(vm.runInContext('authorizeBrowserClick(message,sender)',ctx));
+  ctx.sender={...sender,tab:{id:11}};
+  await assert.rejects(vm.runInContext('authorizeBrowserClick(message,sender)',ctx));
+  ctx.sender=sender;active=false;
+  await assert.rejects(vm.runInContext('authorizeBrowserClick(message,sender)',ctx));
+  active=true;tabUrl=url+'?changed=1';
+  await assert.rejects(vm.runInContext('authorizeBrowserClick(message,sender)',ctx));
+  tabUrl=url;assert.equal((await vm.runInContext('authorizeBrowserClick(message,sender)',ctx)).ok,true);
+  await assert.rejects(vm.runInContext('authorizeBrowserClick(message,sender)',ctx));
+  assert.equal(calls,1);
 });

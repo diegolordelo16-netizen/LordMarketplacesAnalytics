@@ -51,8 +51,9 @@ import { financialOpportunity } from './growth/financial-opportunity';
 import { defaultGrowthPolicy, growthPolicySchema, growthPreset, moduleAllowed, GROWTH_MODULES, type GrowthPolicy } from './growth/control-policy';
 import { emergencySchema, restrictionRecordSchema, restrictionsSchema, RESTRICTABLE_PERMISSIONS, STOPPED_METHODS, effectivePermission } from './control/operation-policy';
 import { createAuditCheckpoint, verifyAuditCheckpoint } from './control/audit-checkpoint';
-import { scopeSchema, scopeRuleSchema, scopeRecordSchema, scopeKey, scopeRecords, effectiveScope, reserveScopedAction, type Scope, type OperationScope } from './control/scoped-limits';
+import { scopeSchema, scopeRuleSchema, scopeRecordSchema, scopeKey, scopeRecords, effectiveScope, matchesScope, reserveScopedAction, type Scope, type OperationScope } from './control/scoped-limits';
 import { defaultHealthThresholds, healthThresholdSchema, systemHealth } from './control/system-health';
+import { monitorSchema,readMonitor,monitorStatus,runMonitor } from './control/continuous-monitor';
 import { aiLimitSchema, aiLimitKey, readAiLimits, effectiveAiLimits } from './control/ai-limits';
 
 const nowIso = () => new Date().toISOString();
@@ -102,6 +103,11 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'control.policy.restore': 'manage_financial_limits',
   'control.ai.get': 'manage_financial_limits',
   'control.ai.set': 'manage_financial_limits',
+  'control.browser.preflight': 'manage_accounts',
+  'control.monitor.get': 'manage_backups',
+  'control.monitor.set': 'manage_backups',
+  'control.monitor.run': 'manage_backups',
+  'control.monitor.history': 'manage_backups',
   'control.health.get': 'manage_backups',
   'control.health.set': 'manage_backups',
   'control.scope.list': 'manage_financial_limits',
@@ -390,6 +396,16 @@ export class LocalService {
         after ? JSON.stringify(after) : null,
         auth?.correlationId??null,
       );
+  }
+
+  /** Monitor somente local; independente da parada de operações comerciais. */
+  processMonitor(){
+    const {db,secrets}=this.deps;
+    const config=readMonitor(db);
+    if(!config.policy.enabled||!config.updatedBy)return {ran:false,reason:'DISABLED'};
+    const owner=db.row<{role:AccessRole}>('SELECT role FROM users WHERE id=? AND is_active=1',config.updatedBy);
+    if(owner?.role!=='super_admin'||!this.permitted({userId:config.updatedBy,role:owner.role},'manage_backups'))return {ran:false,reason:'OWNER_REVOKED'};
+    return runMonitor(db,secrets,'SCHEDULED',config.updatedBy);
   }
 
   /** Executa no máximo cinco trabalhos vencidos por ciclo; nunca publica alterações. */
@@ -760,6 +776,26 @@ export class LocalService {
       controlRevision(auth,'CONTROL_AI_SET','ai_policy',i.accountId,before,after,i.accountId);
       return {...after,effective:effectiveAiLimits(db,i.accountId)};
     }));
+    this.register('control.monitor.get',()=>monitorStatus(db));
+    this.register('control.monitor.set',(payload,auth)=>db.transaction(()=>{
+      if(auth?.role!=='super_admin')throw Error('super_admin necessário');
+      const i=z.object({expectedRevision:z.string().uuid().nullable(),policy:monitorSchema,confirmed:z.literal(true)}).strict().parse(payload);
+      const before=readMonitor(db);
+      if(before.revision!==i.expectedRevision)throw Error('revisão alterada; recarregue');
+      const after={revision:randomUUID(),policy:i.policy,updatedBy:auth.userId};
+      saveControlSetting('lord_control:monitor',after,auth.userId);
+      controlRevision(auth,'CONTROL_MONITOR_SET','installation',null,before,after);
+      return after;
+    }));
+    this.register('control.monitor.run',(payload,auth)=>{
+      z.object({confirmed:z.literal(true)}).strict().parse(payload);
+      if(auth?.role!=='super_admin')throw Error('super_admin necessário');
+      return runMonitor(db,secrets,'MANUAL',auth.userId,new Date(),auth.correlationId??null);
+    });
+    this.register('control.monitor.history',payload=>{
+      const i=z.object({limit:z.number().int().min(1).max(100).default(30),beforeId:z.number().int().positive().optional()}).strict().parse(payload??{});
+      return db.rows<{id:number;at:string;source:string;initiator_user_id:string|null;status:string;report_json:string}>('SELECT id,at,source,initiator_user_id,status,report_json FROM control_monitor_runs WHERE (? IS NULL OR id<?) ORDER BY id DESC LIMIT ?',i.beforeId??null,i.beforeId??null,i.limit).map(({report_json,...row})=>({...row,report:JSON.parse(report_json)}));
+    });
     const readHealthThresholds=()=>{
       const row=db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?','lord_control:health');
       return row?z.object({revision:z.string().uuid(),thresholds:healthThresholdSchema}).strict().parse(JSON.parse(row.value_json)):{revision:null,thresholds:defaultHealthThresholds()};
@@ -835,6 +871,62 @@ export class LocalService {
       reserveScopedAction(db,records,context,action,increaseCents,id,auth?.technicalExecutor?null:auth?.userId??null,auth?.correlationId??null,nowIso());
       db.db.prepare('INSERT INTO audit_log(at,actor_user_id,actor_role,action,entity,entity_id,account_id,result,after_json,correlation_id) VALUES(?,?,?,?,?,?,?,?,?,?)').run(nowIso(),auth?.technicalExecutor?null:auth?.userId??null,auth?.technicalExecutor?null:auth?.role??null,'CONTROL_ACTION_RESERVED','reservation',id,context.accountId,'RESERVED',JSON.stringify({action,increaseCents,context,executor:auth?.technicalExecutor??'authenticated_ipc',initiatorUserId:auth?.userId??null}),auth?.correlationId??null);
     };
+    this.register('control.browser.preflight',(payload,auth)=>db.transaction(()=>{
+      const i=z.object({kind:z.enum(['CAMPAIGN','LISTING','PUBLISH']),id:z.string().uuid(),token:z.string().uuid().optional()}).strict().parse(payload);
+      if(auth?.role!=='super_admin'||this.readEmergency().paused)throw Error('executor não autorizado ou parada ativa');
+      const r=db.row<{execution_id:string;at:string;actor_user_id:string|null;action:string;account_id:string;marketplace:string;listing_id:string|null;product_id:string|null;sku_id:string|null;category:string|null;campaign_ref:string|null;policy_json:string}>('SELECT * FROM control_action_reservations WHERE execution_id=?',i.id);
+      if(!r||r.actor_user_id!==auth.userId||Date.now()-Date.parse(r.at)>120000||Date.parse(r.at)>Date.now())throw Error('reserva ausente, expirada ou de outro usuário');
+      const account=operationAccount(r.account_id);
+      if(account.marketplace!==r.marketplace||!db.row('SELECT id FROM marketplaces WHERE id=? AND enabled=1',r.marketplace))throw Error('marketplace indisponível');
+      const context=resolveOperationScope(r.account_id,r.listing_id??undefined,r.campaign_ref??undefined);
+      if((context.productId??null)!==r.product_id||(context.skuId??null)!==r.sku_id||(context.category??null)!==r.category)throw Error('escopo comercial mudou');
+      if(r.listing_id&&!db.row("SELECT id FROM listings WHERE id=? AND account_id=? AND status<>'CLOSED'",r.listing_id,r.account_id))throw Error('anúncio indisponível');
+      const rules=scopeRecords(db);
+      if(rules.length>10000)throw Error('limite de políticas excedido');
+      const current=rules.filter(x=>matchesScope(x.scope,context)).map(x=>({scope:x.scope,revision:x.revision,rule:x.rule}));
+      if(canonicalJson(current)!==canonicalJson(JSON.parse(r.policy_json)))throw Error('política efetiva mudou desde a autorização');
+      if(db.row('SELECT execution_id FROM control_browser_clicks WHERE execution_id=?',i.id))throw Error('clique final já autorizado; não repetir');
+      const activeApprover=(id:unknown)=>{
+        if(typeof id!=='string'||!db.row("SELECT id FROM users WHERE id=? AND is_active=1 AND role='super_admin'",id))throw Error('aprovação original ausente ou revogada');
+      };
+      if(i.kind==='PUBLISH'){
+        if(r.action!=='PUBLISH'||i.token!==undefined)throw Error('tipo de reserva inválido');
+        const p=db.row<{approved_by:string;expires_at:string;execution_started_at:string}>("SELECT a.approved_by,a.expires_at,a.execution_started_at FROM task_publish_approvals a JOIN task_items t ON t.id=a.item_id AND t.account_id=a.account_id WHERE a.id=? AND a.account_id=? AND t.listing_id=? AND a.status='EXECUTING' AND t.status='PUBLISHING'",i.id,r.account_id,r.listing_id);
+        if(!p||p.expires_at<=nowIso()||Date.now()-Date.parse(p.execution_started_at)>120000)throw Error('publicação expirada ou alterada');
+        activeApprover(p.approved_by);
+      }else{
+        if(!i.token)throw Error('token de autorização obrigatório');
+        if(db.row('SELECT id FROM financial_limit_revisions WHERE account_id=? AND created_at>?',r.account_id,r.at))throw Error('limites financeiros alterados; nova aprovação necessária');
+        const hash=createHash('sha256').update(i.token).digest('hex');
+        if(i.kind==='CAMPAIGN'){
+          if(r.action!=='CAMPAIGN')throw Error('tipo de reserva inválido');
+          const e=db.row<{target_cents:number;approved_by:string}>("SELECT e.target_cents,p.approved_by FROM campaign_budget_executions e JOIN campaign_change_proposals p ON p.id=e.proposal_id AND p.account_id=e.account_id WHERE e.id=? AND e.account_id=? AND e.campaign_ref=? AND e.token_hash=? AND e.status='CLAIMED' AND e.expires_at>? AND p.status='APPROVED'",i.id,r.account_id,r.campaign_ref,hash,nowIso());
+          const limits=readAssistedLimits(r.account_id);
+          if(!e||!limits||e.target_cents>limits.maxCampaignDailyBudgetCents)throw Error('campanha ou teto financeiro divergente');
+          activeApprover(e.approved_by);
+        }else{
+          if(!['VARIATION','DUPLICATE'].includes(r.action))throw Error('tipo de reserva inválido');
+          const e=db.row<{proposal_kind:string;proposal_id:string;action:string;plan_json:string;context_json:string}>("SELECT proposal_kind,proposal_id,action,plan_json,context_json FROM listing_browser_executions WHERE id=? AND account_id=? AND listing_id=? AND token_hash=? AND status='CLAIMED' AND expires_at>?",i.id,r.account_id,r.listing_id,hash,nowIso());
+          if(!e)throw Error('autorização de anúncio inválida');
+          if(e.proposal_kind==='LISTING_CHANGE'){
+            const p=db.row<{approved_by:string}>("SELECT approved_by FROM listing_change_proposals WHERE id=? AND account_id=? AND listing_id=? AND status='APPROVED'",e.proposal_id,r.account_id,r.listing_id);
+            activeApprover(p?.approved_by);
+          }else{
+            if(!db.row("SELECT id FROM offer_variation_proposals WHERE id=? AND account_id=? AND listing_id=? AND status='APPROVED'",e.proposal_id,r.account_id,r.listing_id))throw Error('proposta de variação alterada');
+            const p=db.row<{actor_user_id:string|null}>("SELECT actor_user_id FROM audit_log WHERE action='OFFER_VARIATION_REVIEW' AND entity_id=? AND result='APPROVED' ORDER BY id DESC LIMIT 1",e.proposal_id);
+            activeApprover(p?.actor_user_id);
+            const limits=readAssistedLimits(r.account_id),plan=parseJsonObject(e.plan_json),ctx=parseJsonObject(e.context_json);
+            const price=Number(plan.priceCents),stock=Number(plan.stock);
+            if(!limits||!Number.isSafeInteger(price)||!Number.isSafeInteger(stock)||price<limits.minVariationPriceCents||price>limits.maxVariationPriceCents||stock<0||stock>limits.maxVariationStock)throw Error('variação fora dos limites atuais');
+            if(e.action==='EDIT_VARIATION'&&(!Number.isFinite(Number(ctx.beforePriceCents))||Number(ctx.beforePriceCents)<=0||Math.abs(price-Number(ctx.beforePriceCents))/Number(ctx.beforePriceCents)*100>limits.maxVariationPriceChangePct))throw Error('alteração percentual acima do limite');
+          }
+        }
+      }
+      const at=nowIso();
+      db.db.prepare('INSERT INTO control_browser_clicks(execution_id,at,actor_user_id,correlation_id,kind) VALUES(?,?,?,?,?)').run(i.id,at,auth.userId,auth.correlationId??null,i.kind);
+      db.db.prepare('INSERT INTO audit_log(at,actor_user_id,actor_role,action,entity,entity_id,account_id,result,correlation_id) VALUES(?,?,?,?,?,?,?,?,?)').run(at,auth.userId,auth.role,'CONTROL_BROWSER_CLICK','reservation',i.id,r.account_id,'AUTHORIZED',auth.correlationId??null);
+      return {allowed:true,executionId:i.id,expiresAt:new Date(Date.now()+5000).toISOString()};
+    }));
     const policyKey=(accountId:string)=>'growth_control:'+accountId;
     const activeControlAccount=(accountId:string)=>{
       if(!db.row('SELECT id FROM accounts WHERE id=? AND is_active=1',accountId))throw Error('conta ativa necessária');
@@ -899,7 +991,7 @@ export class LocalService {
     this.register('control.audit.list',payload=>{
       const i=z.object({accountId:z.string().min(1).max(200).optional(),userId:z.string().min(1).max(200).optional(),method:z.string().min(1).max(100).optional(),result:z.string().min(1).max(80).optional(),from:z.string().datetime().optional(),to:z.string().datetime().optional(),correlationId:z.string().uuid().optional(),limit:z.number().int().min(1).max(200).default(100),beforeId:z.number().int().positive().optional()}).strict().parse(payload??{});
       if(i.from&&i.to&&i.from>i.to)throw Error('período inválido');
-      return db.rows("SELECT a.id,a.at,a.actor_user_id,a.actor_role,u.display_name actor_name,a.action,a.entity,a.entity_id,a.account_id,a.result,a.reason,a.correlation_id,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_AI_SET') THEN a.before_json END before_json,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_AI_SET','CONTROL_ACTION_RESERVED','SCHEDULE_COMMAND','GROWTH_SIMULATE') THEN a.after_json END after_json FROM audit_log a LEFT JOIN users u ON u.id=a.actor_user_id WHERE a.action IN ('IPC_COMMAND','GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_AI_SET','CONTROL_ACTION_RESERVED','SCHEDULE_COMMAND','GROWTH_SIMULATE') AND (? IS NULL OR a.account_id=?) AND (? IS NULL OR a.actor_user_id=? OR (a.action IN ('SCHEDULE_COMMAND','CONTROL_ACTION_RESERVED') AND json_extract(a.after_json,'$.initiatorUserId')=?)) AND (? IS NULL OR a.entity_id=? OR a.action=?) AND (? IS NULL OR a.result=?) AND (? IS NULL OR a.at>=?) AND (? IS NULL OR a.at<=?) AND (? IS NULL OR a.correlation_id=?) AND (? IS NULL OR a.id<?) ORDER BY a.id DESC LIMIT ?",i.accountId??null,i.accountId??null,i.userId??null,i.userId??null,i.userId??null,i.method??null,i.method??null,i.method??null,i.result??null,i.result??null,i.from??null,i.from??null,i.to??null,i.to??null,i.correlationId??null,i.correlationId??null,i.beforeId??null,i.beforeId??null,i.limit);
+      return db.rows("SELECT a.id,a.at,a.actor_user_id,a.actor_role,u.display_name actor_name,a.action,a.entity,a.entity_id,a.account_id,a.result,a.reason,a.correlation_id,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_MONITOR_SET','CONTROL_AI_SET') THEN a.before_json END before_json,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_MONITOR_SET','CONTROL_AI_SET','CONTROL_ACTION_RESERVED','CONTROL_BROWSER_CLICK','SCHEDULE_COMMAND','CONTROL_MONITOR_RUN','GROWTH_SIMULATE') THEN a.after_json END after_json FROM audit_log a LEFT JOIN users u ON u.id=a.actor_user_id WHERE a.action IN ('IPC_COMMAND','GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_MONITOR_SET','CONTROL_AI_SET','CONTROL_ACTION_RESERVED','CONTROL_BROWSER_CLICK','SCHEDULE_COMMAND','CONTROL_MONITOR_RUN','GROWTH_SIMULATE') AND (? IS NULL OR a.account_id=?) AND (? IS NULL OR a.actor_user_id=? OR (a.action IN ('SCHEDULE_COMMAND','CONTROL_ACTION_RESERVED','CONTROL_MONITOR_RUN') AND json_extract(a.after_json,'$.initiatorUserId')=?)) AND (? IS NULL OR a.entity_id=? OR a.action=?) AND (? IS NULL OR a.result=?) AND (? IS NULL OR a.at>=?) AND (? IS NULL OR a.at<=?) AND (? IS NULL OR a.correlation_id=?) AND (? IS NULL OR a.id<?) ORDER BY a.id DESC LIMIT ?",i.accountId??null,i.accountId??null,i.userId??null,i.userId??null,i.userId??null,i.method??null,i.method??null,i.method??null,i.result??null,i.result??null,i.from??null,i.from??null,i.to??null,i.to??null,i.correlationId??null,i.correlationId??null,i.beforeId??null,i.beforeId??null,i.limit);
     });
 
     // ------------------------------------------------------------ settings & gemini
@@ -2156,7 +2248,7 @@ export class LocalService {
     });
 
     this.register('task.claimNextPublish', (payload,auth) => {
-      const i = z.object({ marketplace: z.enum(['mercado_livre','shopee']), accountId: z.string().min(1), externalListingId: z.string().min(1) }).parse(payload ?? {});
+      const i = z.object({ marketplace: z.enum(['mercado_livre','shopee']), accountId: z.string().min(1), externalListingId: z.string().min(1),preflightSupported:z.literal(true) }).parse(payload ?? {});
       return db.transaction(() => {
         const staleBefore = new Date(Date.now() - 2 * 60_000).toISOString();
         const stale = db.rows<{ id: string; item_id: string }>(`SELECT id,item_id FROM task_publish_approvals WHERE status='EXECUTING' AND execution_started_at<?`, staleBefore);
@@ -2215,6 +2307,7 @@ export class LocalService {
       if (!approval || approval.status !== 'EXECUTING') throw new Error('aprovação inexistente ou já consumida');
       if (i.externalListingId !== approval.external_listing_id) throw new Error('resultado não corresponde ao anúncio autorizado');
       if (i.outcome === 'PUBLISHED') {
+        if(!db.row("SELECT execution_id FROM control_browser_clicks WHERE execution_id=? AND kind='PUBLISH'",i.approvalId))throw Error('publicação sem revalidação final; registrar como incerta e reconciliar');
         if (!i.after || !i.successText || !i.saveButtonLabel || !i.sourceUrl) throw new Error('evidência de publicação incompleta; resultado não será marcado como publicado');
         const page = new URL(i.sourceUrl);
         const baselinePage = approval.baseline_source_url ? new URL(approval.baseline_source_url) : null;
@@ -3463,7 +3556,7 @@ export class LocalService {
       return url.origin+url.pathname;
     };
     this.register('campaign.budget.claim',(payload,auth)=>db.transaction(()=>{
-      const i=budgetContext.extend({proposalId:z.string().min(1),confirmed:z.literal(true)}).strict().parse(payload);
+      const i=budgetContext.extend({proposalId:z.string().min(1),confirmed:z.literal(true),preflightSupported:z.literal(true)}).strict().parse(payload);
       const account=operationAccount(i.accountId);
       if(auth?.role!=='super_admin'||account.marketplace!=='mercado_livre')throw Error('executor inicial restrito ao Mercado Livre e super_admin');
       const source=budgetSource(i.sourcePath);
@@ -3790,7 +3883,7 @@ export class LocalService {
       return db.rows('SELECT proposal_id,listing_id,item_id,variation_id,status,started_at,updated_at,action FROM listing_api_executions WHERE account_id=? ORDER BY started_at DESC LIMIT 200',accountId);
     });
     this.register('listing.browser.claim',(payload,auth)=>db.transaction(()=>{
-      const i=listingBrowserContext.extend({proposalId:z.string().min(1),confirmed:z.literal(true)}).strict().parse(payload);
+      const i=listingBrowserContext.extend({proposalId:z.string().min(1),confirmed:z.literal(true),preflightSupported:z.literal(true)}).strict().parse(payload);
       const account=operationAccount(i.accountId);
       if(auth?.role!=='super_admin'||account.marketplace!=='mercado_livre')throw Error('executor inicial restrito ao Mercado Livre e super_admin');
       const source=listingBrowserSource(i.sourcePath,i.action,i.externalListingId);

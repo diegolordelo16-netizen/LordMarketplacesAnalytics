@@ -145,7 +145,7 @@ export function bootstrap(options: BootstrapOptions = {}): Bootstrap {
     knowledge,
     autoUpgrade,
     capture,
-    version: options.version ?? process.env.MI_VERSION ?? '3.20.2',
+    version: options.version ?? process.env.MI_VERSION ?? '3.20.3',
   });
 
   // Token de sessão do painel: gerado a cada início, nunca persistido em disco.
@@ -155,7 +155,7 @@ export function bootstrap(options: BootstrapOptions = {}): Bootstrap {
     db,
     service,
     gemini,
-    version: options.version ?? process.env.MI_VERSION ?? '3.20.2',
+    version: options.version ?? process.env.MI_VERSION ?? '3.20.3',
     token,
     dataDir,
     close: async () => {
@@ -440,6 +440,12 @@ export async function start(options: BootstrapOptions = {}): Promise<StartedApp>
     });
   }, 60_000);
   scheduledWorkTimer.unref();
+  const monitorTimer=setInterval(()=>{
+    try{app.service.processMonitor();}catch{
+      createFileLogger(join(app.dataDir,'logs'),'service.log').error('falha no diagnóstico periódico local');
+    }
+  },60_000);
+  monitorTimer.unref();
   const originalClose = app.close;
   return {
     ...app,
@@ -447,6 +453,7 @@ export async function start(options: BootstrapOptions = {}): Promise<StartedApp>
     url: `http://127.0.0.1:${port}/`,
     close: async () => {
       clearInterval(scheduledWorkTimer);
+      clearInterval(monitorTimer);
       await panel.close();
       await originalClose();
     },

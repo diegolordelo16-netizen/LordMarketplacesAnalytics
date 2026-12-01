@@ -1105,6 +1105,26 @@ async function processDraftTasks() {
 
 
 /** Publicação autorizada: exclusivamente na aba ativa, com aprovação vigente e confirmação por anúncio. */
+const pendingBrowserClicks=new Map();
+async function sendControlledBrowserOperation(tab,kind,id,token,message){
+  if(!tab?.id||!tab.url||pendingBrowserClicks.has(id))throw Error('autorização de aba inválida');
+  const current=await chrome.tabs.get(tab.id);
+  if(!current.active||current.url!==tab.url)throw Error('aba mudou antes da operação');
+  const pending={tabId:tab.id,url:tab.url,kind,id,token,used:false};
+  pendingBrowserClicks.set(id,pending);
+  try{return await chrome.tabs.sendMessage(tab.id,message);}
+  finally{pendingBrowserClicks.delete(id);}
+}
+async function authorizeBrowserClick(message,sender){
+  const p=pendingBrowserClicks.get(message.id);
+  if(!p||p.used||p.kind!==message.kind||sender.id!==chrome.runtime.id||sender.frameId!==0||sender.tab?.id!==p.tabId||sender.url!==p.url)throw Error('origem ou autorização de clique inválida');
+  const current=await chrome.tabs.get(p.tabId);
+  if(p.used||pendingBrowserClicks.get(p.id)!==p||!current.active||current.url!==p.url)throw Error('aba mudou antes do clique');
+  p.used=true;
+  const result=await callService('control.browser.preflight',{kind:p.kind,id:p.id,...(p.token?{token:p.token}:{})});
+  if(!result?.ok||result.result?.allowed!==true||result.result.executionId!==p.id)throw Error('clique final não autorizado pelo serviço');
+  return result;
+}
 let processingPublishTasks = false;
 async function processPublishTasks() {
   if (processingPublishTasks) return;
@@ -1118,14 +1138,14 @@ async function processPublishTasks() {
       const context = await chrome.tabs.sendMessage(tab.id, { type: 'MI_TASK_CONTEXT' }).catch(() => null);
       if (!context?.ok || context.sessionAuthenticated !== true || context.pageKind !== 'seller_listing_edit' || !context.externalListingId || !context.accountId) continue;
       const claim = await callService('task.claimNextPublish', {
-        marketplace, accountId: context.accountId, externalListingId: context.externalListingId,
+        marketplace, accountId: context.accountId, externalListingId: context.externalListingId,preflightSupported:true,
       }).catch(() => null);
       if (!claim?.ok || !claim.result || claim.result.ambiguous) continue;
       const claimed = claim.result;
       let applied;
       try {
-        applied = await chrome.tabs.sendMessage(tab.id, {
-          type: 'MI_TASK_PUBLISH_APPROVED', task: claimed.task, item: claimed.item,
+        applied = await sendControlledBrowserOperation(tab,'PUBLISH',claimed.approvalId,undefined,{
+          type: 'MI_TASK_PUBLISH_APPROVED', task: claimed.task, item: claimed.item,approvalId:claimed.approvalId,
           externalListingId: claimed.externalListingId,
         });
       } catch (error) {
@@ -1474,6 +1494,10 @@ async function runDueCompetitorSchedule(){
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if(message?.type==='MI_FINAL_BROWSER_CLICK'){
+    authorizeBrowserClick(message,sender).then(sendResponse).catch(()=>sendResponse({ok:false,error:{code:'BLOCKED_BY_GUARD',message:'clique final não autorizado'}}));
+    return true;
+  }
   if (!message || message.type !== 'MI_CALL') return false;
   const extensionOrigin = `chrome-extension://${chrome.runtime.id}/`;
   if (
@@ -1544,14 +1568,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const info=await chrome.tabs.sendMessage(tab.id,{type:'MI_LISTING_OPERATION_CONTEXT',action:input.action,externalListingId:input.externalListingId,variationId:input.variationId||undefined});
         if(!info?.ok)throw Error(info?.error||'controle não reconhecido');
         const {ok,...ctx}=info;
-        const claim=await callService('listing.browser.claim',{...ctx,proposalId:input.proposalId,confirmed:true});
+        const claim=await callService('listing.browser.claim',{...ctx,proposalId:input.proposalId,confirmed:true,preflightSupported:true});
         if(!claim?.ok||!claim.result){sendResponse(claim);return;}
         const grant=claim.result;
         let result;
         try{
           const current=await chrome.tabs.get(tab.id);
           if(!current.active||current.url!==tab.url)throw Error('aba mudou após autorização');
-          result=await chrome.tabs.sendMessage(tab.id,{type:'MI_LISTING_OPERATION_APPLY',grant});
+          result=await sendControlledBrowserOperation(tab,'LISTING',grant.id,grant.token,{type:'MI_LISTING_OPERATION_APPLY',grant});
         }catch(error){result={outcome:'NEEDS_VERIFICATION',message:String(error?.message||error)};}
         const outcome=['FAILED','CANCELLED','NEEDS_VERIFICATION'].includes(result?.outcome)?result.outcome:'NEEDS_VERIFICATION';
         const recorded=await callService('listing.browser.result',{id:grant.id,token:grant.token,outcome,message:String(result?.message||'resultado desconhecido; não repetir').slice(0,1000),...(result?.duplicateReceipt?.message?{duplicateReceipt:result.duplicateReceipt.message}:{})});
@@ -1572,14 +1596,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const {ok,...ctx}=info;
         const payload={...ctx,proposalId:input.proposalId};
         if(message.method==='campaign.browser.verify'){sendResponse(await callService('campaign.budget.verify',payload));return;}
-        const claim=await callService('campaign.budget.claim',{...payload,confirmed:true});
+        const claim=await callService('campaign.budget.claim',{...payload,confirmed:true,preflightSupported:true});
         if(!claim?.ok||!claim.result){sendResponse(claim);return;}
         const grant=claim.result;
         let result;
         try{
           const current=await chrome.tabs.get(tab.id);
           if(!current.active||current.url!==tab.url)throw Error('aba mudou após autorização');
-          result=await chrome.tabs.sendMessage(tab.id,{type:'MI_CAMPAIGN_BUDGET_APPLY',grant});
+          result=await sendControlledBrowserOperation(tab,'CAMPAIGN',grant.id,grant.token,{type:'MI_CAMPAIGN_BUDGET_APPLY',grant});
         }catch(error){result={outcome:'NEEDS_VERIFICATION',message:String(error?.message||error)};}
         const outcome=['FAILED','CANCELLED','NEEDS_VERIFICATION'].includes(result?.outcome)?result.outcome:'NEEDS_VERIFICATION';
         const recorded=await callService('campaign.budget.result',{id:grant.id,token:grant.token,outcome,message:String(result?.message||'resultado desconhecido; não repetir').slice(0,1000)});

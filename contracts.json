@@ -7,6 +7,11 @@
   "control.policy.restore": {"accountId":"active account","expectedRevision":"uuid","historyId":"positive audit id","confirmed":true},
   "control.ai.get": {"accountId":"optional active account or null"},
   "control.ai.set": {"accountId":"active account or null","expectedRevision":"uuid|null","limits":"enabled, maxInputTokens, maxOutputTokens, dailyCostLimitUsd, dailyTokenLimit, model|null","confirmed":true},
+  "control.browser.preflight": {"kind":"CAMPAIGN|LISTING|PUBLISH","id":"execution UUID","token":"UUID for campaign/listing"},
+  "control.monitor.get": {},
+  "control.monitor.set": {"expectedRevision":"uuid|null","policy":"enabled, intervalMinutes, retainRuns, verifyDatabase, verifyAudit","confirmed":true},
+  "control.monitor.run": {"confirmed":true},
+  "control.monitor.history": {"limit":"1..100","beforeId":"optional positive cursor"},
   "control.health.get": {"integrity":"optional boolean"},
   "control.health.set": {"expectedRevision":"uuid|null","thresholds":"staleMinutes, failureWindowHours, failureLimit, rssLimitMb","confirmed":true},
   "control.scope.list": {"accountId":"optional active account"},
@@ -166,7 +171,7 @@
     "sourceWindows": "boolean?; true exige loja e anúncio, captura posterior à janela"
   },
   "task.approvePublish": "taskId | confirmation=PUBLICAR <item count> | reason",
-  "task.claimNextPublish": "marketplace | accountId | externalListingId (manage_accounts; uso exclusivo da extensão na aba ativa)",
+  "task.claimNextPublish": "marketplace | accountId | externalListingId (manage_accounts; uso exclusivo da extensão na aba ativa) | preflightSupported=true",
   "task.publishResult": "approvalId | externalListingId | outcome | after evidence | sourceUrl | successText; exige manage_accounts; estado anterior vem do snapshot persistido pelo serviço",
   "task.rollbackPrepare": "approvalId (gera rascunho de reversão do título; nunca executa gravação remota)",
   "analysis.schedule.runs": {
@@ -477,7 +482,7 @@
     "budgetCents": "integer",
     "campaignStatus": "ACTIVE|PAUSED, optional",
     "roasTargetHundredths": "integer 100..3500, optional",
-    "confirmed": true
+    "preflightSupported":true,"confirmed": true
   },
   "campaign.budget.result": {
     "id": "uuid",
@@ -509,7 +514,7 @@
     "variationLabel": "string?",
     "beforePriceCents": "integer?",
     "beforeStock": "integer?",
-    "confirmed": true
+    "preflightSupported":true,"confirmed": true
   },
   "listing.browser.result": {
     "id": "uuid",

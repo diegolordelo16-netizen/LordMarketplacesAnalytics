@@ -402,6 +402,12 @@
   }
 
   /** Publicação individual somente após aprovação no painel e confirmação nativa por anúncio. */
+  async function requestFinalBrowserClick(kind,id){
+    if(typeof id!=='string'||!id||document.visibilityState!=='visible')throw Error('autorização ou aba inválida antes do clique');
+    const response=await chrome.runtime.sendMessage({type:'MI_FINAL_BROWSER_CLICK',kind,id});
+    const expiry=Date.parse(response?.result?.expiresAt);
+    if(!response?.ok||response.result?.allowed!==true||response.result.executionId!==id||!Number.isFinite(expiry)||expiry<=Date.now())throw Error('clique final bloqueado pelo serviço');
+  }
   async function publishApprovedChange(message) {
     const { task, item, externalListingId } = message ?? {};
     if (task?.mode !== 'PUBLISH') throw new Error('tarefa não possui autorização de publicação');
@@ -419,7 +425,10 @@
     const summary = task.kind === 'edit_title' ? `novo título: ${item.title}` : `acréscimo à descrição: ${item.description_additions}`;
     const prompt = `PUBLICAÇÃO AUTORIZADA\nAnúncio: ${externalListingId}\nMarketplace: Shopee\nAção: ${summary}\nBotão: ${control.label}\n\nConfirma que deseja clicar neste botão e salvar a alteração agora?`;
     if (typeof window.confirm !== 'function' || !window.confirm(prompt)) return { ok: false, cancelled: true, externalListingId, message: 'publicação cancelada pelo usuário', clicked: false };
-    if (currentExternalListingId() !== externalListingId) throw new Error('o anúncio mudou antes do clique final');
+    if (currentExternalListingId() !== externalListingId||visibleAccountIdentity().accountId!==item.account_id) throw new Error('a loja ou anúncio mudou antes do clique final');
+    await requestFinalBrowserClick('PUBLISH',message.approvalId);
+    const finalControl=findExplicitSaveControl();
+    if(!hasAuthenticatedSellerEditForm()||document.visibilityState!=='visible'||currentExternalListingId()!==externalListingId||visibleAccountIdentity().accountId!==item.account_id||finalControl?.element!==control.element||finalControl?.label!==control.label||readTaskField(titleSelectors)!==current.title||readTaskField(descriptionSelectors)!==current.description)throw Error('formulário mudou depois da revalidação');
     const existingMessages = new Set(Array.from(document.querySelectorAll('[role="alert"], [aria-live="polite"], [class*="snackbar"], [class*="toast"], [data-testid*="success"]'))
       .filter((element) => window.MI_DOM.isVisible(element))
       .map((element) => String(element.textContent || '').replace(/\s+/g, ' ').trim()).filter(Boolean));

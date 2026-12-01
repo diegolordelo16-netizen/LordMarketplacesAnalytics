@@ -93,6 +93,47 @@ describe('Control Center — limites de IA',()=>{
   });
 });
 
+describe('Lord Health — monitoramento contínuo',()=>{
+  const policy={enabled:true,intervalMinutes:60,retainRuns:10,verifyDatabase:true,verifyAudit:true};
+  it('é opt-in, verifica autoria e respeita a frequência e a revisão',async()=>{
+    expect(service.processMonitor()).toMatchObject({ran:false,reason:'DISABLED'});
+    expect((await call('control.monitor.get')).result).toMatchObject({policy:{enabled:false},last:null});
+    const saved=await call('control.monitor.set',{expectedRevision:null,policy,confirmed:true});
+    expect(saved.ok).toBe(true);
+    expect((await call('control.monitor.set',{expectedRevision:null,policy,confirmed:true})).ok).toBe(false);
+    expect(service.processMonitor()).toMatchObject({ran:true,report:{source:'SCHEDULED',technicalExecutor:'local_monitor',audit:{status:'BASELINE_CREATED'}}});
+    expect(service.processMonitor()).toMatchObject({ran:false,reason:'NOT_DUE'});
+    const rows=(await call('control.monitor.history',{})).result as Array<{initiator_user_id:string;source:string}>;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.initiator_user_id).toBeTruthy();
+    expect(rows[0]?.source).toBe('SCHEDULED');
+    expect(db.row("SELECT actor_user_id FROM audit_log WHERE action='CONTROL_MONITOR_RUN'")).toMatchObject({actor_user_id:null});
+    db.db.prepare('UPDATE users SET is_active=0 WHERE id=?').run(rows[0]!.initiator_user_id);
+    expect(service.processMonitor()).toMatchObject({ran:false,reason:'OWNER_REVOKED'});
+  });
+  it('preserva selo anterior após adulteração e registra diagnóstico crítico',async()=>{
+    expect((await call('control.monitor.set',{expectedRevision:null,policy,confirmed:true})).ok).toBe(true);
+    expect((await call('control.monitor.run',{confirmed:true})).result).toMatchObject({ran:true,report:{audit:{status:'BASELINE_CREATED'}}});
+    expect((await call('control.monitor.run',{confirmed:true})).result).toMatchObject({ran:true,report:{audit:{status:'OK'}}});
+    const anchor=db.row<{value_json:string}>("SELECT value_json FROM settings WHERE key='lord_control:audit_monitor_anchor'")!.value_json;
+    const seal=JSON.parse(anchor);
+    db.db.prepare("UPDATE audit_log SET reason='alterado' WHERE id=?").run(seal.throughId);
+    expect((await call('control.monitor.run',{confirmed:true})).result).toMatchObject({status:'CRITICAL',report:{audit:{status:'CRITICAL',detail:'PREFIX_CHANGED'}}});
+    expect(db.row("SELECT value_json FROM settings WHERE key='lord_control:audit_monitor_anchor'")).toMatchObject({value_json:anchor});
+    db.db.prepare("DELETE FROM settings WHERE key='lord_control:audit_monitor_anchor'").run();
+    expect((await call('control.monitor.run',{confirmed:true})).result).toMatchObject({status:'CRITICAL',report:{audit:{status:'CRITICAL'}}});
+  });
+  it('limita o histórico sem apagar a auditoria dos comandos',async()=>{
+    expect((await call('control.monitor.set',{expectedRevision:null,policy:{...policy,verifyDatabase:false,verifyAudit:false},confirmed:true})).ok).toBe(true);
+    for(let i=0;i<12;i++)expect((await call('control.monitor.run',{confirmed:true})).ok).toBe(true);
+    expect(db.row("SELECT COUNT(*) n FROM control_monitor_runs")).toMatchObject({n:10});
+    expect(db.row("SELECT COUNT(*) n FROM audit_log WHERE action='CONTROL_MONITOR_RUN'")).toMatchObject({n:12});
+    const page=(await call('control.monitor.history',{limit:2})).result as Array<{id:number}>;
+    expect(page).toHaveLength(2);
+    expect((await call('control.monitor.history',{limit:2,beforeId:page[1]!.id})).result).toHaveLength(2);
+  });
+});
+
 describe('Control Center — escopos, reservas e saúde',()=>{
   it('combina políticas sem ampliar tetos e mantém isolamento',async()=>{
     seedImportAccount('limits-a');seedImportAccount('limits-b');
@@ -755,21 +796,33 @@ describe('capacidades adicionais 3.10.3', () => {
     const accountId='acct-budget-5',other='acct-budget-other-5';seedImportAccount(accountId);seedImportAccount(other);
     const campaignRef='C-BUDGET',proposal=(await call('campaign.change.prepare',{accountId,marketplace:'mercado_livre',campaignRef,baseline:{dailyBudgetCents:1000},changes:{dailyBudgetCents:1200},reason:'Teste orçamento'})).result as any;
     const ctx={accountId,campaignRef,sourcePath:'https://vendedores.mercadolivre.com.br/publicidade',documentNonce:'11111111-1111-4111-8111-111111111111',budgetCents:1000,proposalId:proposal.id};
-    expect((await call('campaign.budget.claim',{...ctx,confirmed:true})).ok).toBe(false);
+    expect((await call('campaign.budget.claim',{preflightSupported:true,...ctx,confirmed:true})).ok).toBe(false);
     expect((await call('campaign.change.review',{accountId,proposalId:proposal.id,decision:'APPROVED',reason:'Teste'})).ok).toBe(true);
     for(const bad of [{accountId:other},{budgetCents:999},{sourcePath:'https://www.mercadolivre.com.br/publicidade'},{sourcePath:'https://vendedores.mercadolivre.com.br/publicidade?token=abc'},{campaignRef:'OTHER'},{confirmed:false}]){
-      expect((await call('campaign.budget.claim',{...ctx,confirmed:true,...bad})).ok).toBe(false);
+      expect((await call('campaign.budget.claim',{preflightSupported:true,...ctx,confirmed:true,...bad})).ok).toBe(false);
     }
-    expect((await call('campaign.budget.claim',{...ctx,confirmed:true})).ok).toBe(false);
+    expect((await call('campaign.budget.claim',{preflightSupported:true,...ctx,confirmed:true})).ok).toBe(false);
     const limits={maxCampaignDailyBudgetCents:1100,minVariationPriceCents:100,maxVariationPriceCents:100000,maxVariationStock:100,maxVariationPriceChangePct:20};
     expect((await call('operation.limits.set',{accountId,limits,confirmed:true})).ok).toBe(true);
-    expect((await call('campaign.budget.claim',{...ctx,confirmed:true})).ok).toBe(false);
+    expect((await call('campaign.budget.claim',{preflightSupported:true,...ctx,confirmed:true})).ok).toBe(false);
     expect((await call('operation.limits.set',{accountId,limits:{...limits,maxCampaignDailyBudgetCents:1500},confirmed:true})).ok).toBe(true);
-    const claim=await call('campaign.budget.claim',{...ctx,confirmed:true});
+    expect((await call('campaign.budget.claim',{...ctx,confirmed:true})).ok).toBe(false);
+    const claim=await call('campaign.budget.claim',{preflightSupported:true,...ctx,confirmed:true});
     expect(claim.ok).toBe(true);
     const grant=claim.result as any;
     expect(grant).toMatchObject({beforeCents:1000,targetCents:1200,accountId,campaignRef});
-    expect((await call('campaign.budget.claim',{...ctx,confirmed:true})).ok).toBe(false);
+    const click={kind:'CAMPAIGN',id:grant.id,token:grant.token};
+    expect((await call('control.browser.preflight',{...click,token:'22222222-2222-4222-8222-222222222222'})).ok).toBe(false);
+    const stopped=await call('control.emergency.set',{paused:true,expectedRevision:null,confirmed:true});
+    expect(stopped.ok).toBe(true);
+    expect((await call('control.browser.preflight',click)).error?.code).toBe('BLOCKED_BY_GUARD');
+    expect((await call('control.emergency.set',{paused:false,expectedRevision:(stopped.result as {revision:string}).revision,confirmed:true})).ok).toBe(true);
+    expect((await call('control.browser.preflight',click)).result).toMatchObject({allowed:true,executionId:grant.id});
+    expect((await call('control.browser.preflight',click)).ok).toBe(false);
+    expect(db.row('SELECT COUNT(*) n FROM control_browser_clicks WHERE execution_id=?',grant.id)).toMatchObject({n:1});
+    expect(db.row("SELECT actor_user_id FROM audit_log WHERE action='CONTROL_BROWSER_CLICK' AND entity_id=?",grant.id)).toMatchObject({actor_user_id:expect.any(String)});
+
+    expect((await call('campaign.budget.claim',{preflightSupported:true,...ctx,confirmed:true})).ok).toBe(false);
     expect((await call('campaign.budget.result',{id:grant.id,token:'22222222-2222-4222-8222-222222222222',outcome:'NEEDS_VERIFICATION',message:'Teste'})).ok).toBe(false);
     expect((await call('campaign.budget.result',{id:grant.id,token:grant.token,outcome:'NEEDS_VERIFICATION',message:'Teste'})).ok).toBe(true);
     expect((await call('campaign.budget.result',{id:grant.id,token:grant.token,outcome:'NEEDS_VERIFICATION',message:'Teste'})).ok).toBe(false);
@@ -815,10 +868,10 @@ describe('capacidades adicionais 3.10.3', () => {
     const ctx={accountId,campaignRef,proposalId:proposal.id,sourcePath:'https://vendedores.mercadolivre.com.br/publicidade',
       documentNonce:'11111111-1111-4111-8111-111111111111',budgetCents:1000,campaignStatus:'ACTIVE',confirmed:true};
     expect((await call('operation.limits.set',{accountId,limits:{...limit,maxCampaignDailyBudgetCents:900},confirmed:true})).ok).toBe(true);
-    expect((await call('campaign.budget.claim',ctx)).ok).toBe(false);
+    expect((await call('campaign.budget.claim',{...ctx,preflightSupported:true})).ok).toBe(false);
     expect((await call('operation.limits.set',{accountId,limits:{...limit,maxCampaignDailyBudgetCents:1200},confirmed:true})).ok).toBe(true);
-    expect((await call('campaign.budget.claim',{...ctx,campaignStatus:undefined})).ok).toBe(false);
-    const claimed=await call('campaign.budget.claim',ctx);
+    expect((await call('campaign.budget.claim',{preflightSupported:true,...ctx,campaignStatus:undefined})).ok).toBe(false);
+    const claimed=await call('campaign.budget.claim',{...ctx,preflightSupported:true});
     expect(claimed.ok).toBe(true);
     const grant=claimed.result as {id:string;token:string};
     expect(grant).toMatchObject({beforeStatus:'ACTIVE',targetStatus:'PAUSED',beforeCents:1000,targetCents:1000});
@@ -839,8 +892,13 @@ describe('capacidades adicionais 3.10.3', () => {
     expect((await call('operation.limits.set',{accountId,confirmed:true,limits:{maxCampaignDailyBudgetCents:1200,minVariationPriceCents:100,maxVariationPriceCents:10000,maxVariationStock:50,maxVariationPriceChangePct:20}})).ok).toBe(true);
     const ctx={accountId,campaignRef,proposalId:proposal.id,sourcePath:'https://vendedores.mercadolivre.com.br/publicidade',
       documentNonce:'11111111-1111-4111-8111-111111111111',budgetCents:1000,roasTargetHundredths:500,confirmed:true};
-    expect((await call('campaign.budget.claim',{...ctx,roasTargetHundredths:501})).ok).toBe(false);
-    const grant=(await call('campaign.budget.claim',ctx)).result as {id:string;token:string};
+    expect((await call('campaign.budget.claim',{preflightSupported:true,...ctx,roasTargetHundredths:501})).ok).toBe(false);
+    const grant=(await call('campaign.budget.claim',{...ctx,preflightSupported:true})).result as {id:string;token:string};
+    const changed=await call('control.scope.set',{scope:{kind:'ACCOUNT',ref:accountId,accountId},rule:{...emptyScopeRule(),denied:['CAMPAIGN']},expectedRevision:null,confirmed:true});
+    expect(changed.ok).toBe(true);
+    expect((await call('control.browser.preflight',{kind:'CAMPAIGN',id:grant.id,token:grant.token})).ok).toBe(false);
+    expect(db.row('SELECT execution_id FROM control_browser_clicks WHERE execution_id=?',grant.id)).toBeNull();
+
     expect(grant).toMatchObject({beforeRoas:500,targetRoas:650,beforeCents:1000,targetCents:1000});
     expect((await call('campaign.budget.result',{id:grant.id,token:grant.token,outcome:'NEEDS_VERIFICATION',message:'Clique autorizado'})).ok).toBe(true);
     const {confirmed,...verified}=ctx;
@@ -1004,26 +1062,28 @@ describe('capacidades adicionais 3.10.3', () => {
     const proposal=(await call('offer.variation.prepare',{accountId,listingId,variationName:'Cor',options:[{name:'Azul'}],proposedPriceCents:1200,proposedStock:5})).result as any;
     expect((await call('offer.variation.review',{accountId,id:proposal.id,decision:'APPROVED',reason:'Teste'})).ok).toBe(true);
     const ctx={accountId,externalListingId,action:'CREATE_VARIATION',sourcePath:'https://vendedores.mercadolivre.com.br/vendas/anuncios/editar/MLB1234567',documentNonce:'11111111-1111-4111-8111-111111111111',proposalId:proposal.id,confirmed:true};
-    expect((await call('listing.browser.claim',ctx)).ok).toBe(false);
+    expect((await call('listing.browser.claim',{...ctx,preflightSupported:true})).ok).toBe(false);
     const limits={maxCampaignDailyBudgetCents:1500,minVariationPriceCents:100,maxVariationPriceCents:100000,maxVariationStock:100,maxVariationPriceChangePct:20};
     expect((await call('operation.limits.set',{accountId,limits,confirmed:true})).ok).toBe(true);
     for(const bad of [{accountId:other},{externalListingId:'MLB7654321'},{action:'EDIT_VARIATION'},{confirmed:false},{sourcePath:'https://www.mercadolivre.com.br/vendas/anuncios/editar/MLB1234567'}]){
-      expect((await call('listing.browser.claim',{...ctx,...bad})).ok).toBe(false);
+      expect((await call('listing.browser.claim',{preflightSupported:true,...ctx,...bad})).ok).toBe(false);
     }
-    const claim=await call('listing.browser.claim',ctx);expect(claim.ok).toBe(true);
+    const claim=await call('listing.browser.claim',{...ctx,preflightSupported:true});expect(claim.ok).toBe(true);
     const grant=claim.result as any;expect(grant.plan).toEqual({name:'Cor',option:'Azul',priceCents:1200,stock:5});
-    expect((await call('listing.browser.claim',ctx)).ok).toBe(false);
+    expect((await call('control.browser.preflight',{kind:'LISTING',id:grant.id,token:grant.token})).result).toMatchObject({allowed:true});
+    expect((await call('listing.browser.claim',{...ctx,preflightSupported:true})).ok).toBe(false);
     expect((await call('listing.browser.result',{id:grant.id,token:grant.token,outcome:'NEEDS_VERIFICATION',message:'Teste'})).ok).toBe(true);
     expect((await call('listing.browser.verify',{accountId,proposalId:proposal.id,observedExternalId:'V1'})).ok).toBe(false);
     expect((await call('listing.browser.list',{accountId:other})).result).toEqual([]);
     const duplicate=(await call('listing.change.prepare',{accountId,listingId,kind:'DUPLICATE',reason:'Teste duplicação'})).result as any;
     expect((await call('listing.change.review',{accountId,id:duplicate.id,decision:'APPROVED',reason:'Teste'})).ok).toBe(true);
     const duplicateCtx={...ctx,proposalId:duplicate.id,action:'DUPLICATE',sourcePath:'https://vendedores.mercadolivre.com.br/vendas/anuncios'};
-    expect((await call('listing.browser.claim',duplicateCtx)).ok).toBe(false);
+    expect((await call('listing.browser.claim',{...duplicateCtx,preflightSupported:true})).ok).toBe(false);
     db.db.prepare("UPDATE listing_browser_executions SET status='CANDIDATE_OBSERVED' WHERE id=?").run(grant.id);
-    const duplication=await call('listing.browser.claim',duplicateCtx);expect(duplication.ok).toBe(true);
+    const duplication=await call('listing.browser.claim',{...duplicateCtx,preflightSupported:true});expect(duplication.ok).toBe(true);
     expect((duplication.result as any).plan).toEqual({originalTitle:'Teste'});
     const d=(duplication.result as any);
+    expect((await call('control.browser.preflight',{kind:'LISTING',id:d.id,token:d.token})).result).toMatchObject({allowed:true});
     expect((await call('listing.browser.result',{id:d.id,token:d.token,outcome:'NEEDS_VERIFICATION',message:'Teste',duplicateReceipt:'Anúncio MLB1234567 duplicado com sucesso. Novo anúncio: MLB9876543'})).ok).toBe(true);
     expect((await call('listing.browser.verify',{accountId,proposalId:duplicate.id,observedExternalId:externalListingId})).ok).toBe(false);
     db.db.prepare("UPDATE listing_browser_executions SET created_at=?,updated_at=? WHERE id=?").run('2025-01-08T12:00:00.000Z','2025-01-08T13:00:00.000Z',d.id);
@@ -1127,10 +1187,10 @@ describe('capacidades adicionais 3.10.3', () => {
     const context={accountId,externalListingId,action:'EDIT_VARIATION',variationId,variationLabel:'Azul',beforePriceCents:1000,beforeStock:3,
       sourcePath,documentNonce:'11111111-1111-4111-8111-111111111111',proposalId:prepared.id,confirmed:true};
     expect((await capture(at,10,3,'COBERTURA_PARCIAL')).ok).toBe(true);
-    expect((await call('listing.browser.claim',context)).ok).toBe(false);
+    expect((await call('listing.browser.claim',{...context,preflightSupported:true})).ok).toBe(false);
     const baselineAt='2025-01-02T12:00:00.000Z';
     expect((await capture(baselineAt,10,3)).result).toMatchObject({detailRowsIngested:1});
-    const claim=await call('listing.browser.claim',context);
+    const claim=await call('listing.browser.claim',{...context,preflightSupported:true});
     expect(claim.ok).toBe(true);
     const grant=claim.result as {id:string;token:string;plan:{baselineSnapshotId:string}};
     expect(grant.plan.baselineSnapshotId).toBeTruthy();
@@ -2093,17 +2153,18 @@ describe('tarefas e guard', () => {
     expect(approval.requiresPerListingBrowserConfirmation).toBe(true);
     db.db.prepare("INSERT INTO listing_browser_executions(id,proposal_kind,proposal_id,account_id,listing_id,external_listing_id,action,plan_json,context_json,token_hash,status,created_at,expires_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
       .run('busy-browser','VARIATION','busy-proposal','ml:publish','listing-publish','MLBPUBLISH1','CREATE_VARIATION','{}','{}','hash','NEEDS_VERIFICATION',now,now,now);
-    expect((await call('task.claimNextPublish',{marketplace:'mercado_livre',accountId:'ml:publish',externalListingId:'MLBPUBLISH1'})).result).toBeNull();
+    expect((await call('task.claimNextPublish',{preflightSupported:true,marketplace:'mercado_livre',accountId:'ml:publish',externalListingId:'MLBPUBLISH1'})).result).toBeNull();
     db.db.prepare("UPDATE listing_browser_executions SET status='CANCELLED' WHERE id=?").run('busy-browser');
-    const claim = await call('task.claimNextPublish', { marketplace: 'mercado_livre', accountId: 'ml:publish', externalListingId: 'MLBPUBLISH1' });
+    const claim = await call('task.claimNextPublish',{preflightSupported:true, marketplace: 'mercado_livre', accountId: 'ml:publish', externalListingId: 'MLBPUBLISH1' });
     const publish = claim.result as { approvalId: string; task: { mode: string }; item: { id: string; baselineTitle: string; baselineDescription: string } };
     expect(publish.task.mode).toBe('PUBLISH');
     expect(publish.item.baselineTitle).toBe('Título original');
     expect(publish.item.baselineDescription).toBe('Descrição original');
     expect(publish.approvalId).toBe(approval.approvalIds[0]);
-    const replay = await call('task.claimNextPublish', { marketplace: 'mercado_livre', accountId: 'ml:publish', externalListingId: 'MLBPUBLISH1' });
+    const replay = await call('task.claimNextPublish',{preflightSupported:true, marketplace: 'mercado_livre', accountId: 'ml:publish', externalListingId: 'MLBPUBLISH1' });
     expect(replay.result).toBeNull();
 
+    expect((await call('control.browser.preflight',{kind:'PUBLISH',id:publish.approvalId})).ok).toBe(true);
     const result = await call('task.publishResult', {
       approvalId: publish.approvalId, externalListingId: 'MLBPUBLISH1', outcome: 'PUBLISHED',
       after: { title: 'Título revisado', description: 'Descrição original' },
@@ -2131,8 +2192,9 @@ describe('tarefas e guard', () => {
     expect(restoredDraft.item.id).toBeTruthy();
     expect((await call('task.itemResult',{itemId:restoredDraft.item.id,claimToken:restoredDraft.claimToken,ok:true,accountId:'ml:publish',externalListingId:'MLBPUBLISH1',baseline:{title:'Título revisado',description:'Descrição original'},sourceUrl:'https://vendedores.mercadolivre.com.br/vendas/anuncios/editar/MLBPUBLISH1'})).ok).toBe(true);
     expect((await call('task.approvePublish',{taskId:rollbackTask,confirmation:'PUBLICAR 1',reason:'reverter alteração revisada'})).ok).toBe(true);
-    const restoredClaim=(await call('task.claimNextPublish',{marketplace:'mercado_livre',accountId:'ml:publish',externalListingId:'MLBPUBLISH1'})).result as {approvalId:string};
+    const restoredClaim=(await call('task.claimNextPublish',{preflightSupported:true,marketplace:'mercado_livre',accountId:'ml:publish',externalListingId:'MLBPUBLISH1'})).result as {approvalId:string};
     expect(restoredClaim.approvalId).toBeTruthy();
+    expect((await call('control.browser.preflight',{kind:'PUBLISH',id:restoredClaim.approvalId})).ok).toBe(true);
     expect(db.row('SELECT rolled_back_at FROM change_sets WHERE id=?',original.id)).toMatchObject({rolled_back_at:null});
     expect((await call('task.publishResult',{approvalId:restoredClaim.approvalId,externalListingId:'MLBPUBLISH1',outcome:'PUBLISHED',after:{title:'Título original',description:'Descrição original'},sourceUrl:'https://vendedores.mercadolivre.com.br/vendas/anuncios/editar/MLBPUBLISH1',successText:'Alterações salvas com sucesso',saveButtonLabel:'Salvar'})).ok).toBe(true);
     expect(db.row('SELECT rolled_back_at FROM change_sets WHERE id=?',original.id)).toMatchObject({rolled_back_at:expect.any(String)});
