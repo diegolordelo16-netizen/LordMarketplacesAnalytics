@@ -4,19 +4,20 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
 const worker = readFileSync(new URL('../packages/extension/service-worker.js', import.meta.url), 'utf8');
+const continuationRule=worker.slice(worker.indexOf('function canContinueAfterCapture('),worker.indexOf('function captureDiagnostic('));
 const visionPreview = worker.slice(worker.indexOf('async function readCaptureWithVision('), worker.indexOf('async function captureTabCore('));
 const dashboard = readFileSync(new URL('../packages/local-agent/panel/src/app.js', import.meta.url), 'utf8');
 const root = 'https://seller.shopee.com.br/datacenter';
 const orders = 'https://seller.shopee.com.br/order';
 
-function scanFixture({ captureOk = true, links = [], current = root, next = {}, pageInfo = {}, learned = [], graph = [] } = {}) {
+function scanFixture({ captureOk = true, emptyRoot=false, links = [], current = root, next = {}, pageInfo = {}, learned = [], graph = [] } = {}) {
   const captured = [], progress = [], created = [];
   let tabUrl = current;
   const info = (url) => ({ ok: true, url, accountId: 'store-a', pageKind: url === root ? 'seller_dashboard' : 'seller_orders', authorizedAreaLinks: url === root ? links : [], nextPageUrl: next[url], ...(pageInfo[url] || {}) });
   const ctx = vm.createContext({ URL, URLSearchParams, setTimeout: (fn) => fn(),
     marketplaceOf: () => 'shopee',
     callService: async (method) => method==='navigation.list'?{ok:true,result:learned}:method==='navigation.graph'?{ok:true,result:graph}:{ok:false},
-    captureTab: async (id, expected) => { captured.push(expected.url); return { ok: captureOk, error: captureOk ? undefined : 'offline' }; },
+    captureTab: async (id, expected) => { captured.push(expected.url); return emptyRoot&&expected.url===root?{ok:false,error:'nenhum dado visível para capturar nesta página'}:{ ok: captureOk, error: captureOk ? undefined : 'offline' }; },
     readCapturePageInfo: async () => info(tabUrl),
     waitForTabComplete: async () => {},
     chrome: { tabs: { get: async (id) => ({ id, url: id === 1 ? current : tabUrl, windowId: 1 }),
@@ -24,7 +25,7 @@ function scanFixture({ captureOk = true, links = [], current = root, next = {}, 
       update: async (_, { url }) => { tabUrl = url; }, remove: async () => {} } },
     opts: { onProgress: async (value) => progress.push(structuredClone(value)) },
   });
-  vm.runInContext(visionPreview + '\n' + worker.slice(worker.indexOf('const AUTHORIZED_AREA_KINDS'), worker.indexOf('/**\n * Executor DRAFT')), ctx);
+  vm.runInContext(continuationRule+'\n'+visionPreview + '\n' + worker.slice(worker.indexOf('const AUTHORIZED_AREA_KINDS'), worker.indexOf('/**\n * Executor DRAFT')), ctx);
   return { ctx, captured, progress, created, scan: (max, resumeState) => {
     ctx.opts.resumeState = resumeState; ctx.max = max;
     return vm.runInContext('captureAuthorizedAreas(1, max, opts)', ctx);
@@ -41,6 +42,15 @@ test('falha da página inicial fica pendente e impede avanço indevido', async (
   assert.equal(f.progress.at(-1).pendingLinks[0].url, root);
 });
 
+test('resumo vazio permite visitar outra área autorizada sem fingir sucesso da raiz',async()=>{
+ const f=scanFixture({emptyRoot:true,links:[{url:orders,pageKind:'seller_orders'}]});
+ const result=await f.scan(2);
+ assert.deepEqual(f.captured,[root,orders]);
+ assert.equal(result.pagesScanned,2);
+ assert.equal(result.pagesSucceeded,1);
+ assert.equal(result.pages[0].ok,false);
+ assert.equal(result.unsupportedLinks,true);
+});
 test('retomada substitui a tentativa falha mesmo no limite de páginas', async () => {
   const f = scanFixture();
   const result = await f.scan(1, { maxPages: 1, pages: [{ page: 1, url: root, pageKind: 'seller_dashboard', ok: false }], pendingLinks: [{ url: root }], seenUrls: [] });
