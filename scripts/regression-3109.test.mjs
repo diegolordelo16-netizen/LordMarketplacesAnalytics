@@ -685,3 +685,15 @@ test('preflight do navegador vincula reserva à aba ativa, quadro principal e us
   await assert.rejects(vm.runInContext('authorizeBrowserClick(message,sender)',ctx));
   assert.equal(calls,1);
 });
+
+
+test('prévia semântica integrada percorre duas páginas SPA, mantém aviso parcial e reaproveita perfil',async()=>{
+  const source='https://seller.shopee.com.br/portal/product/list';let page=1,closed=false,changed=false;
+  const captures=[];
+  const info=()=>({ok:true,marketplace:'shopee',pageKind:'seller_listings',accountId:'store-a',url:source,filterSignature:'',spaPagination:{page,canAdvance:page<2}});
+  const snapshot=profile=>({...info(),spaPage:page,listings:profile?[{listingId:'10000'+page,price:changed?99:42}]:[],...(profile?{visionProfile:profile,coverageWarnings:['COBERTURA_VISUAL_PARCIAL']}:{})});
+  const ctx=vm.createContext({URL,URLSearchParams,setTimeout:fn=>fn(),marketplaceOf:()=> 'shopee',readCapturePageInfo:async()=>info(),prepareVisualFallback:async()=>({...info(),layoutHash:'h'}),visualContext:async()=>({...info(),layoutHash:'h'}),automaticVisualDiagnosis:async()=>({diagnosis:'TABLE_LAYOUT_CHANGED',rule:'SEMANTIC_GRID'}),captureTab:async(_,expected)=>{captures.push(expected);return {ok:true,snapshot:snapshot(expected.visionRecovery.rule)}},chrome:{tabs:{get:async()=>({url:source,windowId:1}),create:async()=>({id:2}),remove:async()=>{closed=true},sendMessage:async(_,msg)=>{if(msg.type==='MI_CAPTURE_ADVANCE_SPA'){page++;return {ok:true}}if(msg.type==='MI_CAPTURE_REQUEST'){if(msg.visionProfile==='SEMANTIC_TABLE')return {ok:false};return {ok:true,snapshot:snapshot(msg.visionProfile)}}return info()}}}});
+  vm.runInContext(visionPreview+'\n'+worker.slice(worker.indexOf('async function captureListingPages'),worker.indexOf('async function captureAuthorizedAreas')),ctx);
+  const result=await vm.runInContext('captureListingPages(1,5)',ctx);
+  assert.equal(result.pagesSucceeded,2);assert.equal(result.totalListings,2);assert.equal(result.complete,false);assert.equal(result.unsupportedLinks,true);assert.equal(closed,true);assert.deepEqual(captures.map(x=>x.visionRecovery.rule),['SEMANTIC_GRID','SEMANTIC_GRID']);
+});
