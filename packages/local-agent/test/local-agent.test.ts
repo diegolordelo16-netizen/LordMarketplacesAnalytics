@@ -77,7 +77,7 @@ describe('Control Center — auditoria e revogação',()=>{
     db.db.exec("CREATE TRIGGER reject_ipc_audit BEFORE INSERT ON audit_log WHEN NEW.action='IPC_COMMAND' BEGIN SELECT RAISE(ABORT,'audit offline'); END");
     const failed=await call('control.policy.set',{accountId:'audit-block',expectedRevision:null,policy:control.policy,confirmed:true});
     expect(failed.error?.code).toBe('AUDIT_UNAVAILABLE');
-    expect(db.row('SELECT key FROM settings WHERE key=?','growth_control:audit-block')).toBeUndefined();
+    expect(db.row('SELECT key FROM settings WHERE key=?','growth_control:audit-block')).toBeNull();
     db.db.exec('DROP TRIGGER reject_ipc_audit');
     const rejected=await call('control.policy.set',{accountId:'audit-block',expectedRevision:null,policy:control.policy,confirmed:true,actor_user_id:'forged-user',password:'test-secret-never-log'});
     expect(rejected.ok).toBe(false);
