@@ -3,6 +3,7 @@
  * Regras: orçamento por agente, registro de consumo, pausa quando a cota acaba,
  * e NUNCA simular resposta de IA quando a chamada falha (§29.1).
  */
+import {randomUUID} from 'node:crypto';
 import type { LocalDatabase } from '../db/database';
 import type { SecretStore } from '../security/secrets';
 import { effectiveAiLimits,readAiLimits } from '../control/ai-limits';
@@ -76,6 +77,8 @@ export type GeminiCallResult =
       message: string;
       /** true quando a causa é limite/cota: o sistema deve pausar chamadas externas. */
       pauseExternal: boolean;
+      /** Local per-credential limit, not a global policy rejection. */
+      credentialLimit?:boolean;
     };
 
 export const GEMINI_KEY_NAME = 'gemini.apiKey';
@@ -151,27 +154,33 @@ export class GeminiClient {
     if(this.busy)return {ok:false,errorCode:'RATE_LIMIT',message:'Já existe chamada externa em andamento; aguarde sua conclusão.',pauseExternal:false};
     this.busy=true;
     try{
-      const legacy=this.secrets.get(GEMINI_KEY_NAME);
-      const entries:Credential[]=[...(legacy?[{id:'legacy',provider:'gemini' as const,label:'Gemini principal',apiKey:legacy,model:'',quotaGroup:'default',priority:0,text:true,vision:true,inputPrice:0,outputPrice:0,enabled:true}]:[]),...this.providers.entries()];
-      const eligible=entries.filter(e=>e.enabled&&(!input.credentialId||input.credentialId===e.id)&&(input.visionPng?e.vision:e.text));
-      if(!eligible.length)return {ok:false,errorCode:'NO_KEY',message:'Nenhuma credencial compatível configurada.',pauseExternal:true};
+      const requestId=randomUUID(),modality=input.visionPng?'VISION':'TEXT';
+      const task=input.agentKey;
+      const policy=effectiveAiLimits(this.db,input.accountId);
+      if(!policy.enabled)return {ok:false,errorCode:'BUDGET_EXCEEDED',message:'IA externa desativada pela política.',pauseExternal:true};
+      if(task==='workspace.debate'&&policy.model)input={...input,model:policy.model};
+      const entries=this.providers.all();
+      const eligible=this.providers.rank(entries.filter(e=>e.enabled&&(!input.credentialId||input.credentialId===e.id)&&(input.visionPng?e.vision:e.text)),task,modality,input.model);
+      if(!eligible.length){this.providers.event(requestId,task,null,'NO_COMPATIBLE_CREDENTIAL');return {ok:false,errorCode:'NO_KEY',message:'Nenhuma credencial compatível configurada.',pauseExternal:true};}
       const deadline=Date.now()+(input.visionPng?20000:60000);
       let attempts=0,last:GeminiCallResult={ok:false,errorCode:'RATE_LIMIT',message:'Credenciais compatíveis em pausa de cota.',pauseExternal:true};
       for(const entry of eligible){
-        if(this.providers.pausedUntil(entry)>Date.now())continue;
-        if(attempts>=5||deadline-Date.now()<500)break;
-        attempts++;
-        const result=await this.callOnce(input,entry,deadline);
-        if(result.ok)return result;
+        if(this.providers.pausedUntil(entry)>Date.now()){this.providers.event(requestId,task,entry.id,'SKIP_COOLDOWN');continue;}
+        if(attempts>=5||deadline-Date.now()<500){this.providers.event(requestId,task,null,'STOP_ATTEMPT_OR_TIME_LIMIT');break;}
+        const result=await this.callOnce(input,entry,deadline,requestId,attempts+1);
+        if(result.ok){this.providers.event(requestId,task,entry.id,'SUCCESS');return result;}
         last=result;
+        if(result.credentialLimit){this.providers.event(requestId,task,entry.id,'SKIP_LOCAL_QUOTA');continue;}
+        attempts++;
         // Only definitive quota/auth rejection permits failover. Never repeat an uncertain charge or bypass local limits.
-        if(!result.pauseExternal||!['RATE_LIMIT','QUOTA','NO_KEY'].includes(result.errorCode))return result;
+        if(!result.pauseExternal||!['RATE_LIMIT','QUOTA','NO_KEY'].includes(result.errorCode)){this.providers.event(requestId,task,entry.id,'STOP_'+result.errorCode);return result;}
+        this.providers.event(requestId,task,entry.id,'FALLBACK_'+result.errorCode);
       }
-      return last;
+      this.providers.event(requestId,task,null,'EXHAUSTED');return last;
     }finally{this.busy=false;}
   }
 
-  private async callOnce(input:GeminiCallInput,entry:Credential,deadline:number):Promise<GeminiCallResult>{
+  private async callOnce(input:GeminiCallInput,entry:Credential,deadline:number,requestId:string,attempt:number):Promise<GeminiCallResult>{
     const started = Date.now();
     const configured=effectiveAiLimits(this.db,input.accountId);
     if(!configured.enabled)return {ok:false,errorCode:'BUDGET_EXCEEDED',message:'IA externa desativada pela política.',pauseExternal:true};
@@ -209,6 +218,7 @@ export class GeminiClient {
       };
     }
 
+    if(!this.providers.available(entry,reservedTokens,estimatedCost))return {ok:false,errorCode:'BUDGET_EXCEEDED',message:'Limite local da credencial atingido.',pauseExternal:true,credentialLimit:true};
     const body = {
       systemInstruction: { parts: [{ text: input.systemPrompt }] },
       contents: [{ role: 'user', parts: [{ text: input.userContent }, ...(input.visionPng ? [{ inlineData: { mimeType: 'image/png', data: input.visionPng } }] : [])] }],
@@ -218,22 +228,28 @@ export class GeminiClient {
       },
     };
 
-    const record = (tokensIn: number, tokensOut: number, cost: number, status: string, error?: string) => {
-      this.db.db
-        .prepare(
-          `INSERT INTO gemini_usage (account_id, at, agent_key, model, tokens_in, tokens_out, cost_usd, status, error)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(input.accountId ?? null, new Date().toISOString(), input.agentKey, entry.provider==='gemini'?model:entry.provider+':'+model, tokensIn, tokensOut, cost, status, error ?? null);
-    };
-
+    // Reserve both global and credential budgets before dispatch. A crash leaves a visible
+    // uncertain reservation; no credential can be retried merely to clear this reservation.
+    const attemptId=randomUUID(),modality=input.visionPng?'VISION':'TEXT';
+    const usageId=this.db.transaction(()=>{
+      const row=this.db.db.prepare("INSERT INTO gemini_usage(account_id,at,agent_key,model,tokens_in,tokens_out,cost_usd,status,error) VALUES(?,?,?,?,?,?,?,'ERROR','IN_FLIGHT_COST_UNCERTAIN')")
+      .run(input.accountId??null,new Date().toISOString(),input.agentKey,entry.provider==='gemini'?model:entry.provider+':'+model,estimatedIn,budget.maxOutputTokens,estimatedCost);
+      this.db.db.prepare("INSERT INTO ai_provider_attempts(id,request_id,credential_id,credential_revision,provider,model,task,modality,account_id,attempt,started_at,status,tokens_in,tokens_out,cost_usd,estimated) VALUES(?,?,?,?,?,?,?,?,?,?,?,'PENDING',?,?,?,1)")
+      .run(attemptId,requestId,entry.id,this.providers.revision(entry),entry.provider,model,input.agentKey,modality,input.accountId??null,attempt,new Date().toISOString(),estimatedIn,budget.maxOutputTokens,estimatedCost);
+      this.providers.event(requestId,input.agentKey,entry.id,attempt===1?'ATTEMPT':'FALLBACK_ATTEMPT');
+      return row.lastInsertRowid;
+    });
+    const record = (tokensIn:number,tokensOut:number,cost:number,status:string,error:string|undefined,attemptStatus:string,estimated:boolean) => this.db.transaction(()=>{
+      this.db.db.prepare('UPDATE gemini_usage SET tokens_in=?,tokens_out=?,cost_usd=?,status=?,error=? WHERE rowid=?').run(tokensIn,tokensOut,cost,status,error??null,usageId);
+      this.db.db.prepare('UPDATE ai_provider_attempts SET finished_at=?,status=?,tokens_in=?,tokens_out=?,cost_usd=?,estimated=?,latency_ms=? WHERE id=?').run(new Date().toISOString(),attemptStatus,tokensIn,tokensOut,cost,estimated?1:0,Date.now()-started,attemptId);
+    });
 
     let res: Awaited<ReturnType<GeminiTransport>>;
     try {
       const req={model,apiKey,body,signal:AbortSignal.timeout(Math.max(1,deadline-Date.now()))};
       res=entry.provider==='gemini'?await (input.transport??this.transport)(req):await this.alternateTransport(entry,req);
     } catch {
-      record(estimatedIn,budget.maxOutputTokens,estimatedCost,'ERROR','NETWORK_COST_UNCERTAIN');
+      record(estimatedIn,budget.maxOutputTokens,estimatedCost,'ERROR','NETWORK_COST_UNCERTAIN','NETWORK',true);
       return {
         ok: false,
         errorCode: 'NETWORK',
@@ -250,7 +266,7 @@ export class GeminiClient {
       const errorCode: 'RATE_LIMIT' | 'NO_KEY' | 'HTTP_ERROR' | 'QUOTA' =
         status === 429 ? 'RATE_LIMIT' : status===402?'QUOTA':status === 403 || status === 401 ? 'NO_KEY' : 'HTTP_ERROR';
       const uncertain=status>=500||status===408;
-      record(estimatedIn, uncertain?budget.maxOutputTokens:0, uncertain?estimatedCost:(estimatedIn / 1_000_000) * price.input, 'ERROR', `HTTP ${status}${uncertain?' COST_UNCERTAIN':''}`);
+      record(estimatedIn, uncertain?budget.maxOutputTokens:0, uncertain?estimatedCost:(estimatedIn / 1_000_000) * price.input, 'ERROR', `HTTP ${status}${uncertain?' COST_UNCERTAIN':''}`,errorCode,true);
       return {
         ok: false,
         errorCode,
@@ -267,7 +283,7 @@ export class GeminiClient {
     const parts=Array.isArray(parsed?.candidates?.[0]?.content?.parts)?parsed.candidates[0]!.content!.parts!:[];
     const text=parts.map(p=>typeof p?.text==='string'?p.text:'').join('');
     if (!text.trim()) {
-      record(estimatedIn, budget.maxOutputTokens, estimatedCost, 'EMPTY','COST_UNCERTAIN');
+      record(estimatedIn, budget.maxOutputTokens, estimatedCost, 'EMPTY','COST_UNCERTAIN','EMPTY_RESPONSE',true);
       return { ok: false, errorCode: 'EMPTY_RESPONSE', message: 'Provedor devolveu resposta vazia ou inválida', pauseExternal: false };
     }
 
@@ -275,7 +291,8 @@ export class GeminiClient {
     const tokensIn = validTokens(parsed?.usageMetadata?.promptTokenCount,estimatedIn);
     const tokensOut = validTokens(parsed?.usageMetadata?.candidatesTokenCount,estimateTokens(text));
     const cost = (tokensIn / 1_000_000) * price.input + (tokensOut / 1_000_000) * price.output;
-    record(tokensIn, tokensOut, cost, 'OK');
+    const actual=(v:unknown)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0;
+    record(tokensIn,tokensOut,cost,'OK',undefined,'OK',!actual(parsed?.usageMetadata?.promptTokenCount)||!actual(parsed?.usageMetadata?.candidatesTokenCount));
 
     return {
       ok: true,

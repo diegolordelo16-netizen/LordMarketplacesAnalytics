@@ -4240,7 +4240,7 @@ it('provider management keeps secrets encrypted and rejects duplicate keys',asyn
 it('multimodal transports route fixed endpoints and normalize responses without exposing keys',async()=>{
  const providers=[['openrouter','https://openrouter.ai/api/v1/chat/completions'],['mistral','https://api.mistral.ai/v1/chat/completions'],['huggingface','https://router.huggingface.co/v1/chat/completions'],['cloudflare','https://api.cloudflare.com/client/v4/accounts/'+'a'.repeat(32)+'/ai/v1/chat/completions']] as const;
  for(const [provider,url] of providers){
- const entry:Credential={...poolInput('test-fixture-key-123456'),provider,model:provider==='cloudflare'?'@cf/meta/llama-3.2-11b-vision-instruct':'model:free',enabled:true,id:'id',cloudAccount:'a'.repeat(32)};
+ const entry:Credential={...poolInput('test-fixture-key-123456'),dailyTokens:100000000,dailyRequests:1000000,dailyUsd:3,provider,model:provider==='cloudflare'?'@cf/meta/llama-3.2-11b-vision-instruct':'model:free',enabled:true,id:'id',cloudAccount:'a'.repeat(32)};
  const fetcher=vi.fn(async()=>new Response(JSON.stringify({choices:[{message:{content:'ok'}}],usage:{prompt_tokens:10,completion_tokens:2}}),{status:200}));
  const body={systemInstruction:{parts:[{text:'s'}]},contents:[{parts:[{text:'u'},{inlineData:{mimeType:'image/png',data:'abc'}}]}],generationConfig:{temperature:0,maxOutputTokens:16}};
  const response=await chatProviderTransport(entry,{model:entry.model,apiKey:entry.apiKey,body},fetcher as unknown as typeof fetch);expect(response).toMatchObject({ok:true,json:{candidates:[{content:{parts:[{text:'ok'}]}}]}});
@@ -4266,4 +4266,51 @@ it('legacy key test does not succeed through another credential and uncertain ca
 });
 it('Retry-After supports seconds and HTTP-date without infinite cooldown',()=>{
  const now=Date.parse('2026-12-01T12:00:00Z');expect(retryAfterDelay('120',now)).toBe(120000);expect(retryAfterDelay('Tue, 01 Dec 2026 12:30:00 GMT',now)).toBe(1800000);expect(retryAfterDelay('invalid',now)).toBeUndefined();
+});
+
+
+it('per-key quota skips exhausted credentials and logs every actual attempt without leaking keys',async()=>{
+ const secrets=new SecretStore(db,join(dir,'pool-quota-402'));const calls:string[]=[];
+ const c=new GeminiClient(db,secrets,async({apiKey})=>{calls.push(apiKey);return {ok:true,status:200,json:{candidates:[{content:{parts:[{text:'OK'}]}}],usageMetadata:{promptTokenCount:10,candidatesTokenCount:2}}};});
+ const a=c.providers.add({...poolInput('quota-key-fixture-123456','a'),priority:1,dailyRequests:1});
+ const b=c.providers.add({...poolInput('quota-key-fixture-654321','b'),priority:2});
+ const i={agentKey:'task-402',model:'gemini-2.5-flash' as const,systemPrompt:'s',userContent:'u',budget:{maxOutputTokens:8}};
+ expect(await c.call(i)).toMatchObject({ok:true});expect(await c.call(i)).toMatchObject({ok:true});
+ expect(calls).toEqual(['quota-key-fixture-123456','quota-key-fixture-654321']);
+ expect(c.providers.usage(a)).toMatchObject({requests:1,tokensIn:10,tokensOut:2,successes:1,estimatedRequests:0});
+ expect(c.providers.usage(b)).toMatchObject({requests:1});expect(c.providers.history(20)).toContainEqual(expect.objectContaining({credential_id:a,reason:'SKIP_LOCAL_QUOTA'}));
+ expect(c.providers.overview().find(x=>x.id===a)?.availability).toBe('LOCAL_QUOTA');
+ expect(JSON.stringify(c.providers.overview())).not.toContain('quota-key-fixture');
+});
+it('reservation exists before transport and uncertain outcome remains counted once',async()=>{
+ const secrets=new SecretStore(db,join(dir,'pool-reserve-402'));let id='';
+ const c=new GeminiClient(db,secrets,async()=>{expect(c.providers.usage(id)).toMatchObject({requests:1,tokensOut:8,estimatedRequests:1});expect(db.row('SELECT status FROM ai_provider_attempts')).toMatchObject({status:'PENDING'});throw Error('uncertain');});
+ id=c.providers.add({...poolInput('reserve-fixture-key-1234'),dailyRequests:1});
+ const i={agentKey:'reserve-task',model:'gemini-2.5-flash' as const,systemPrompt:'s',userContent:'u',budget:{maxOutputTokens:8}};
+ expect(await c.call(i)).toMatchObject({ok:false,errorCode:'NETWORK'});expect(c.providers.usage(id)).toMatchObject({requests:1,tokensOut:8,estimatedRequests:1});expect(db.row('SELECT COUNT(*) n FROM gemini_usage')).toMatchObject({n:1});
+ expect(await c.call(i)).toMatchObject({ok:false,errorCode:'BUDGET_EXCEEDED'});
+});
+it('learned routing respects priority, modality, revision, model and task',async()=>{
+ const c=new GeminiClient(db,new SecretStore(db,join(dir,'pool-learning-402')),async()=>({ok:true,status:200,json:{candidates:[{content:{parts:[{text:'OK'}]}}]}}));
+ const a=c.providers.add({...poolInput('learn-a-fixture-key-1234','a'),priority:100});
+ const b=c.providers.add({...poolInput('learn-b-fixture-key-1234','b'),priority:100});
+ const entries=c.providers.entries(),model='gemini-2.5-flash';
+ for(let n=0;n<3;n++){await c.call({credentialId:b,agentKey:'learn-task',model,systemPrompt:'s',userContent:'u'});}
+ c.providers.setPolicy({adaptive:true,minimumSamples:3});
+ expect(c.providers.rank(entries,'learn-task','TEXT',model)[0]?.id).toBe(b);
+ expect(c.providers.rank(entries,'different','TEXT',model)).toEqual(entries);
+ expect(c.providers.rank(entries,'learn-task','VISION',model)).toEqual(entries);
+ c.providers.update(b,{apiKey:'learn-b-new-fixture-key-1234'});
+ expect(c.providers.learn(c.providers.entries().find(x=>x.id===b)!,'learn-task','TEXT',model).samples).toBe(0);
+ c.providers.update(a,{priority:1});
+ expect(c.providers.rank(c.providers.entries(),'learn-task','TEXT',model)[0]?.id).toBe(a);
+});
+it('credential editing keeps the original key if omitted and rejects unsafe identity changes',async()=>{
+ const key='edit-fixture-key-123456';const created=await call('ai.providers.add',poolInput(key));const id=(created.result as {id:string}).id;
+ expect((await call('ai.providers.update',{id,patch:{dailyRequests:10,priority:7,label:'Novo nome'},confirmed:true})).ok).toBe(true);
+ const overview=await call('ai.providers.overview',{limit:10});expect(overview.ok).toBe(true);
+ expect(overview.result).toMatchObject({credentials:[{id,label:'Novo nome',dailyRequests:10,priority:7,availability:'UNTESTED'}]});expect(JSON.stringify(overview)).not.toContain(key);
+ expect((await call('ai.providers.update',{id,patch:{quotaGroup:'changed'},confirmed:true})).ok).toBe(false);
+ expect((await call('ai.providers.routing.set',{adaptive:true,minimumSamples:5,confirmed:true})).ok).toBe(true);
+ expect((await call('ai.providers.overview',{})).result).toMatchObject({policy:{adaptive:true,minimumSamples:5}});
 });

@@ -1211,8 +1211,28 @@ async function viewUsers() {
 }
 
 // ------------------------------------------------------------------ ADMINISTRAÇÃO
+
+function renderAiProviderOverview(data){
+ if(!Array.isArray(data?.credentials))return card('Monitor de APIs',esc(data?.error||'Sem acesso'));
+ const labels={DISABLED:'Desativada',COOLDOWN:'Em pausa de cota',LOCAL_QUOTA:'Limite local atingido',LAST_OK:'Última consulta OK',LAST_ERROR:'Última consulta falhou',UNCERTAIN:'Resultado incerto',UNTESTED:'Não testada'};
+ const policy=data.policy;
+ const rows=data.credentials.map(x=>{
+  const u=x.usage,quota=(used,max)=>num(used)+' / '+num(max);
+  return '<tr><td>'+esc(x.label)+'<div class="muted small">'+esc(x.provider)+' · '+esc(x.hint)+'</div></td><td>'+esc(labels[x.availability]||x.availability)+(x.pausedUntil>Date.now()?'<div class="muted small">Até '+dt(new Date(x.pausedUntil).toISOString())+'</div>':'')+'</td><td>'+quota(u.requests,x.dailyRequests)+'<div class="muted small">'+num(u.successes)+' sucessos</div></td><td>'+quota(u.tokensIn+u.tokensOut,x.dailyTokens)+'<div class="muted small">Entrada '+num(u.tokensIn)+' · Saída '+num(u.tokensOut)+'</div></td><td>'+num(u.costUsd,4)+' / '+num(x.dailyUsd,4)+'<div class="muted small">'+num(u.estimatedRequests)+' estimadas</div></td><td>'+num(u.latencyMs??0,0)+' ms<div class="muted small">'+(u.lastAt?dt(u.lastAt):'Sem consultas')+'</div></td></tr>';
+ });
+ const editable=data.credentials.filter(x=>x.id!=='legacy').map(x=>{
+  const field=(name,label,type='text')=>'<label>'+esc(label)+'<input data-ai-field="'+name+'" type="'+type+'" '+(type==='number'?'step="any" min="0" ':'')+'value="'+esc(x[name]??'')+'"></label>';
+  return '<details id="ai-edit-'+esc(x.id)+'"><summary>'+esc(x.label)+' — editar</summary><div class="form-grid">'+field('label','Nome')+field('model','Modelo')+field('priority','Prioridade','number')+field('inputPrice','USD / 1M entrada','number')+field('outputPrice','USD / 1M saída','number')+field('dailyTokens','Tokens / 24h','number')+field('dailyRequests','Chamadas / 24h','number')+field('dailyUsd','Teto USD / 24h','number')+'<label>Nova chave (opcional)<input data-ai-field="apiKey" type="password" autocomplete="new-password"></label><label><input data-ai-field="text" type="checkbox" '+(x.text?'checked':'')+'> Texto comercial</label><label><input data-ai-field="vision" type="checkbox" '+(x.vision?'checked':'')+'> Visão estrutural</label></div><p class="muted small">O grupo de cota e o provedor são fixos. Para alterar, cadastre outra credencial.</p><button class="btn primary" data-act="ai-provider-edit-save" data-id="'+esc(x.id)+'">Salvar alterações</button></details>';
+ }).join('');
+ const history=(data.history||[]).map(r=>'<tr><td>'+dt(r.at)+'</td><td>'+esc(r.request_id.slice(0,8))+'</td><td>'+esc(r.task)+'</td><td>'+esc(data.credentials.find(x=>x.id===r.credential_id)?.label||r.credential_id||'—')+'</td><td>'+esc(r.reason)+'</td></tr>');
+ const perf=(data.performance||[]).map(r=>'<tr><td>'+esc(data.credentials.find(x=>x.id===r.credential_id)?.label||r.credential_id)+'</td><td>'+esc(r.model)+'</td><td>'+esc(r.task)+' / '+esc(r.modality)+'</td><td>'+num(r.samples)+'</td><td>'+num(r.successes)+'</td><td>'+num(r.latencyMs??0,0)+' ms</td></tr>');
+ return card('Monitor de disponibilidade e cotas — 24 horas', '<p class="muted small">Consumo observado localmente, incluindo reservas incertas. Não representa o saldo oficial do provedor. Histórico anterior à 4.0.2 não pode ser atribuído a uma chave.</p>'+table(['Credencial','Disponibilidade observada','Chamadas','Tokens','USD estimado','Latência média'],rows,'Nenhuma credencial.')+'<h3>Editar credenciais</h3>'+editable)
+ +card('Seleção inteligente por tarefa','<p>Opcional: compara taxa de resposta e latência de credenciais com a mesma prioridade, modelo e modalidade, após o mínimo de observações. Não mede qualidade da resposta nem altera permissões.</p><div class="form-row"><label><input id="ai-adaptive" type="checkbox" '+(policy.adaptive?'checked':'')+'> Seleção adaptativa</label><label>Mínimo de amostras<input id="ai-min-samples" type="number" min="3" max="100" value="'+esc(policy.minimumSamples)+'"></label><button class="btn primary" data-act="ai-routing-save">Salvar política</button></div>'+table(['Credencial','Modelo','Tarefa','Amostras','Respostas OK','Latência OK'],perf,'Sem observações nos últimos 30 dias.'))
+ +card('Histórico de roteamento e fallback',table(['Horário','Consulta','Tarefa','Credencial','Decisão'],history,'Sem eventos recentes.'));
+}
+
 async function viewAdmin() {
-  const [audit, backups, settings, upgrades, analysisSchedules, reportSchedules, budget, changes, limitsResult, limitHistory, providers] = await Promise.all([
+  const [audit, backups, settings, upgrades, analysisSchedules, reportSchedules, budget, changes, limitsResult, limitHistory, providers, providerOverview] = await Promise.all([
     api('audit.list', {}).catch(() => []),
     api('backup.list', {}).catch(() => []),
     api('settings.get', {}).catch(() => ({})),
@@ -1224,6 +1244,7 @@ async function viewAdmin() {
     state.accountId?api('operation.limits.get',{accountId:state.accountId}).catch(()=>({limits:null})):Promise.resolve({limits:null}),
     state.accountId?api('operation.limits.history',{accountId:state.accountId}).catch(e=>({error:e.message})):Promise.resolve([]),
     api('ai.providers.list',{}).catch(e=>({error:e.message})),
+    api('ai.providers.overview',{limit:100}).catch(e=>({error:e.message})),
   ]);
   return card('Chave da API Gemini', `
     <div class="form-row">
@@ -1244,10 +1265,14 @@ async function viewAdmin() {
     <label>Cloudflare Account ID (somente Cloudflare)<input id="ai-cloud"></label>
     <label>USD / 1M entrada<input id="ai-input-price" type="number" min="0" step="0.0001" placeholder="0 se gratuito"></label>
     <label>USD / 1M saída<input id="ai-output-price" type="number" min="0" step="0.0001" placeholder="0 se gratuito"></label>
+    <label>Limite local de tokens / 24h<input id="ai-daily-tokens" type="number" min="0" max="100000000" value="100000000"></label>
+    <label>Limite local de chamadas / 24h<input id="ai-daily-requests" type="number" min="0" max="1000000" value="1000000"></label>
+    <label>Teto local USD / 24h<input id="ai-daily-usd" type="number" min="0" max="3" step="0.001" value="3"></label>
     <label><input id="ai-vision" type="checkbox" checked> Permitir visão estrutural</label>
     <label><input id="ai-text" type="checkbox"> Permitir texto comercial (envio externo)</label>
     </div><button class="btn primary" data-act="ai-provider-add">+ Salvar API cifrada</button></details>
     ${Array.isArray(providers)?table(['Provedor','Credencial','Modelo','Prioridade','Estado','Ações'],providers.map(x=>`<tr><td>${esc(x.provider)}</td><td>${esc(x.label)}<div class="muted small">${esc(x.hint)} · ${esc(x.quotaGroup)}</div></td><td>${esc(x.model||'Automático')}<div class="muted small">${x.vision?'Visão ':''}${x.text?'Texto':''}</div></td><td>${num(x.priority)}</td><td>${!x.enabled?'Desativada':x.pausedUntil>Date.now()?'Em pausa até '+dt(new Date(x.pausedUntil).toISOString()):'Habilitada'}</td><td><div class="actions">${x.text?'<button class="btn tiny" data-act="ai-provider-test" data-vision="0" data-id="'+esc(x.id)+'">Testar texto</button>':''}${x.vision?'<button class="btn tiny" data-act="ai-provider-test" data-vision="1" data-id="'+esc(x.id)+'">Testar visão</button>':''}<button class="btn tiny" data-act="ai-provider-toggle" data-id="${esc(x.id)}" data-enabled="${x.enabled?'0':'1'}">${x.enabled?'Desativar':'Ativar'}</button><button class="btn tiny danger" data-act="ai-provider-remove" data-id="${esc(x.id)}">Remover</button></div></td></tr>`),'Nenhuma API adicional cadastrada.'):esc(providers?.error||'Sem acesso')}`)
+  + renderAiProviderOverview(providerOverview)
   + card('Consumo da IA — últimas 24 horas',`<p>${budget.error?esc(budget.error):'Chamadas: '+num(budget.callsToday)+' · Tokens de entrada: '+num(budget.tokensIn)+' · Tokens de saída: '+num(budget.tokensOut)+' · Custo estimado local (USD): '+num(budget.costUsd,4)+' · Limite diário (USD): '+num(budget.dailyCostLimitUsd,2)}</p><p class="muted small">Estimativas registradas localmente; confira a cobrança no provedor.</p>`)
   + (state.accountId?card('Limites financeiros e histórico por loja',`<p class="muted small">Centavos (100 = R$ 1). Limites por campanha e variação, não um teto global verificado.</p><div class="form-grid">${[['maxCampaignDailyBudgetCents','Teto diário por campanha (centavos)'],['minVariationPriceCents','Preço mínimo (centavos)'],['maxVariationPriceCents','Preço máximo (centavos)'],['maxVariationStock','Estoque máximo'],['maxVariationPriceChangePct','Variação máxima de preço (%)']].map(([key,label])=>`<label>${esc(label)}<input id="assisted-${key}" type="number" min="0" step="${key.endsWith('Pct')?'0.1':'1'}" value="${esc(limitsResult.limits?.[key]??'')}"></label>`).join('')}</div><button class="btn" data-act="assisted-limits-save">Confirmar limites</button>`+(Array.isArray(limitHistory)?table(['Quando','Limites anteriores','Novos limites','Ação'],limitHistory.map((row,i)=>`<tr><td>${dt(row.created_at)}</td><td>${esc(row.before_json??'Sem configuração')}</td><td>${esc(row.after_json)}</td><td>${i===0?`<button class="btn tiny" data-act="limits-restore" data-id="${esc(row.id)}">Restaurar anterior</button>`:'—'}</td></tr>`),'Nenhuma revisão.'):esc(limitHistory.error))):'')
   + card('Configurações', `<pre class="json">${esc(JSON.stringify(settings, null, 2))}</pre>`)
@@ -4169,9 +4194,20 @@ const ACTIONS = {
     const provider=$('#ai-provider').value,text=$('#ai-text').checked,vision=$('#ai-vision').checked;
     if(!confirm('Autorizar envio aos serviços selecionados dentro dos limites configurados? A gratuidade não é garantida.'))return;
     if(text&&!confirm('Autorizar envio de texto comercial ao provedor externo?'))return;
-    await api('ai.providers.add',{provider,label:$('#ai-label').value,apiKey:key,model:$('#ai-model').value,quotaGroup:$('#ai-group').value,priority:Number($('#ai-priority').value),inputPrice:Number(input),outputPrice:Number(output),text,vision,...(provider==='cloudflare'?{cloudAccount:$('#ai-cloud').value.trim()}:{})});
+    await api('ai.providers.add',{provider,label:$('#ai-label').value,apiKey:key,model:$('#ai-model').value,quotaGroup:$('#ai-group').value,priority:Number($('#ai-priority').value),inputPrice:Number(input),outputPrice:Number(output),dailyTokens:Number($('#ai-daily-tokens').value),dailyRequests:Number($('#ai-daily-requests').value),dailyUsd:Number($('#ai-daily-usd').value),text,vision,...(provider==='cloudflare'?{cloudAccount:$('#ai-cloud').value.trim()}:{})});
     $('#ai-key').value='';toast('API cadastrada e cifrada.');await renderView();
   },
+  'ai-provider-edit-save':async({id})=>{
+    const form=document.getElementById('ai-edit-'+id);if(!form)return;
+    const patch={};for(const el of form.querySelectorAll('[data-ai-field]')){
+      const k=el.dataset.aiField;if(k==='apiKey'&&!el.value.trim())continue;
+      if(el.type==='number'&&el.value===''){toast('Preencha os limites e preços.', 'bad');return;}
+      patch[k]=el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):el.value.trim();
+    }
+    if(!confirm('Confirmar alterações da credencial e permissões de envio externo?'))return;
+    await api('ai.providers.update',{id,patch,confirmed:true});form.querySelector('[data-ai-field="apiKey"]').value='';toast('Credencial atualizada.');await renderView();
+  },
+  'ai-routing-save':async()=>{await api('ai.providers.routing.set',{adaptive:$('#ai-adaptive').checked,minimumSamples:Number($('#ai-min-samples').value),confirmed:true});toast('Política de roteamento salva.');await renderView();},
   'ai-provider-remove':async({id})=>{if(!confirm('Remover esta credencial?'))return;await api('ai.providers.remove',{id,confirmed:true});await renderView();},
   'ai-provider-toggle':async({id,enabled})=>{await api('ai.providers.toggle',{id,enabled:enabled==='1',confirmed:true});await renderView();},
   'ai-provider-test':async({id,vision})=>{if(!confirm('Enviar consulta de teste ao provedor? Pode consumir cota.'))return;const r=await api('ai.providers.test',{id,vision:vision==='1'});toast(r.ok?'Resposta recebida: '+r.model:r.error||'Falha no teste',r.ok?'ok':'bad');await renderView();},
@@ -4369,7 +4405,7 @@ document.addEventListener('click', async (e) => {
   if (!el) return;
   const fn = ACTIONS[el.dataset.act];
   if (!fn || el.dataset.busy === 'true') return;
-  const protectedAction = ['alert-ack','forecast-run','kpi-drilldown','browser-sync-request', 'browser-sync-advanced', 'browser-sync-schedule', 'browser-sync-retry','finance-realized-save','compare-detail','content-save','connector-configure','connector-test','connector-sync','connector-next','connector-toggle','connector-disconnect','trends-import','external-import','import','import-commit','report','limits-restore','audit-rollback','gemini-clear','ai-provider-add','ai-provider-remove','ai-provider-toggle','ai-provider-test','assisted-limits-save','schedule-run-download'].includes(el.dataset.act);
+  const protectedAction = ['alert-ack','forecast-run','kpi-drilldown','browser-sync-request', 'browser-sync-advanced', 'browser-sync-schedule', 'browser-sync-retry','finance-realized-save','compare-detail','content-save','connector-configure','connector-test','connector-sync','connector-next','connector-toggle','connector-disconnect','trends-import','external-import','import','import-commit','report','limits-restore','audit-rollback','gemini-clear','ai-provider-add','ai-provider-remove','ai-provider-toggle','ai-provider-test','ai-provider-edit-save','ai-routing-save','assisted-limits-save','schedule-run-download'].includes(el.dataset.act);
   if (protectedAction) { el.dataset.busy = 'true'; el.disabled = true; }
   try {
     await fn(el.dataset);

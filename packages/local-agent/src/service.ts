@@ -164,6 +164,9 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'ai.providers.remove': 'manage_gemini_key',
   'ai.providers.toggle': 'manage_gemini_key',
   'ai.providers.test': 'manage_gemini_key',
+  'ai.providers.update': 'manage_gemini_key',
+  'ai.providers.overview': 'manage_gemini_key',
+  'ai.providers.routing.set': 'manage_gemini_key',
   'account.upsert': 'manage_accounts',
   'account.list': 'view_reports',
   'account.observeSellerId': 'manage_accounts',
@@ -1240,6 +1243,26 @@ export class LocalService {
       gemini.assertIdle();
       const i=z.object({id:z.string().uuid(),enabled:z.boolean(),confirmed:z.literal(true)}).strict().parse(payload);
       gemini.providers.toggle(i.id,i.enabled);this.audit(auth,'AI_PROVIDER_TOGGLE','secrets',i.id,'OK',undefined,{enabled:i.enabled});return {ok:true};
+    }));
+    this.register('ai.providers.overview',(payload,auth)=>{
+      if(auth?.role!=='super_admin')throw Error('super_admin necessário');
+      const i=z.object({limit:z.number().int().min(1).max(200).default(100)}).strict().parse(payload??{});
+      return {credentials:gemini.providers.overview(),policy:gemini.providers.policy(),history:gemini.providers.history(i.limit),performance:gemini.providers.performance(i.limit),windowHours:24,learningDays:30};
+    });
+    this.register('ai.providers.update',(payload,auth)=>db.transaction(()=>{
+      if(auth?.role!=='super_admin')throw Error('super_admin necessário');
+      gemini.assertIdle();
+      const i=z.object({id:z.string().uuid(),patch:z.object({label:z.string().optional(),apiKey:z.string().optional(),model:z.string().optional(),priority:z.number().optional(),text:z.boolean().optional(),vision:z.boolean().optional(),inputPrice:z.number().optional(),outputPrice:z.number().optional(),dailyTokens:z.number().optional(),dailyRequests:z.number().optional(),dailyUsd:z.number().optional()}).strict(),confirmed:z.literal(true)}).strict().parse(payload);
+      gemini.providers.update(i.id,i.patch);
+      this.audit(auth,'AI_PROVIDER_UPDATE','secrets',i.id,'OK',undefined,{fields:Object.keys(i.patch)});
+      return {ok:true};
+    }));
+    this.register('ai.providers.routing.set',(payload,auth)=>db.transaction(()=>{
+      if(auth?.role!=='super_admin')throw Error('super_admin necessário');
+      gemini.assertIdle();
+      const i=z.object({adaptive:z.boolean(),minimumSamples:z.number().int().min(3).max(100),confirmed:z.literal(true)}).strict().parse(payload);
+      const policy=gemini.providers.setPolicy({adaptive:i.adaptive,minimumSamples:i.minimumSamples});
+      this.audit(auth,'AI_PROVIDER_ROUTING_SET','settings','ai_routing_policy','OK',undefined,policy);return policy;
     }));
     this.register('ai.providers.test',async(payload,auth)=>{
       if(auth?.role!=='super_admin')throw Error('super_admin necessário');

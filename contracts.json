@@ -1588,7 +1588,10 @@
     "vision": true,
     "inputPrice": 0,
     "outputPrice": 0,
-    "enabled": true
+    "enabled": true,
+    "dailyTokens": 100000000,
+    "dailyRequests": 1000000,
+    "dailyUsd": 3
   },
   "ai.providers.remove": {
     "id": "uuid",
@@ -1602,5 +1605,18 @@
   "ai.providers.test": {
     "id": "uuid",
     "vision": true
+  },
+  "ai.providers.update": {
+    "id": "uuid",
+    "patch": "editable fields; optional new encrypted key",
+    "confirmed": true
+  },
+  "ai.providers.overview": {
+    "limit": 100
+  },
+  "ai.providers.routing.set": {
+    "adaptive": false,
+    "minimumSamples": 5,
+    "confirmed": true
   }
 }
