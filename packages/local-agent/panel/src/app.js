@@ -1514,6 +1514,18 @@ let adsAccount='',adsEnd='',adsOffset=0;
 const CONTENT_FEATURES=[['reverseEngineering','Referências de anúncios'],['coverAudit','Auditoria de capa'],['intent','Intenção de busca'],['attributeSales','Atributos e conversão']];
 const CONTENT_LIMITS=[['days','Dias por janela'],['maxItems','Máximo de itens'],['minReferenceSamples','Amostra mínima da referência'],['maxObservedOrder','Posição máxima observada'],['minImageWidth','Largura mínima (px)'],['minImageHeight','Altura mínima (px)'],['minAspect','Proporção mínima'],['maxAspect','Proporção máxima'],['minLuma','Luminosidade mínima'],['maxLuma','Luminosidade máxima'],['minContrast','Contraste mínimo'],['minListingsPerAttribute','Anúncios mínimos por grupo'],['minVisits','Visitas mínimas']];
 let contentAccount='',contentEnd='';
+const STRENGTH_LIMITS=[['days','Dias por janela'],['maxListings','Máximo de anúncios'],['minOrders','Pedidos mínimos'],['minVisits','Visitas mínimas'],['minCoverageBps','Cobertura mínima (pontos-base)']];
+const STRENGTH_METRICS={conversion:'Conversão pedidos/visitas (%)',margin:'Margem conciliada (%)',orderGrowth:'Variação de pedidos (%)',returnBurden:'Eventos de devolução / pedidos (%)',buyBox:'Participação amostral Buy Box (%)'};
+let strengthAccount='',strengthEnd='',strengthListing='',strengthOffset=0;
+async function viewStrength(){
+ const accountId=state.accountId;if(!accountId)return card('Força comercial','<p>Selecione uma loja.</p>');
+ if(strengthAccount!==accountId){strengthAccount=accountId;strengthEnd='';strengthListing='';strengthOffset=0;}
+ const end=strengthEnd||new Date().toISOString().slice(0,10),cfg=await api('growth.strength.get',{accountId}),p=cfg.policy;
+ const config=card('Índice de força comercial — política','<div id="strength-config" data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision||'')+'"><label><input id="strength-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar</label><div class="form-grid">'+STRENGTH_LIMITS.map(([k,t])=>'<label>'+esc(t)+'<input id="strength-'+k+'" type="number" min="0" step="1" value="'+esc(p[k])+'"></label>').join('')+'</div><p>Pesos em pontos-base: 100 = 1%, soma 10000. Peso zero exclui indicador. Valores entre ruim e bom recebem nota linear de 0 a 100, limitada nas extremidades. Devoluções: menor é melhor. Cobertura parcial só se autorizada pelo limite, com renormalização.</p>'+table(['Indicador','Peso','Ruim (nota 0)','Bom (nota 100)'],Object.entries(STRENGTH_METRICS).map(([k,t])=>'<tr><td>'+esc(t)+'</td>'+['weightBps','poor','good'].map(f=>'<td><input id="strength-'+k+'-'+f+'" type="number" step="any" value="'+esc(p.rules[k][f])+'"></td>').join('')+'</tr>'))+'<button class="btn" data-act="strength-save">Salvar política</button></div>');
+ if(!p.enabled)return config;
+ const r=await api('growth.strength.report',{accountId,end,listingId:strengthListing||undefined,offset:strengthOffset,limit:50}),f=v=>v===null||v===undefined?'—':num(v,2);
+ return config+card('Composição do índice comercial','<p>Nota de 0 a 100 conforme critérios locais, não ranking absoluto do mercado. Compare somente notas com a mesma composição, filtros, período e contexto. Devoluções/pedidos é razão de eventos do período, não taxa de uma coorte de pedidos. Buy Box opcional exige módulo ativo, mesma janela e contexto único; não representa market share. Dados ausentes não viram zero.</p><label>Fim UTC exclusivo<input id="strength-end" type="date" value="'+esc(end)+'"></label><label>ID interno de anúncio (opcional)<input id="strength-listing" value="'+esc(strengthListing)+'"></label><button class="btn" data-act="strength-filter">Consultar</button><p>'+num(r.availableListings)+' / '+num(r.totalListings)+' anúncios'+(r.truncated?' (limite de exibição)':'')+'</p><button class="btn" data-act="strength-prev" '+(strengthOffset===0?'disabled':'')+'>Anterior</button> <button class="btn" data-act="strength-next" '+(strengthOffset+50>=r.availableListings?'disabled':'')+'>Próximo</button>'+table(['Anúncio','Nota / 100','Cobertura %','Situação','Composição e evidências'],r.rows.map(x=>'<tr><td>'+esc(x.title||x.externalId)+'<br>'+esc(x.listingId)+'</td><td>'+f(x.score)+'</td><td>'+f(x.coveragePct)+'</td><td>'+esc(({FULL_COVERAGE:'Completa',PARTIAL_COVERAGE:'Parcial',INSUFFICIENT_EVIDENCE:'Insuficiente'})[x.status]||x.status)+'</td><td><details><summary>Ver indicadores</summary>'+table(['Indicador','Valor','Peso %','Nota','Pontos','Motivo / evidências'],x.components.map(c=>'<tr><td>'+esc(STRENGTH_METRICS[c.metric])+'</td><td>'+f(c.value)+'</td><td>'+f(c.weightBps/100)+'</td><td>'+f(c.normalized)+'</td><td>'+f(c.weightedPoints)+'</td><td>'+esc(c.weightBps===0?'Excluído por política':c.reason||'Disponível')+'<br>'+esc(c.evidenceIds.join(', '))+'</td></tr>'))+'<pre>'+esc(JSON.stringify({filterSignature:x.filterSignature,buyBoxContext:x.buyBoxContext,comparisonKey:x.comparisonKey},null,2))+'</pre></details></td></tr>'),'Sem anúncios.'));
+}
 const BUY_BOX_LIMITS=[['days','Dias por janela'],['maxRecords','Máximo de registros ativos'],['minSamples','Ofertas destacadas mínimas por janela'],['minDistinctDays','Dias distintos mínimos com oferta'],['minChangePp','Variação relevante (p.p.)'],['minTotalGapCents','Diferença mínima de preço total (centavos)']];
 let buyBoxAccount='',buyBoxEnd='',buyBoxOffset=0,buyBoxHistoryOffset=0;
 async function viewBuyBox(){
@@ -1843,6 +1855,7 @@ const VIEWS = {
   adsIntelligence:{label:'Inteligência Ads',icon:'↗',render:viewAdsIntelligence},
   contentIntelligence:{label:'Inteligência de conteúdo',icon:'◎',render:viewContentIntelligence},
   portfolioMatrix:{label:'Matriz de portfólio',icon:'▦',render:viewPortfolioMatrix},
+  commercialStrength:{label:'Índice de força comercial',icon:'↗',render:viewStrength},
   buyBox:{label:'Inteligência de Buy Box',icon:'↗',render:viewBuyBox},
   shareSearch:{label:'Share of Search',icon:'↗',render:viewShareSearch},
   searchSimulator:{label:'Simulador de busca',icon:'↗',render:viewSearchSimulator},
@@ -2020,6 +2033,17 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'strength-save':async()=>{
+    const e=$('#strength-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
+    const n=id=>{const v=$(id).value.trim();if(!v)throw Error('Preencha todos os limites e pesos');return Number(v);};
+    const policy={enabled:$('#strength-enabled').checked,rules:{}};for(const [k] of STRENGTH_LIMITS)policy[k]=n('#strength-'+k);
+    for(const k of Object.keys(STRENGTH_METRICS))policy.rules[k]=Object.fromEntries(['weightBps','poor','good'].map(f=>[f,n('#strength-'+k+'-'+f)]));
+    if(!confirm('Salvar critérios de pontuação?'))return;await api('growth.strength.set',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,policy,confirmed:true});strengthOffset=0;await renderView();
+  },
+  'strength-filter':async()=>{strengthEnd=$('#strength-end').value;strengthListing=$('#strength-listing').value.trim();strengthOffset=0;await renderView();},
+  'strength-prev':async()=>{strengthOffset=Math.max(0,strengthOffset-50);await renderView();},
+  'strength-next':async()=>{strengthOffset+=50;await renderView();},
+
   'buy-box-policy':async()=>{
     const e=$('#buy-box-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');const policy={enabled:$('#buy-box-enabled').checked};
     for(const [k] of BUY_BOX_LIMITS){const v=$('#buy-box-'+k).value.trim();if(!v)throw Error('Preencha os limites');policy[k]=Number(v);}

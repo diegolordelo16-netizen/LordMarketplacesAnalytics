@@ -3772,3 +3772,25 @@ describe('Growth E37 — Buy Box',()=>{
  expect(db.row("SELECT actor_user_id FROM audit_log WHERE account_id=? AND action='GROWTH_BUY_BOX_REVOKE'",accountId)).toMatchObject({actor_user_id:expect.any(String)});
  });
 });
+
+describe('Growth E38 — força comercial',()=>{
+ it('pontua evidências conciliadas, bloqueia ausência, isola conta e audita política',async()=>{
+ const accountId='strength-a',other='strength-b',listingId='strength-l1',at='2025-01-01T00:00:00.000Z';seedImportAccount(accountId);seedImportAccount(other);
+ db.db.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(listingId,accountId,'mercado_livre',listingId,'Anúncio','ACTIVE',at,at);
+ const snap=db.db.prepare('INSERT INTO listing_snapshots(id,listing_id,account_id,captured_at,reference_at,metrics_json,source_class,evidence_json) VALUES(?,?,?,?,?,?,?,?)');
+ snap.run('strength-prev',listingId,accountId,'2025-01-08T12:00:00.000Z',at,JSON.stringify({orders:20}),'A_PRIMARY_UI',JSON.stringify({filtersAndPeriod:'start_date=2025-01-01|end_date=2025-01-07|status=all'}));
+ snap.run('strength-current',listingId,accountId,'2025-01-15T12:00:00.000Z',at,JSON.stringify({orders:21,visits:840,returnsCount:1,gmv:1200,netRevenue:1000}),'A_PRIMARY_UI',JSON.stringify({filtersAndPeriod:'start_date=2025-01-08|end_date=2025-01-14|status=all'}));
+ expect((await call('finance.realized.upsert',{accountId,listingId,periodStart:'2025-01-08T00:00:00.000Z',periodEnd:'2025-01-14T23:59:59.999Z',netRevenueCents:100000,productCostCents:80000,packagingCents:0,shippingCents:0,marketplaceFeesCents:0,taxesCents:0,adSpendCents:0,refundsCents:0,returnLogisticsCents:0,cancellationLossCents:0,otherCostsCents:0,sourceClass:'F_USER_INPUT',evidence:{reference:'Relatório fixture'}})).ok).toBe(true);
+ const cfg=(await call('growth.strength.get',{accountId})).result as {policy:Record<string,unknown>};expect(cfg.policy.enabled).toBe(false);
+ const policy={...cfg.policy,enabled:true,days:7};
+ const saved=await call('growth.strength.set',{accountId,expectedRevision:null,policy,confirmed:true});expect(saved.ok).toBe(true);
+ const report=()=>call('growth.strength.report',{accountId,end:'2025-01-15'});
+ const r=await report();expect(r.ok).toBe(true);expect(r.result).toMatchObject({rows:[{status:'FULL_COVERAGE',coveragePct:100,components:expect.arrayContaining([{metric:'margin',value:20,normalized:100,weightBps:3000,poor:0,good:20,reason:null,evidenceIds:expect.any(Array),included:true,weightedPoints:30}])}]});
+ expect((await call('growth.strength.report',{accountId:other,end:'2025-01-15',listingId})).ok).toBe(false);
+ db.db.prepare('DELETE FROM realized_profit_snapshots WHERE account_id=?').run(accountId);
+ expect((await report()).result).toMatchObject({rows:[{status:'INSUFFICIENT_EVIDENCE',coveragePct:70,score:null}]});
+ expect((await call('growth.strength.set',{accountId,expectedRevision:(saved.result as {revision:string}).revision,policy:{...policy,minCoverageBps:7000},confirmed:true})).ok).toBe(true);
+ expect((await report()).result).toMatchObject({rows:[{status:'PARTIAL_COVERAGE',coveragePct:70,score:expect.any(Number)}]});
+ expect(db.row("SELECT actor_user_id FROM audit_log WHERE account_id=? AND action='GROWTH_STRENGTH_POLICY'",accountId)).toMatchObject({actor_user_id:expect.any(String)});
+ });
+});
