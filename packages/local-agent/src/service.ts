@@ -4618,7 +4618,7 @@ export class LocalService {
       const targets = listingRows.slice(offset, offset+requestedLimit);
       const truncated = listingRows.length > offset+targets.length;
       const operationalRules=scopeRecords(db);
-      const learningCache=new Map<string,ReturnType<typeof observedLearning>>();
+      const learningCache=new Map<string,{report:ReturnType<typeof observedLearning>;observed:Map<string,ReturnType<typeof observedLearning>['groups'][number]>}>();
       const analyses = targets.map((listing) => {
         const snapshot=db.row<{id:string;captured_at:string;source_class:string;evidence_json:string;metrics_json:string}>('SELECT id,captured_at,source_class,evidence_json,metrics_json FROM listing_snapshots WHERE listing_id=? AND account_id=? ORDER BY captured_at DESC,id DESC LIMIT 1',listing.id,listing.account_id);
         const window=snapshot&&snapshot.source_class==='A_PRIMARY_UI'?observedWindow(parseJsonObject(snapshot.evidence_json)):null;
@@ -4643,9 +4643,9 @@ export class LocalService {
         const runIds = new Map<AgentKey,string>();
         for(const key of available){const runId=randomUUID();reserveOperation(auth,{...scope,agentKey:key},'AGENT',0,runId,operationalRules);runIds.set(key,runId);}
         const recs = runAgents(available, ctx);
-        let learning=learningCache.get(listing.account_id);
-        if(!learning){learning=observedLearning(db,listing.account_id,readLearningPolicy(db,listing.account_id).policy);learningCache.set(listing.account_id,learning);}
-        const observed=new Map(learning.groups.map(g=>[g.key,g]));
+        let cachedLearning=learningCache.get(listing.account_id);
+        if(!cachedLearning){const report=observedLearning(db,listing.account_id,readLearningPolicy(db,listing.account_id).policy);cachedLearning={report,observed:new Map(report.groups.map(g=>[g.key,g]))};learningCache.set(listing.account_id,cachedLearning);}
+        const {report:learning,observed}=cachedLearning;
         for(const rec of recs){
           const history=observed.get(learningActionKey(rec.agentKey,rec.actionProposed));
           if(history&&history.status!=='INSUFFICIENT'){
