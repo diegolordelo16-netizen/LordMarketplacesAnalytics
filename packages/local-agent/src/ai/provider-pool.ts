@@ -55,7 +55,7 @@ export class ProviderPool{
   if(this.entries().some(x=>x.id!==id&&x.provider===next.provider&&x.apiKey===next.apiKey)||next.provider==='gemini'&&this.secrets.get('gemini.apiKey')===next.apiKey)throw Error('chave já cadastrada');
   this.secrets.set(PREFIX+id,JSON.stringify(next));
  }
- legacy():Credential[]{const apiKey=this.secrets.get('gemini.apiKey');return apiKey?[{...credentialInputSchema.parse({provider:'gemini',label:'Gemini principal',apiKey,priority:1,text:true,vision:true,inputPrice:0,outputPrice:0}),id:'legacy',priority:0}]:[];}
+ legacy():Credential[]{const apiKey=this.secrets.get('gemini.apiKey');return apiKey?[{id:'legacy',provider:'gemini',label:'Gemini principal',apiKey,model:'',quotaGroup:'default',priority:0,text:true,vision:true,inputPrice:0,outputPrice:0,enabled:true,dailyTokens:100000000,dailyRequests:1000000,dailyUsd:3}]:[];}
  all(){return [...this.legacy(),...this.entries()];}
  revision(x:Credential){return this.secrets.signAuditCheckpoint(JSON.stringify([x.provider,x.apiKey,x.model,x.text,x.vision]));}
  policy(){const row=this.db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?',ROUTING);return row?routingPolicySchema.parse(JSON.parse(row.value_json)):{adaptive:false,minimumSamples:5};}
@@ -72,13 +72,13 @@ export class ProviderPool{
   const policy=this.policy();if(!policy.adaptive||task==='system.key_test')return entries;
   const scores=new Map(entries.map(x=>[x.id,this.learn(x,task,modality,x.model||model)]));
   // Only reorder equal-priority credentials with sufficient observations on this exact model/task.
-  return [...entries].sort((a,b)=>{const priority=a.priority-b.priority;if(priority)return priority;const l=scores.get(a.id)!,r=scores.get(b.id)!;if(l.samples<policy.minimumSamples||r.samples<policy.minimumSamples)return a.id.localeCompare(b.id);return (r.successes/r.samples-l.successes/l.samples)||((l.latency??Infinity)-(r.latency??Infinity))||a.id.localeCompare(b.id);});
+  return [...entries].sort((a,b)=>{const priority=a.priority-b.priority;if(priority)return priority;const l=scores.get(a.id)!,r=scores.get(b.id)!;const lKnown=l.samples>=policy.minimumSamples,rKnown=r.samples>=policy.minimumSamples;if(lKnown!==rKnown)return lKnown?-1:1;if(!lKnown)return a.id.localeCompare(b.id);return (r.successes/r.samples-l.successes/l.samples)||((l.latency??Infinity)-(r.latency??Infinity))||a.id.localeCompare(b.id);});
  }
  event(requestId:string,task:string,credentialId:string|null,reason:string){this.db.db.prepare('INSERT INTO ai_provider_routing_events(request_id,at,credential_id,task,reason) VALUES(?,?,?,?,?)').run(requestId,new Date().toISOString(),credentialId,task,reason);}
  history(limit:number){return this.db.rows('SELECT id,request_id,at,credential_id,task,reason FROM ai_provider_routing_events ORDER BY id DESC LIMIT ?',limit);}
  performance(limit:number){return this.db.rows("SELECT credential_id,provider,model,task,modality,COUNT(*) samples,SUM(status='OK') successes,AVG(CASE WHEN status='OK' THEN latency_ms END) latencyMs FROM ai_provider_attempts WHERE status<>'PENDING' AND started_at>=? GROUP BY credential_id,provider,model,task,modality ORDER BY samples DESC LIMIT ?",new Date(Date.now()-30*86400000).toISOString(),limit);}
  publicList(){return this.entries().map(({apiKey,...x})=>({...x,hint:'••••'+apiKey.slice(-4),pausedUntil:this.pausedUntil({...x,apiKey})}));}
- overview(){return this.all().map(x=>{const {apiKey,...safe}=x,u=this.usage(x.id),pausedUntil=this.pausedUntil(x);const last=this.db.row<{status:string}>('SELECT status FROM ai_provider_attempts WHERE credential_id=? AND credential_revision=? ORDER BY started_at DESC,id DESC LIMIT 1',x.id,this.revision(x));return {...safe,hint:'••••'+apiKey.slice(-4),pausedUntil,usage:u,availability:!x.enabled?'DISABLED':pausedUntil>Date.now()?'COOLDOWN':!this.available(x,1,0)?'LOCAL_QUOTA':last?.status==='OK'?'LAST_OK':last?'LAST_ERROR':'UNTESTED'};});}
+ overview(){return this.all().map(x=>{const {apiKey,...safe}=x,u=this.usage(x.id),pausedUntil=this.pausedUntil(x);const last=this.db.row<{status:string}>('SELECT status FROM ai_provider_attempts WHERE credential_id=? AND credential_revision=? ORDER BY started_at DESC,id DESC LIMIT 1',x.id,this.revision(x));return {...safe,hint:'••••'+apiKey.slice(-4),pausedUntil,usage:u,availability:!x.enabled?'DISABLED':pausedUntil>Date.now()?'COOLDOWN':!this.available(x,1,0)?'LOCAL_QUOTA':last?.status==='OK'?'LAST_OK':last?.status==='PENDING'?'UNCERTAIN':last?'LAST_ERROR':'UNTESTED'};});}
 }
 export function retryAfterDelay(raw:string|null,now=Date.now()):number|undefined{
  if(!raw?.trim())return undefined;
