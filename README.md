@@ -1,6 +1,6 @@
-# Marketplace Intelligence & Autonomous Operations — 3.24.2 candidata
+# Marketplace Intelligence & Autonomous Operations — 3.24.3 candidata
 
-Plataforma Local First para inteligência e operação de marketplaces. A candidata 3.24.2 acrescenta previsão semanal por SKU, com avaliação retrospectiva, comparação com baseline e bloqueios por erro. Atualize a extensão junto com o serviço: a publicação assistida exige o novo protocolo de revalidação. Consulte [Growth](docs/LORD-GROWTH-ROADMAP.md) e [Control Center](docs/LORD-GROWTH-CONTROL-CENTER.md). A entrega A/B continua incremental.
+Plataforma Local First para inteligência e operação de marketplaces. A candidata 3.24.3 acrescenta valorização do estoque físico declarado por SKU, sem somar saldos por anúncio e com custo vigente, auditoria e bloqueio por evidência incompleta. Atualize a extensão junto com o serviço: a publicação assistida exige o novo protocolo de revalidação. Consulte [Growth](docs/LORD-GROWTH-ROADMAP.md) e [Control Center](docs/LORD-GROWTH-CONTROL-CENTER.md). A entrega A/B continua incremental.
 
 ## Instalação e operação
 

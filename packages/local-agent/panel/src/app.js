@@ -1514,6 +1514,18 @@ let adsAccount='',adsEnd='',adsOffset=0;
 const CONTENT_FEATURES=[['reverseEngineering','Referências de anúncios'],['coverAudit','Auditoria de capa'],['intent','Intenção de busca'],['attributeSales','Atributos e conversão']];
 const CONTENT_LIMITS=[['days','Dias por janela'],['maxItems','Máximo de itens'],['minReferenceSamples','Amostra mínima da referência'],['maxObservedOrder','Posição máxima observada'],['minImageWidth','Largura mínima (px)'],['minImageHeight','Altura mínima (px)'],['minAspect','Proporção mínima'],['maxAspect','Proporção máxima'],['minLuma','Luminosidade mínima'],['maxLuma','Luminosidade máxima'],['minContrast','Contraste mínimo'],['minListingsPerAttribute','Anúncios mínimos por grupo'],['minVisits','Visitas mínimas']];
 let contentAccount='',contentEnd='';
+let stockCapitalAccount='',stockCapitalOffset=0;
+async function viewStockCapital(){
+ const accountId=state.accountId;if(!accountId)return card('Capital em estoque','<p>Selecione uma loja.</p>');
+ if(stockCapitalAccount!==accountId){stockCapitalAccount=accountId;stockCapitalOffset=0;}
+ const config=await api('growth.stockCapital.get',{accountId}),p=config.policy;
+ const settings=card('Capital em estoque — configuração','<div id="stock-capital-config" data-account="'+esc(accountId)+'" data-revision="'+esc(config.revision||'')+'"><label><input type="checkbox" id="stock-capital-enabled" '+(p.enabled?'checked':'')+'> Habilitar</label><label>Idade máxima (horas)<input id="stock-capital-age" type="number" min="1" max="2160" value="'+esc(p.maxAgeHours)+'"></label><label>Máximo de SKUs exibidos<input id="stock-capital-max" type="number" min="1" max="5000" value="'+esc(p.maxSkus)+'"></label><label>Limiar de revisão (centavos)<input id="stock-capital-review" type="number" min="0" value="'+esc(p.reviewThresholdCents)+'"></label><button class="btn" data-act="stock-capital-save">Salvar configuração</button></div>');
+ if(!p.enabled)return settings;
+ const r=await api('growth.stockCapital.report',{accountId,offset:stockCapitalOffset,limit:50});
+ const money=v=>v===null?'—':(v/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+ const labels={VALUED:'Valorizado',DUPLICATE_BALANCE:'Saldo duplicado',MISSING_POSITION:'Sem posição',STALE_POSITION:'Posição vencida',MISSING_COST:'Sem custo vigente',VALUE_OUT_OF_RANGE:'Valor fora do limite'};
+ return settings+card('Capital ao custo de produto','<p>Posições únicas declaradas por SKU, não soma de anúncios. Valores não comprovam estoque físico nem cobertura de outras contas. Não inclui frete, tributos ou despesas futuras.</p><p>Total: <strong>'+esc(money(r.totalCapitalCents))+'</strong> · '+num(r.valuedSkus)+'/'+num(r.totalSkus)+' SKUs valorizados. '+(r.complete?'Cobertura dos SKUs cadastrados.':'Total bloqueado por evidência incompleta ou conflitante.')+'</p><p>'+(r.truncated?'Limite de exibição aplicado; total calculado antes do corte.':'')+'</p><button class="btn" data-act="stock-capital-prev" '+(stockCapitalOffset===0?'disabled':'')+'>Anterior</button> <button class="btn" data-act="stock-capital-next" '+(stockCapitalOffset+50>=r.availableSkus?'disabled':'')+'>Próximo</button>'+table(['SKU','Unidades','Custo unitário','Capital','Situação','Evidência','Editar'],r.rows.map(x=>'<tr><td>'+esc(x.sku)+'</td><td>'+esc(x.position?.units??'—')+'</td><td>'+esc(money(x.unitCostCents))+'</td><td>'+esc(money(x.capitalCents))+'</td><td>'+esc(labels[x.status]||x.status)+(x.review?' · Revisar':'')+'</td><td>'+esc(x.position?.observedAt||'—')+'<br>'+esc(x.position?.reference||'')+'<br>'+esc(x.position?.poolKey||'')+'<br>'+esc(x.updatedBy||'')+'<br>Custo v'+esc(x.costVersion??'—')+'</td><td><button class="btn" data-act="stock-capital-position" data-account="'+esc(accountId)+'" data-sku="'+esc(x.skuId)+'" data-revision="'+esc(x.revision||'')+'" data-position="'+esc(JSON.stringify(x.position))+'">Registrar</button></td></tr>'),'Sem SKUs cadastrados.'));
+}
 const SKU_FORECAST_LIMITS=[['trainingWeeks','Semanas de treinamento'],['backtestWeeks','Semanas de avaliação retrospectiva'],['horizonWeeks','Semanas projetadas'],['minTrainingUnits','Unidades mínimas no treinamento'],['maxWapePct','Erro WAPE máximo (%)'],['maxSkus','Máximo de SKUs no ranking']];
 const SKU_FORECAST_LABELS={FORECAST_AVAILABLE:'Projeção disponível',INSUFFICIENT_EVIDENCE:'Histórico incompleto ou incompatível',TRAINING_VOLUME_TOO_SMALL:'Volume insuficiente',NO_POSITIVE_BACKTEST_DEMAND:'Sem demanda positiva na avaliação',ERROR_ABOVE_LIMIT:'Erro acima do limite',BASELINE_BETTER:'Baseline mais preciso'};
 let skuForecastAccount='',skuForecastEnd='',skuForecastOffset=0,skuForecastSelected='';
@@ -1668,6 +1680,7 @@ const VIEWS = {
   adsIntelligence:{label:'Inteligência Ads',icon:'↗',render:viewAdsIntelligence},
   contentIntelligence:{label:'Inteligência de conteúdo',icon:'◎',render:viewContentIntelligence},
   portfolioMatrix:{label:'Matriz de portfólio',icon:'▦',render:viewPortfolioMatrix},
+  stockCapital:{label:'Capital em estoque',icon:'▦',render:viewStockCapital},
   skuForecast:{label:'Previsão por SKU',icon:'↗',render:viewSkuForecast},
   revenueRadar: { label: 'Radar de vendas perdidas', icon: '◎', render: viewRevenueRadar },
   exec: { label: 'Visão executiva', icon: '◧', render: viewExec },
@@ -1834,6 +1847,32 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'stock-capital-save':async()=>{
+    const e=$('#stock-capital-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
+    const read=id=>{const v=$(id).value.trim();if(!v)throw Error('Preencha todos os limites');return Number(v);};
+    const policy={enabled:$('#stock-capital-enabled').checked,maxAgeHours:read('#stock-capital-age'),maxSkus:read('#stock-capital-max'),reviewThresholdCents:read('#stock-capital-review')};
+    if(!confirm('Salvar política de capital?'))return;
+    await api('growth.stockCapital.set',{accountId:e.dataset.account,expectedRevision:e.dataset.revision||null,policy,confirmed:true});stockCapitalOffset=0;await renderView();
+  },
+  'stock-capital-prev':async()=>{stockCapitalOffset=Math.max(0,stockCapitalOffset-50);await renderView();},
+  'stock-capital-next':async()=>{stockCapitalOffset+=50;await renderView();},
+  'stock-capital-position':async d=>{
+    if(d.account!==state.accountId)throw Error('Loja mudou');
+    const old=JSON.parse(d.position);let position=null;
+    const raw=prompt('Quantidade de unidades físicas únicas (digite REVOGAR para remover evidência)',old?String(old.units):'');if(raw===null)return;
+    if(raw.trim().toUpperCase()!=='REVOGAR'){
+      if(!raw.trim())throw Error('Quantidade obrigatória');
+      const observedAt=prompt('Data/hora de observação UTC (ISO 8601)',old?.observedAt||new Date().toISOString());if(observedAt===null)return;
+      const poolKey=prompt('Identificador único do saldo físico deste SKU (não do anúncio)',old?.poolKey||'');if(poolKey===null)return;
+      const reference=prompt('Referência do relatório ERP ou inventário físico',old?.reference||'');if(reference===null)return;
+      if(!confirm('Confirma que o saldo é em unidades e não está duplicado em outro SKU?'))return;
+      position={units:Number(raw),observedAt,poolKey,reference,unit:'UNIT',uniqueBalanceConfirmed:true};
+    }
+    const reason=prompt('Motivo do registro ou revogação');if(reason===null)return;
+    if(d.account!==state.accountId)throw Error('Loja mudou');
+    await api('growth.stockCapital.position',{accountId:d.account,skuId:d.sku,expectedRevision:d.revision||null,position,reason,confirmed:true});await renderView();
+  },
+
   'sku-forecast-save':async()=>{
     const e=$('#sku-forecast-config');if(!e||e.dataset.account!==state.accountId)throw Error('Loja mudou');
     const policy={enabled:$('#sku-forecast-enabled').checked,requireBeatBaseline:$('#sku-forecast-baseline').checked};
