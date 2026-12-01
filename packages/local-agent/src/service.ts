@@ -2634,15 +2634,22 @@ export class LocalService {
       const account=db.row<{marketplace:string}>('SELECT marketplace FROM accounts WHERE id=? AND is_active=1',i.accountId);
       if(!account) throw new Error('conta ativa não encontrada');
       const to=nowIso(),from=new Date(Date.parse(to)-i.days*86_400_000).toISOString();
-      const snapshots=db.rows<{id:string;term:string;captured_at:string;results_count:number}>('SELECT id,term,captured_at,results_count FROM search_snapshots WHERE account_id=? AND marketplace=? AND captured_at>=? AND captured_at<=? ORDER BY captured_at DESC,id DESC',i.accountId,account.marketplace,from,to);
-      const summaries=snapshots.flatMap((snap)=>{
-        const results=db.rows<{position:number;is_own:number}>('SELECT position,is_own FROM search_results WHERE snapshot_id=? AND position BETWEEN 1 AND 20 ORDER BY position',snap.id);
-        if(!results.length||new Set(results.map(r=>r.position)).size!==results.length)return [];
-        const own=results.filter((r)=>r.is_own===1);
-        const weighted=results.reduce((sum,r)=>sum+1/Math.log2(Math.max(2,r.position+1)),0);
-        const ownWeighted=own.reduce((sum,r)=>sum+1/Math.log2(Math.max(2,r.position+1)),0);
-        return [{ term:snap.term,capturedAt:snap.captured_at,ownTop3:own.some((r)=>r.position<=3),ownTop10:own.some((r)=>r.position<=10),ownTop20:own.length>0,ownCount:own.length,totalCount:results.length,weightedShare:weighted>0?ownWeighted/weighted:null }];
-      });
+      const count=db.row<{n:number}>('SELECT COUNT(*) n FROM search_snapshots WHERE account_id=? AND marketplace=? AND captured_at>=? AND captured_at<=?',i.accountId,account.marketplace,from,to)?.n??0;
+      if(count>50000)throw Error('mais de 50000 snapshots de busca; reduza o período');
+      // Compute the same fixed rank weights in one aggregate, avoiding one SQL query per snapshot.
+      const weight='CASE r.position '+Array.from({length:20},(_,j)=>'WHEN '+(j+1)+' THEN '+(1/Math.log2(j+2))).join(' ')+' ELSE 0 END';
+      const snapshots=db.rows<{term:string;captured_at:string;totalCount:number;distinctPositions:number;ownCount:number;ownTop3:number;ownTop10:number;weighted:number;ownWeighted:number}>(`
+        SELECT s.term,s.captured_at,COUNT(r.position) totalCount,COUNT(DISTINCT r.position) distinctPositions,
+        SUM(CASE WHEN r.is_own=1 THEN 1 ELSE 0 END) ownCount,
+        MAX(CASE WHEN r.is_own=1 AND r.position<=3 THEN 1 ELSE 0 END) ownTop3,
+        MAX(CASE WHEN r.is_own=1 AND r.position<=10 THEN 1 ELSE 0 END) ownTop10,
+        SUM(${weight}) weighted,SUM(CASE WHEN r.is_own=1 THEN ${weight} ELSE 0 END) ownWeighted
+        FROM search_snapshots s LEFT JOIN search_results r ON r.snapshot_id=s.id AND r.position BETWEEN 1 AND 20
+        WHERE s.account_id=? AND s.marketplace=? AND s.captured_at>=? AND s.captured_at<=?
+        GROUP BY s.id ORDER BY s.captured_at DESC,s.id DESC`,i.accountId,account.marketplace,from,to);
+      const summaries=snapshots.flatMap(snap=>!snap.totalCount||snap.totalCount!==snap.distinctPositions?[]:[{
+        term:snap.term,capturedAt:snap.captured_at,ownTop3:snap.ownTop3===1,ownTop10:snap.ownTop10===1,ownTop20:snap.ownCount>0,ownCount:snap.ownCount,totalCount:snap.totalCount,weightedShare:snap.weighted>0?snap.ownWeighted/snap.weighted:null
+      }]);
       const byTerm=new Map<string,typeof summaries>();
       for(const item of summaries){const group=byTerm.get(item.term)??[];group.push(item);byTerm.set(item.term,group);}
       const output=[...byTerm.entries()].map(([term,items])=>{
