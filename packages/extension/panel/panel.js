@@ -133,6 +133,19 @@ async function toggleVision(){
  out.textContent=saved?.ok?(saved.result.enabled?'Ativado para a loja.':'Desativado.'):(saved?.error?.message||'Falha.');
  if(saved?.ok&&!saved.result.enabled)clearVision();
 }
+async function toggleAutoVision(){
+ const out=$('vision-config-status');
+ // O navegador exige que o pedido de permissão comece no gesto do usuário.
+ const granted=await chrome.permissions.request({origins:['https://gemini.google.com/*']}).catch(()=>false);
+ if(!granted){out.textContent='Acesso ao Gemini não autorizado.';return;}
+ const r=await call('vision.context');
+ if(!r?.ok){out.textContent=r?.error?.message||'Confirme a loja no dashboard.';return;}
+ const {accountId,origin,config}=r.result;
+ const automatic=!config.automatic;
+ if(!confirm(automatic?'Autorizar consultas automáticas ao Gemini Web nesta loja, somente com mapas estruturais sem textos? Limite: uma tentativa a cada 10 minutos e cinco por dia na extensão.':'Desativar consultas automáticas nesta loja?'))return;
+ const saved=await call('capture.vision.set',{accountId,origin,expectedRevision:config.revision,enabled:automatic||config.enabled,automatic,confirmed:true});
+ out.textContent=saved?.ok?(automatic?'Consulta automática experimental ativada.':'Consulta automática desativada.'):saved?.error?.message||'Falha.';
+}
 async function prepareOriginal(){
  const ctx=visionContextCurrent;if(!ctx)return;
  if(!confirm('Gerar screenshot local? Pode conter dados comerciais e pessoais. Revise antes de copiar.'))return;
@@ -168,6 +181,7 @@ async function capture() {
   clearVision();
   const res = await call('capture.activeTab');
   if(res?.visual)showVision(res.visual);
+  if(res?.visual?.automaticResult)$('vision-status').textContent=res.visual.automaticResult;
   button.disabled = false;
   button.textContent = 'Capturar e aprender';
 
@@ -720,6 +734,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('learning-list').addEventListener('click',()=>void learningAction('list'));
   $('learning-clear').addEventListener('click',()=>void learningAction('clear'));
   $('vision-enable').addEventListener('click',()=>void toggleVision());
+  $('vision-auto').addEventListener('click',()=>void toggleAutoVision());
   $('vision-real').addEventListener('click',()=>void prepareOriginal());
   $('vision-copy').addEventListener('click',()=>void openVisionWeb());
   $('vision-prompt').addEventListener('click',()=>void navigator.clipboard.writeText(VISION_PROMPT).then(()=>{$('vision-status').textContent='Instrução copiada. Cole no Gemini após colar a imagem.';}).catch(()=>{$('vision-status').textContent='Não foi possível copiar a instrução.';}));
