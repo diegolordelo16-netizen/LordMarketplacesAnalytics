@@ -806,6 +806,7 @@ describe('capacidades adicionais 3.10.3', () => {
     expect((await call('operation.limits.set',{accountId,limits,confirmed:true})).ok).toBe(true);
     expect((await call('campaign.budget.claim',{preflightSupported:true,...ctx,confirmed:true})).ok).toBe(false);
     expect((await call('operation.limits.set',{accountId,limits:{...limits,maxCampaignDailyBudgetCents:1500},confirmed:true})).ok).toBe(true);
+    expect((await call('campaign.budget.claim',{...ctx,confirmed:true})).ok).toBe(false);
     const claim=await call('campaign.budget.claim',{preflightSupported:true,...ctx,confirmed:true});
     expect(claim.ok).toBe(true);
     const grant=claim.result as any;
@@ -1069,6 +1070,7 @@ describe('capacidades adicionais 3.10.3', () => {
     }
     const claim=await call('listing.browser.claim',{...ctx,preflightSupported:true});expect(claim.ok).toBe(true);
     const grant=claim.result as any;expect(grant.plan).toEqual({name:'Cor',option:'Azul',priceCents:1200,stock:5});
+    expect((await call('control.browser.preflight',{kind:'LISTING',id:grant.id,token:grant.token})).result).toMatchObject({allowed:true});
     expect((await call('listing.browser.claim',{...ctx,preflightSupported:true})).ok).toBe(false);
     expect((await call('listing.browser.result',{id:grant.id,token:grant.token,outcome:'NEEDS_VERIFICATION',message:'Teste'})).ok).toBe(true);
     expect((await call('listing.browser.verify',{accountId,proposalId:proposal.id,observedExternalId:'V1'})).ok).toBe(false);
@@ -1081,6 +1083,7 @@ describe('capacidades adicionais 3.10.3', () => {
     const duplication=await call('listing.browser.claim',{...duplicateCtx,preflightSupported:true});expect(duplication.ok).toBe(true);
     expect((duplication.result as any).plan).toEqual({originalTitle:'Teste'});
     const d=(duplication.result as any);
+    expect((await call('control.browser.preflight',{kind:'LISTING',id:d.id,token:d.token})).result).toMatchObject({allowed:true});
     expect((await call('listing.browser.result',{id:d.id,token:d.token,outcome:'NEEDS_VERIFICATION',message:'Teste',duplicateReceipt:'Anúncio MLB1234567 duplicado com sucesso. Novo anúncio: MLB9876543'})).ok).toBe(true);
     expect((await call('listing.browser.verify',{accountId,proposalId:duplicate.id,observedExternalId:externalListingId})).ok).toBe(false);
     db.db.prepare("UPDATE listing_browser_executions SET created_at=?,updated_at=? WHERE id=?").run('2025-01-08T12:00:00.000Z','2025-01-08T13:00:00.000Z',d.id);
