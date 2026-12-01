@@ -1325,3 +1325,10 @@ it('recupera linhas virtualizadas sem atributos de ID, vinculadas ao grid e aos 
  expect(result.listings.map((x:any)=>x.listingId)).toEqual(['100001','100002','100003']);expect(result.coverageWarnings).toEqual(['COBERTURA_VISUAL_PARCIAL']);expect(grid.scrollTop).toBe(25);
  conflict=true;const partial=await window.MI_DOM.collectVirtualizedListings(root,initial,read,async()=>{});expect(partial.coverageWarnings).toContain('TABELA_VIRTUALIZADA');expect(grid.scrollTop).toBe(25);
 });
+
+
+it('assinatura semântica independe da geometria e não inclui conteúdo comercial',()=>{
+ const worker=readFileSync(join(ext,'service-worker.js'),'utf8');const code=worker.slice(worker.indexOf('function structuralVisionSignature('),worker.indexOf('async function visualContext('));
+ let width=600;const cell=(innerText:string)=>({innerText,getClientRects:()=>[{width} ]});const header={...cell(''),querySelectorAll:()=>[cell('ID do produto'),cell('Preço'),cell('Nome do produto'),cell('R$ 999,99')]};const table={...cell(''),tagName:'TABLE',querySelector:()=>header};const ctx=vm.createContext({document:{querySelectorAll:()=>[table]},getComputedStyle:()=>({visibility:'visible',display:'block'})});vm.runInContext(code,ctx);
+ const before=vm.runInContext('structuralVisionSignature()',ctx);width=1200;expect(vm.runInContext('structuralVisionSignature()',ctx)).toEqual(before);expect(before).toEqual(['TABLE',['ID','PRICE','TITLE','OTHER']]);
+});

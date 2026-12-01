@@ -6,6 +6,7 @@ import { LocalDatabase } from '../src/db/database';
 import { TaskScheduler } from '../src/scheduler/task-scheduler';
 import { SecretStore, hashPassword, loadMachineSecret } from '../src/security/secrets';
 import { GeminiClient } from '../src/ai/gemini-client';
+import {chatProviderTransport,retryAfterDelay,type Credential} from '../src/ai/provider-pool';
 import {renderVisionImage} from '../src/ai/vision-image';
 import { KnowledgeBase } from '../src/ai/knowledge-base';
 import { AutoUpgradeEngine, applyUnifiedDiff, extractTargetPaths, validatePatchSyntax } from '../src/ai/auto-upgrade';
@@ -4205,4 +4206,64 @@ it('aprende perfil semântico com registro real e impede reutilização de recib
  expect((await call('capture.vision.lookup',ctx)).result).toMatchObject({rule});
  expect((await call('capture.vision.learn',{...ctx,rule:'SEMANTIC_TABLE',captureId})).ok).toBe(false);
  expect((await call('capture.vision.learn',{...ctx,layoutHash:'f'.repeat(64),rule,captureId})).ok).toBe(false);
+});
+
+
+const poolInput=(apiKey:string,quotaGroup='default')=>({provider:'gemini',label:'Projeto Gemini',apiKey,quotaGroup,priority:100,text:true,vision:true,inputPrice:0.1,outputPrice:0.4});
+it('rotates independent Gemini projects, pauses shared quota and retains cooldown after restart',async()=>{
+ const secrets=new SecretStore(db,join(dir,'pool-secrets')),calls:string[]=[];
+ const transport=async(req:{apiKey:string})=>{calls.push(req.apiKey);return req.apiKey==='legacy-fixture-key-123456'?{ok:false,status:429,json:{},retryAfterMs:3600000}:{ok:true,status:200,json:{candidates:[{content:{parts:[{text:'ok'}]}}]}};};
+ const c=new GeminiClient(db,secrets,transport);c.setKey('legacy-fixture-key-123456');
+ c.providers.add(poolInput('same-quota-fixture-key-1234'));
+ c.providers.add(poolInput('independent-fixture-key-1234','project-b'));
+ const input={agentKey:'test',model:'gemini-2.5-flash' as const,systemPrompt:'s',userContent:'u'};
+ expect(await c.call(input)).toMatchObject({ok:true});expect(calls).toEqual(['legacy-fixture-key-123456','independent-fixture-key-1234']);
+ expect(await new GeminiClient(db,secrets,transport).call(input)).toMatchObject({ok:true});expect(calls.at(-1)).toBe('independent-fixture-key-1234');
+ expect(c.providers.publicList().find(x=>x.quotaGroup==='default')?.pausedUntil).toBeGreaterThan(Date.now());
+});
+it('no fallback after ambiguous network error or local budget rejection',async()=>{
+ const secrets=new SecretStore(db,join(dir,'pool-no-replay'));let calls=0;
+ const c=new GeminiClient(db,secrets,async()=>{calls++;throw Error('network');});c.setKey('network-fixture-key-12345');c.providers.add(poolInput('second-fixture-key-123456','b'));
+ const i={agentKey:'test',model:'gemini-2.5-flash' as const,systemPrompt:'s',userContent:'u'};
+ expect(await c.call(i)).toMatchObject({ok:false,errorCode:'NETWORK'});expect(calls).toBe(1);
+ expect(await c.call({...i,budget:{maxInputTokens:1},userContent:'long prompt'})).toMatchObject({ok:false,errorCode:'BUDGET_EXCEEDED'});expect(calls).toBe(1);
+});
+it('provider management keeps secrets encrypted and rejects duplicate keys',async()=>{
+ const key='provider-fixture-key-123456789';const input=poolInput(key);
+ const created=await call('ai.providers.add',input);expect(created.ok).toBe(true);const id=(created.result as {id:string}).id;
+ expect((await call('ai.providers.add',input)).ok).toBe(false);
+ const list=await call('ai.providers.list',{});expect(list.ok).toBe(true);expect(JSON.stringify(list)).not.toContain(key);
+ expect(JSON.stringify(db.rows('SELECT * FROM secrets'))).not.toContain(key);expect(JSON.stringify(db.rows('SELECT * FROM audit_log'))).not.toContain(key);
+ expect((await call('ai.providers.toggle',{id,enabled:false,confirmed:true})).ok).toBe(true);expect((await call('ai.providers.remove',{id,confirmed:true})).ok).toBe(true);
+ expect((await call('ai.providers.list',{})).result).toEqual([]);
+});
+it('multimodal transports route fixed endpoints and normalize responses without exposing keys',async()=>{
+ const providers=[['openrouter','https://openrouter.ai/api/v1/chat/completions'],['mistral','https://api.mistral.ai/v1/chat/completions'],['huggingface','https://router.huggingface.co/v1/chat/completions'],['cloudflare','https://api.cloudflare.com/client/v4/accounts/'+'a'.repeat(32)+'/ai/v1/chat/completions']] as const;
+ for(const [provider,url] of providers){
+ const entry:Credential={...poolInput('test-fixture-key-123456'),provider,model:provider==='cloudflare'?'@cf/meta/llama-3.2-11b-vision-instruct':'model:free',enabled:true,id:'id',cloudAccount:'a'.repeat(32)};
+ const fetcher=vi.fn(async()=>new Response(JSON.stringify({choices:[{message:{content:'ok'}}],usage:{prompt_tokens:10,completion_tokens:2}}),{status:200}));
+ const body={systemInstruction:{parts:[{text:'s'}]},contents:[{parts:[{text:'u'},{inlineData:{mimeType:'image/png',data:'abc'}}]}],generationConfig:{temperature:0,maxOutputTokens:16}};
+ const response=await chatProviderTransport(entry,{model:entry.model,apiKey:entry.apiKey,body},fetcher as unknown as typeof fetch);expect(response).toMatchObject({ok:true,json:{candidates:[{content:{parts:[{text:'ok'}]}}]}});
+ expect(fetcher).toHaveBeenCalledWith(url,expect.objectContaining({redirect:'error',body:expect.stringContaining('data:image/png;base64,abc')}));
+ }
+});
+it('text-only credential cannot receive vision; API fallback reaches compatible provider',async()=>{
+ const secrets=new SecretStore(db,join(dir,'pool-vision'));let sent=0;
+ const c=new GeminiClient(db,secrets,async()=>({ok:false,status:429,json:{}}),async(entry,req)=>{sent++;expect(entry.provider).toBe('openrouter');expect(JSON.stringify(req.body)).toContain('inlineData');return {ok:true,status:200,json:{candidates:[{content:{parts:[{text:'TABLE_LAYOUT_CHANGED'}]}}]}};});
+ c.providers.add({...poolInput('only-text-fixture-key-1234'),vision:false});
+ c.providers.add({...poolInput('openrouter-fixture-key-1234'),provider:'openrouter',model:'test/model:free',inputPrice:0,outputPrice:0,text:false});
+ expect(await c.call({agentKey:'capture.vision',model:'gemini-2.5-flash-lite',systemPrompt:'s',userContent:'u',visionPng:renderVisionImage([])})).toMatchObject({ok:true,model:'openrouter:test/model:free'});expect(sent).toBe(1);
+});
+
+
+it('legacy key test does not succeed through another credential and uncertain calls reserve budget',async()=>{
+ const secrets=new SecretStore(db,join(dir,'pool-test-isolation'));const calls:string[]=[];
+ const c=new GeminiClient(db,secrets,async(req)=>{calls.push(req.apiKey);if(req.apiKey==='legacy-isolation-fixture-key')throw Error('timeout');return {ok:true,status:200,json:{candidates:[{content:{parts:[{text:'OK'}]}}]}};});
+ c.providers.add(poolInput('alternate-isolation-fixture-key','b'));
+ expect(await c.testKey()).toMatchObject({ok:false,errorCode:'NO_KEY'});expect(calls).toEqual([]);
+ c.setKey('legacy-isolation-fixture-key');expect(await c.testKey()).toMatchObject({ok:false,errorCode:'NETWORK'});expect(calls).toEqual(['legacy-isolation-fixture-key']);
+ expect(db.rows('SELECT status,error,tokens_out FROM gemini_usage')).toContainEqual({status:'ERROR',error:'NETWORK_COST_UNCERTAIN',tokens_out:8});
+});
+it('Retry-After supports seconds and HTTP-date without infinite cooldown',()=>{
+ const now=Date.parse('2026-12-01T12:00:00Z');expect(retryAfterDelay('120',now)).toBe(120000);expect(retryAfterDelay('Tue, 01 Dec 2026 12:30:00 GMT',now)).toBe(1800000);expect(retryAfterDelay('invalid',now)).toBeUndefined();
 });

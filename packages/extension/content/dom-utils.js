@@ -450,8 +450,8 @@
       const headers=Array.from(header.querySelectorAll('th,[role="columnheader"]'));
       if(headers.length<2||headers.length>40||headers.some(el=>!isVisible(el)||(el.colSpan??1)!==1||(el.rowSpan??1)!==1))continue;
       const columns=pattern=>headers.map((el,i)=>pattern.test(text(el))?i:-1).filter(i=>i>=0);
-      const ids=columns(idPattern),prices=columns(/^(preço|price|preço de venda)$/i),stocks=columns(/^(estoque disponível|available stock|available quantity)$/i);
-      if(ids.length!==1||prices.length!==1||stocks.length>1)continue;
+      const ids=columns(idPattern),prices=columns(/^(preço|price|preço de venda)$/i),stocks=columns(/^(estoque disponível|available stock|available quantity)$/i),titles=columns(/^(título|title|nome do produto|product name)$/i);
+      if(ids.length!==1||prices.length!==1||stocks.length>1||titles.length>1)continue;
       const rows=Array.from(table.querySelectorAll('tbody tr,[role="row"]')).filter(el=>el!==header&&isVisible(el));
       if(!rows.length||rows.length>100)continue;
       const listings=[],indexes=[],seen=new Set(),seenIndexes=new Set();let valid=true;
@@ -465,6 +465,7 @@
         const price=Number(money.replace(/^R\$\s*/,'').replace(/\./g,'').replace(',','.'));
         if(!Number.isFinite(price)||price<0||price>100000000){valid=false;break;}
         const item={listingId:id,price,...(marketplace==='amazon'?{sku:raw}:{})};
+        if(titles.length){const title=text(cells[titles[0]]);if(!title||title.length>2000){valid=false;break;}item.title=title;}
         if(stocks.length){const value=text(cells[stocks[0]]);if(!/^\d{1,9}$/.test(value)){valid=false;break;}item.stockAvailable=Number(value);}
         const indexRaw=row.getAttribute('aria-rowindex');
         if(indexRaw!==null){const index=Number(indexRaw);if(!Number.isInteger(index)||index<1||index>500||seenIndexes.has(index)){valid=false;break;}seenIndexes.add(index);indexes.push({index,id});}

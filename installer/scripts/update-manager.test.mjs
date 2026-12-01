@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { buildManifest, verifyPayload, installUpdate, rollbackUpdate, recoverUpdate } from './update-manager.mjs';
+import { buildManifest, verifyPayload, installUpdate, rollbackUpdate, recoverUpdate, installedBuildDigest } from './update-manager.mjs';
 const hash=p=>createHash('sha256').update(readFileSync(p)).digest('hex');
 function tree(root,version){
   for(const name of ['local-agent/migrations','native-host','extension'])mkdirSync(join(root,name),{recursive:true});
@@ -76,4 +76,15 @@ test('failed recovery keeps a durable startup fence',async t=>{
   await assert.rejects(installUpdate(f),/health failed/);
   assert.equal(JSON.parse(readFileSync(join(f.data,'updates/current.json'),'utf8')).phase,'RECOVERY_REQUIRED');
   assert.equal(existsSync(join(f.data,'update-in-progress.json')),true);
+});
+
+
+test('same-version build requires explicit installed fingerprint and supports rollback',async t=>{
+ const f=fixture(t);tree(f.payload,'3.16.0');writeFileSync(join(f.payload,'local-agent/main.js'),'new revision');
+ const path=join(f.payload,'update-manifest.json');writeFileSync(path,JSON.stringify(buildManifest(f.payload,'3.16.0','b'.repeat(40)),null,2));const expectedDigest=hash(path),expectedInstalledDigest=installedBuildDigest(f.root);
+ await assert.rejects(installUpdate({...f,expectedDigest}),/SHA-256 aprovado/);
+ await assert.rejects(installUpdate({...f,expectedDigest,expectedInstalledDigest:'0'.repeat(64)}),/SHA-256 aprovado/);
+ const result=await installUpdate({...f,expectedDigest,expectedInstalledDigest});assert.equal(result.version,'3.16.0');assert.equal(result.commit,'b'.repeat(40));assert.notEqual(result.buildDigest,expectedInstalledDigest);
+ await assert.rejects(installUpdate({...f,expectedDigest,expectedInstalledDigest:result.buildDigest}),/já instalado/);
+ await rollbackUpdate(f);assert.equal(installedBuildDigest(f.root),expectedInstalledDigest);
 });

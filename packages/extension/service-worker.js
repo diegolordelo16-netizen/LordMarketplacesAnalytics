@@ -1535,15 +1535,33 @@ function visualLayoutGeometry(){
   }
   return out;
 }
+// Stable structure for known semantic tables, independent of viewport size or rendered row count.
+function structuralVisionSignature(){
+ const visible=e=>e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none';
+ const known=[['ID',/^(id do anúncio|id da publicação|listing id|código do anúncio|id do produto|product id|item id|código do produto|sku|seller sku)$/i],['PRICE',/^(preço|price|preço de venda)$/i],['STOCK',/^(estoque disponível|available stock|available quantity)$/i],['TITLE',/^(título|title|nome do produto|product name)$/i]];
+ const tables=[...document.querySelectorAll('table,[role="grid"],[role="table"]')].filter(visible);
+ if(tables.length!==1)return null;
+ const table=tables[0],head=table.querySelector('thead tr,[role="row"]:has([role="columnheader"])');
+ if(!head||!visible(head))return null;
+ const headers=[...head.querySelectorAll('th,[role="columnheader"]')];
+ if(headers.length<2||headers.length>40||headers.some(e=>!visible(e)||(e.colSpan??1)!==1||(e.rowSpan??1)!==1))return null;
+ const roles=headers.map(e=>known.find(([,p])=>p.test(String(e.innerText??e.textContent??'').replace(/\s+/g,' ').trim()))?.[0]??'OTHER');
+ if(roles.filter(x=>x==='ID').length!==1||roles.filter(x=>x==='PRICE').length!==1)return null;
+ return [table.tagName==='TABLE'?'TABLE':'GRID',roles];
+}
 async function visualContext(tabId, requireActive=true){
   const tab=await chrome.tabs.get(tabId),ctx=await navigationPage(tabId);
   if((requireActive&&!tab.active)||!AUTHORIZED_AREA_KINDS.has(ctx.pageKind))throw Error('área comercial de leitura na aba ativa necessária');
   const result=await chrome.scripting.executeScript({target:{tabId},func:visualLayoutGeometry});
   const layout=result[0]?.result;
   if(!Array.isArray(layout))throw Error('estrutura visual indisponível');
+  const structure=(await chrome.scripting.executeScript({target:{tabId},func:structuralVisionSignature}))[0]?.result??null;
   const after=await navigationPage(tabId),current=await chrome.tabs.get(tabId);
   if((requireActive&&!current.active)||current.url!==tab.url||JSON.stringify(after)!==JSON.stringify(ctx))throw Error('aba mudou durante diagnóstico');
-  const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([ctx.route,layout]))))].map(v=>v.toString(16).padStart(2,'0')).join('');
+  const structureAfter=(await chrome.scripting.executeScript({target:{tabId},func:structuralVisionSignature}))[0]?.result??null;
+  if(JSON.stringify(structure)!==JSON.stringify(structureAfter))throw Error('estrutura mudou durante diagnóstico');
+  const identity=structure?['semantic-v1',ctx.route,structure]:[ctx.route,layout];
+  const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(identity))))].map(v=>v.toString(16).padStart(2,'0')).join('');
   return {tabId,windowId:tab.windowId,accountId:ctx.accountId,origin:ctx.origin,pageKind:ctx.pageKind,layoutHash:hash,layout,url:tab.url,filterSignature:ctx.filterSignature};
 }
 async function prepareVisualFallback(tabId, requireActive=true){

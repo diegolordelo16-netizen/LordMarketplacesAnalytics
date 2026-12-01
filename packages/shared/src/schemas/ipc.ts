@@ -219,6 +219,11 @@ export type MainWorldObservation = z.infer<typeof mainWorldObservationSchema>;
 /** Lista de comandos que o MAIN world jamais pode originar. */
 export const PRIVILEGED_COMMANDS = new Set<string>([
   'gemini.setKey',
+  'ai.providers.list',
+  'ai.providers.add',
+  'ai.providers.remove',
+  'ai.providers.toggle',
+  'ai.providers.test',
   'autoupgrade.apply',
   'autoupgrade.rollback',
   'manage_users',
