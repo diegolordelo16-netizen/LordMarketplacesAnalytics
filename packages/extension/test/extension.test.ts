@@ -381,6 +381,9 @@ describe('extensão: classificação de página do Mercado Livre', () => {
     expect(detect('https://www.mercadolivre.com.br/fone/p/MLB123456')).toBe('product_detail');
     expect(detect('https://www.mercadolivre.com.br/items/MLB123456')).toBe('product_detail');
     expect(detect('https://vendedores.mercadolivre.com.br/anuncios')).toBe('seller_listings');
+    expect(detect('https://vendedores.mercadolivre.com.br/anuncios#from=seller-menu')).toBe('seller_listings');
+    expect(detect('https://vendedores.mercadolivre.com.br/anuncios?page=2#seller-menu')).toBe('seller_listings');
+    expect(detect('https://www.mercadolivre.com.br/anuncios#from=seller-menu')).toBe('unknown');
   });
 
   it('captura os anúncios visíveis quando a página é seller_listings', () => {
@@ -417,6 +420,47 @@ describe('extensão: classificação de página do Mercado Livre', () => {
     expect(response?.snapshot?.listings).toHaveLength(1);
     expect(response?.snapshot?.listings?.[0]?.listingId).toBe('MLB123456');
     expect(response?.snapshot?.listings?.[0]?.title).toBe('Fone Bluetooth');
+  });
+
+  it('captura a tabela Publicação/Preço da rota aberta pelo menu do vendedor', () => {
+    let listener: ((message: unknown, sender: unknown, respond: (value: unknown) => void) => unknown) | undefined;
+    const publication = {
+      innerText: 'Capacete modelo A\n#4158544624\nFull: 38 un.',
+      querySelector: () => ({ textContent: 'Capacete modelo A' }),
+    };
+    const price = { innerText: 'R$ 769,90\nem promoção\na R$ 677,51', querySelector: () => null };
+    const makeRow = (cells: unknown[], hidden = false) => ({
+      hidden,
+      getAttribute: () => null,
+      querySelectorAll: (selector: string) => selector.startsWith(':scope') ? cells : [],
+    });
+    const table = {
+      querySelector: () => ({ querySelectorAll: () => ['Publicação', 'Preço'].map(textContent => ({ textContent })) }),
+      querySelectorAll: () => [
+        makeRow([publication, price]),
+        makeRow([publication, price]),
+        makeRow([{ ...publication, innerText: '#4158544625' }, price], true),
+        makeRow([{ ...publication, innerText: 'SKU 4158544626' }, price]),
+      ],
+    };
+    const context = vm.createContext({
+      window: { MI_DOM: {
+        isVisible: (element: { hidden?: boolean } | null) => !!element && !element.hidden,
+        hasChallenge: () => false,
+        extractExternalId: () => null,
+        parseNumberPtBr: (value: string) => Number(value.replace(',', '.')),
+        findValueByLabel: () => null,
+      } },
+      location: { href: 'https://vendedores.mercadolivre.com.br/anuncios#from=seller-menu' },
+      document: { querySelectorAll: (selector: string) => selector.startsWith('table,') ? [table] : [], querySelector: () => null },
+      chrome: { runtime: { onMessage: { addListener: (fn: typeof listener) => { listener = fn; } } } },
+    });
+    vm.runInContext(code, context);
+    let response: any;
+    listener?.({ type: 'MI_CAPTURE_REQUEST' }, {}, (value) => { response = value; });
+    expect(response?.ok).toBe(true);
+    expect(response.snapshot.pageKind).toBe('seller_listings');
+    expect(response.snapshot.listings).toEqual([{ listingId: 'MLB4158544624', title: 'Capacete modelo A', price: 769.9 }]);
   });
 
   it('nenhum tipo devolvido fica fora do contrato de captura', () => {
