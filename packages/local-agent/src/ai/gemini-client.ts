@@ -167,7 +167,9 @@ export class GeminiClient {
       if(!policy.enabled)return {ok:false,errorCode:'BUDGET_EXCEEDED',message:'IA externa desativada pela política.',pauseExternal:true};
       if(task==='workspace.debate'&&policy.model)input={...input,model:policy.model};
       const entries=this.providers.all();
-      const eligible=this.providers.rank(entries.filter(e=>e.enabled&&(!input.credentialId||input.credentialId===e.id)&&(input.visionPng?e.vision:e.text)),task,modality,input.model);
+      const ranked=this.providers.rank(entries.filter(e=>e.enabled&&(!input.credentialId||input.credentialId===e.id)&&(input.visionPng?e.vision:e.text)),task,modality,input.model);
+      const eligible=input.credentialId?ranked:this.providers.optimize(ranked,task,modality,input.model);
+      if(eligible[0]?.id!==ranked[0]?.id)this.providers.event(requestId,task,eligible[0]?.id??null,'COST_OPTIMIZED_QUALIFIED');
       if(!eligible.length){this.providers.event(requestId,task,null,'NO_COMPATIBLE_CREDENTIAL');return {ok:false,errorCode:'NO_KEY',message:'Nenhuma credencial compatível configurada.',pauseExternal:true};}
       const deadline=Date.now()+(input.visionPng?20000:60000);
       let attempts=0,last:GeminiCallResult={ok:false,errorCode:'RATE_LIMIT',message:'Credenciais compatíveis em pausa de cota.',pauseExternal:true};
@@ -284,6 +286,7 @@ export class GeminiClient {
     } catch {
       record(estimatedIn,budget.maxOutputTokens,estimatedCost,'ERROR','NETWORK_COST_UNCERTAIN','NETWORK',true);
       this.providers.recoverNetwork(entry);
+      this.providers.recoveryFailure(entry);
       return {
         ok: false,
         errorCode: 'NETWORK',
@@ -301,6 +304,7 @@ export class GeminiClient {
         status === 429 ? 'RATE_LIMIT' : status===402?'QUOTA':status === 403 || status === 401 ? 'NO_KEY' : 'HTTP_ERROR';
       const uncertain=status>=500||status===408;
       record(estimatedIn, uncertain?budget.maxOutputTokens:0, uncertain?estimatedCost:(estimatedIn / 1_000_000) * price.input, 'ERROR', `HTTP ${status}${uncertain?' COST_UNCERTAIN':''}`,errorCode,true);
+      if(uncertain)this.providers.recoveryFailure(entry);
       return {
         ok: false,
         errorCode,
@@ -318,6 +322,7 @@ export class GeminiClient {
     const text=parts.map(p=>typeof p?.text==='string'?p.text:'').join('');
     if (!text.trim()) {
       record(estimatedIn, budget.maxOutputTokens, estimatedCost, 'EMPTY','COST_UNCERTAIN','EMPTY_RESPONSE',true);
+      this.providers.recoveryFailure(entry);
       return { ok: false, errorCode: 'EMPTY_RESPONSE', message: 'Provedor devolveu resposta vazia ou inválida', pauseExternal: false };
     }
 
