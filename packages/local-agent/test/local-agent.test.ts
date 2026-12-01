@@ -137,6 +137,28 @@ describe('Lord Health — monitoramento contínuo',()=>{
 describe('Growth E13 — preço observado',()=>{
   const accountId='pricing-a',other='pricing-b',listingId='pricing-listing',end='2025-01-15';
   const policy={enabled:true,features:['elasticity','competitivePrice','priceWar','discountWaste'],days:7,maxListings:100,minUnits:10,minVisits:100,minUnitPriceChangePct:5,maxCompetitorAgeDays:7,minRivals:2,rivalDropPct:5,minPriceGapPct:5};
+  it('compara frete conhecido e detecta quedas paralelas de concorrentes aprovados',async()=>{
+    seedImportAccount(accountId);
+    const own=(await call('competitor.ownProduct.upsert',{accountId,marketplace:'mercado_livre',title:'Capacete teste',priceCents:10000,shippingCents:1000})).result as {id:string};
+    const r=await call('competitor.search',{ownProductId:own.id,marketplaces:['mercado_livre'],sourceClass:'A_PRIMARY_UI',discoveryMethod:'BUSCA_ASSISTIDA',candidates:[
+      {marketplace:'mercado_livre',externalId:'MLB1234567',title:'Capacete teste A',url:'https://produto.mercadolivre.com.br/MLB-1234567',priceCents:13000},
+      {marketplace:'mercado_livre',externalId:'MLB1234568',title:'Capacete teste B',url:'https://produto.mercadolivre.com.br/MLB-1234568',priceCents:13000}
+    ]});
+    expect(r.ok).toBe(true);
+    const relations=db.rows<{id:string}>('SELECT id FROM competitor_relations WHERE own_product_id=? ORDER BY id',own.id);
+    expect(relations).toHaveLength(2);
+    db.db.prepare('UPDATE own_products SET price_cents=10000,shipping_cents=1000,updated_at=? WHERE id=?').run('2025-01-14T12:00:00.000Z',own.id);
+    for(const row of relations){
+      expect((await call('competitor.approve',{relationId:row.id})).ok).toBe(true);
+      expect((await call('competitor.monitoring.record',{relationId:row.id,capturedAt:'2025-01-05T12:00:00.000Z',priceCents:13000})).ok).toBe(true);
+      expect((await call('competitor.monitoring.record',{relationId:row.id,capturedAt:'2025-01-12T12:00:00.000Z',priceCents:12000})).ok).toBe(true);
+    }
+    db.db.prepare('UPDATE competitor_monitoring_points SET shipping_cents=1000 WHERE relation_id=? AND captured_at=?').run(relations[0]!.id,'2025-01-12T12:00:00.000Z');
+    expect((await call('growth.pricing.set',{accountId,expectedRevision:null,policy:{...policy,features:['competitivePrice','priceWar']},confirmed:true})).ok).toBe(true);
+    const report=await call('growth.pricing.report',{accountId,end});
+    expect(report.ok).toBe(true);
+    expect(report.result).toMatchObject({comparisons:expect.arrayContaining([expect.objectContaining({status:'LOWER_DECLARED_TOTAL',ownTotalCents:11000,rivalTotalCents:13000}),expect.objectContaining({status:'INSUFFICIENT_EVIDENCE',rivalTotalCents:null})]),parallelDeclines:[{eligible:2,status:'PARALLEL_PRICE_DECLINES',declines:expect.arrayContaining([expect.objectContaining({dropPct:expect.any(Number)})])}]});
+  });
   it('usa janelas capturadas e independentes do Growth anterior e exige evidência de promoção',async()=>{
     seedImportAccount(accountId);seedImportAccount(other);
     const at='2025-01-01T00:00:00.000Z';
