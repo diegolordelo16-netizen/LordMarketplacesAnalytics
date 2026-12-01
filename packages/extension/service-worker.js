@@ -409,8 +409,51 @@ async function ensureAccount(marketplace, accountId, snapshot) {
 }
 
 /** Pede o snapshot ao content script da aba e envia ao serviço. */
+// Both previews and writes use the same locally validated selector profile.
+async function readCaptureWithVision(tabId,info,virtualized=false){
+ const args={type:'MI_CAPTURE_REQUEST',accountId:info.accountId,url:info.url,filterSignature:info.filterSignature,spaPage:info.spaPagination?.page,...(virtualized?{virtualized:true}:{})};
+ const ordinary=await chrome.tabs.sendMessage(tabId,args).catch(()=>null);
+ if(!ordinary?.ok||ordinary.snapshot?.pageKind!=='seller_listings'||ordinary.snapshot.listings?.length)return ordinary;
+ try{
+  const ctx=await prepareVisualFallback(tabId,false);
+  if(!ctx||ctx.accountId!==info.accountId||ctx.url!==info.url||ctx.filterSignature!==info.filterSignature)return ordinary;
+  const visual=await automaticVisualDiagnosis(ctx);
+  if(!['TABLE_LAYOUT_CHANGED','LABELS_CHANGED'].includes(visual?.diagnosis))return ordinary;
+  const profiles=['SEMANTIC_TABLE','SEMANTIC_GRID'];
+  const preferred=profiles.includes(visual.rule)?[visual.rule,...profiles.filter(p=>p!==visual.rule)]:profiles;
+  const matches=[];
+  for(const profile of preferred){
+   const first=await chrome.tabs.sendMessage(tabId,{...args,virtualized:false,visionProfile:profile}).catch(()=>null);
+   if(first?.ok&&first.snapshot?.listings?.length&&first.snapshot.visionProfile===profile)matches.push(profile);
+  }
+  // A native table with role=grid can match both; refuse ambiguous selector profiles.
+  if(matches.length!==1)return ordinary;
+  const profile=matches[0],after=await visualContext(tabId,false);
+  if(after.accountId!==ctx.accountId||after.url!==ctx.url||after.filterSignature!==ctx.filterSignature||after.layoutHash!==ctx.layoutHash)return ordinary;
+  const recovered=await chrome.tabs.sendMessage(tabId,{...args,visionProfile:profile}).catch(()=>null);
+  if(!recovered?.ok||!recovered.snapshot?.listings?.length||recovered.snapshot.visionProfile!==profile)return ordinary;
+  return {...recovered,visionRecovery:{ctx,rule:profile}};
+ }catch{return ordinary;}
+}
 async function captureTabCore(tabId, expected = {}, recovery=null) {
-  const response = await chrome.tabs.sendMessage(tabId, { type: 'MI_CAPTURE_REQUEST', ...(expected.virtualized?{virtualized:true,accountId:expected.accountId,url:expected.url,filterSignature:expected.filterSignature,spaPage:expected.spaPage}:{}) }).catch(() => null);
+  let response;
+  if(expected.visionRecovery){
+    const plan=expected.visionRecovery,ctx=plan.ctx;
+    const current=await visualContext(tabId,false).catch(()=>null);
+    if(!current||current.accountId!==ctx.accountId||current.url!==ctx.url||current.filterSignature!==ctx.filterSignature||current.layoutHash!==ctx.layoutHash)return {ok:false,error:'contexto semântico alterado antes da gravação'};
+    const policy=await callService('capture.vision.lookup',{accountId:ctx.accountId,origin:ctx.origin,pageKind:ctx.pageKind,layoutHash:ctx.layoutHash}).catch(()=>null);
+    if(!policy?.ok||!policy.result?.enabled||!['TABLE_LAYOUT_CHANGED','LABELS_CHANGED'].includes(policy.result.diagnosis))return {ok:false,error:'recuperação semântica não autorizada'};
+    response=await chrome.tabs.sendMessage(tabId,{type:'MI_CAPTURE_REQUEST',visionProfile:plan.rule,accountId:expected.accountId,url:expected.url,filterSignature:expected.filterSignature,spaPage:expected.spaPage,...(expected.virtualized?{virtualized:true}:{})}).catch(()=>null);
+    if(response?.snapshot?.visionProfile!==plan.rule)return {ok:false,error:'perfil semântico mudou antes da gravação'};
+    recovery=plan;
+  }else if(!recovery){
+    const info=await readCapturePageInfo(tabId).catch(()=>null);
+    if(info?.ok&&info.pageKind==='seller_listings'&&!info.loginRequired&&!info.challenge&&!info.coverageWarnings?.includes('FILTRO_NAO_RECONHECIDO')){
+      response=await readCaptureWithVision(tabId,info,Boolean(expected.virtualized));
+      if(response?.visionRecovery)recovery=response.visionRecovery;
+    }
+  }
+  if(!response)response=await chrome.tabs.sendMessage(tabId, { type: 'MI_CAPTURE_REQUEST', ...(expected.virtualized?{virtualized:true,accountId:expected.accountId,url:expected.url,filterSignature:expected.filterSignature,spaPage:expected.spaPage}:{}) }).catch(() => null);
   if (!response || !response.ok) {
     return { ok: false, error: response?.error ?? 'página sem captura disponível' };
   }
@@ -484,6 +527,10 @@ async function captureTabCore(tabId, expected = {}, recovery=null) {
       if (!captureAccepted(voiceResult)) return { ok: false, error: voiceResult.error?.message ?? 'falha ao registrar avaliações/reclamações', res: voiceResult };
       pending.shift();
     }
+    if(recovery&&['SEMANTIC_TABLE','SEMANTIC_GRID'].includes(recovery.rule)&&captureResult?.result?.runId){
+      const ctx=recovery.ctx;
+      await callService('capture.vision.learn',{accountId:ctx.accountId,origin:ctx.origin,pageKind:ctx.pageKind,layoutHash:ctx.layoutHash,rule:recovery.rule,captureId:captureResult.result.runId}).catch(()=>null);
+    }
     return { ok: true, res: captureResult, voice: voiceResult, snapshot };
   } catch (err) {
     try { await enqueue(pending); }
@@ -502,7 +549,7 @@ async function captureTab(tabId,expected={}){
    const visual=await automaticVisualDiagnosis(ctx);
    captured.visual=visual;
    if(!visual?.diagnosis||expected.virtualized||expected.spaRecordIds!==undefined||expected.listingFingerprint!==undefined||expected.excludedListingIds)return captured;
-   const rule=visual.rule??(visual.diagnosis==='EMPTY_OR_LOADING'?'RETRY_DOM':(['TABLE_LAYOUT_CHANGED','LABELS_CHANGED'].includes(visual.diagnosis)&&ctx.pageKind==='seller_listings'?'EXPLICIT_LISTING_TABLE':null));
+   const rule=(['EXPLICIT_LISTING_TABLE','RETRY_DOM'].includes(visual.rule)?visual.rule:null)??(visual.diagnosis==='EMPTY_OR_LOADING'?'RETRY_DOM':(['TABLE_LAYOUT_CHANGED','LABELS_CHANGED'].includes(visual.diagnosis)&&ctx.pageKind==='seller_listings'?'EXPLICIT_LISTING_TABLE':null));
    if(!rule)return captured;
    const check=await visualContext(tabId,false);
    if(check.accountId!==ctx.accountId||check.url!==ctx.url||check.filterSignature!==ctx.filterSignature||check.layoutHash!==ctx.layoutHash)return captured;
@@ -727,7 +774,7 @@ async function captureListingPages(sourceTabId, requestedMaxPages = 5,options={}
   try{
     let expectedPage=initialInfo.spaPagination?.page,previousFingerprint=null;
     for(let index=0;index<totalLimit;index++){
-      let info,preview,fingerprint,stable=false,reapplied=false;
+      let info,preview,fingerprint,visionRecovery=null,stable=false,reapplied=false;
       // Wait until page marker and rendered listing identities agree twice.
       for(let attempt=0;attempt<12;attempt++){
         info=await readCapturePageInfo(temporary.id);
@@ -743,8 +790,9 @@ async function captureListingPages(sourceTabId, requestedMaxPages = 5,options={}
           await new Promise(resolve=>setTimeout(resolve,400));continue;
         }
         if(expectedPage!==undefined&&info.spaPagination?.page!==expectedPage){await new Promise(resolve=>setTimeout(resolve,400));continue;}
-        const response=await chrome.tabs.sendMessage(temporary.id,{type:'MI_CAPTURE_REQUEST'}).catch(()=>null);
+        const response=await readCaptureWithVision(temporary.id,info,false);
         preview=response?.ok?response.snapshot:null;
+        visionRecovery=response?.visionRecovery??null;
         const ids=(preview?.listings??[]).map(row=>String(row.listingId));
         const candidate=JSON.stringify(ids.sort());
         if(preview?.accountId!==info.accountId||preview?.url!==info.url||preview?.filterSignature!==info.filterSignature||!ids.length||candidate===previousFingerprint||new Set(ids).size!==ids.length){await new Promise(resolve=>setTimeout(resolve,400));continue;}
@@ -768,7 +816,7 @@ async function captureListingPages(sourceTabId, requestedMaxPages = 5,options={}
         if(!await persist())break;
         const canonicalUrl=new URL(info.url);canonicalUrl.searchParams.sort();canonicalUrl.hash='';
         const captureKey=options.logicalBatchId?await digest(JSON.stringify([options.logicalBatchId,info.accountId,canonicalUrl.href,info.spaPagination?.page??null,info.filterSignature])):undefined;
-        const captured=await captureTab(temporary.id,{accountId:info.accountId,url:info.url,filterSignature:info.filterSignature,spaPage:info.spaPagination?.page,listingFingerprint:fingerprint,virtualized:true,excludedListingIds:seenIds,...(captureKey?{captureKey,bindPageIdentity:true}:{})});
+        const captured=await captureTab(temporary.id,{accountId:info.accountId,url:info.url,filterSignature:info.filterSignature,spaPage:info.spaPagination?.page,listingFingerprint:fingerprint,virtualized:true,excludedListingIds:seenIds,...(visionRecovery?{visionRecovery}:{}),...(captureKey?{captureKey,bindPageIdentity:true}:{})});
         const observedIds=(captured.snapshot?.listings??preview.listings).map(row=>String(row.listingId));
         pages[index]={...base,ok:Boolean(captured.ok),listingIds:observedIds,listings:observedIds.length,error:captured.error,coverageWarnings:captured.snapshot?.coverageWarnings??info.coverageWarnings};
         if(!await persist())break;
@@ -776,7 +824,7 @@ async function captureListingPages(sourceTabId, requestedMaxPages = 5,options={}
         observedIds.forEach(id=>seenIds.add(id));
       }
       seenPages.add(key);previousFingerprint=fingerprint;
-      if(pages[index].coverageWarnings?.length){stoppedReason='cobertura parcial da interface; corrija a origem e inicie novo lote';break;}
+      if(pages[index].coverageWarnings?.some(w=>w!=='COBERTURA_VISUAL_PARCIAL')){stoppedReason='cobertura parcial da interface; corrija a origem e inicie novo lote';break;}
       if(info.nextPageUrl){
         const next=normalizeAuthorizedAreaUrl(info.nextPageUrl,origin,marketplace);
         if(!next||next.pathname!==new URL(info.url).pathname||filterQuery(next.href)!==filterQuery(info.url)||next.href===info.url){stoppedReason='link de próxima página ou filtro divergente';break;}
@@ -790,7 +838,7 @@ async function captureListingPages(sourceTabId, requestedMaxPages = 5,options={}
         if(!moved?.ok){stoppedReason='controle de paginação não confirmado';break;}
         expectedPage=info.spaPagination.page+1;
       }else{
-        complete=index+1===pages.length&&!info.paginationUnsupported;
+        complete=index+1===pages.length&&!info.paginationUnsupported&&!pages.some(p=>p.coverageWarnings?.length);
         stoppedReason=complete?'fim dos controles de paginação reconhecidos':'paginação não reconhecida; revisão manual necessária';
         break;
       }
@@ -1059,11 +1107,12 @@ async function captureAuthorizedAreas(sourceTabId, requestedMaxPages = 8, option
         const digest=async value=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value)))].map(v=>v.toString(16).padStart(2,'0')).join('');
         const contextOk=s=>s?.ok&&s.marketplace===marketplace&&s.accountId===expectedAccountId&&s.pageKind===info.pageKind&&s.url===info.url&&s.filterSignature===info.filterSignature&&!s.loginRequired&&!s.challenge&&!s.coverageWarnings?.includes('FILTRO_NAO_RECONHECIDO')&&s.spaPagination?.page===expectedPage;
         for(let step=0;step<500;step++){
-          let fingerprint=null,ids=null,stable=false,summary=null;
+          let fingerprint=null,ids=null,stable=false,summary=null,visionRecovery=null;
           for(let attempt=0;attempt<12;attempt++){
             state=await readCapturePageInfo(temporary.id);
             if(!contextOk(state)){stoppedReason='conta, filtros ou marcador SPA divergentes';break;}
-            const response=await chrome.tabs.sendMessage(temporary.id,{type:'MI_CAPTURE_REQUEST',...(state.coverageWarnings?.includes('TABELA_VIRTUALIZADA')?{virtualized:true,accountId:expectedAccountId,url:state.url,filterSignature:state.filterSignature,spaPage:expectedPage}:{})}).catch(()=>null);
+            const response=await readCaptureWithVision(temporary.id,state,Boolean(state.coverageWarnings?.includes('TABELA_VIRTUALIZADA')));
+            visionRecovery=response?.visionRecovery??null;
             const snap=response?.ok?response.snapshot:null;
             ids=spaRecordIds(snap);
             if(!ids||snap.marketplace!==marketplace||snap.accountId!==expectedAccountId||snap.pageKind!==info.pageKind||snap.url!==info.url||snap.filterSignature!==info.filterSignature||snap.spaPage!==expectedPage){fingerprint=null;await new Promise(resolve=>setTimeout(resolve,400));continue;}
@@ -1088,13 +1137,15 @@ async function captureAuthorizedAreas(sourceTabId, requestedMaxPages = 8, option
             pages[position]=base;
             if(!await persistProgress()){failed=true;break;}
             const captureKey=options.logicalBatchId?await digest(JSON.stringify([options.logicalBatchId,expectedAccountId,item.key,expectedPage])):undefined;
-            const captured=await captureTab(temporary.id,{accountId:expectedAccountId,url:info.url,pageKind:info.pageKind,filterSignature:info.filterSignature,spaPage:expectedPage,spaRecordIds:fingerprint,spaFingerprint:hash,virtualized:Boolean(state.coverageWarnings?.includes('TABELA_VIRTUALIZADA')),skipAreaTotals:step>0,...(captureKey?{captureKey}:{})});
+            const captured=await captureTab(temporary.id,{accountId:expectedAccountId,url:info.url,pageKind:info.pageKind,filterSignature:info.filterSignature,spaPage:expectedPage,spaRecordIds:fingerprint,spaFingerprint:hash,virtualized:Boolean(state.coverageWarnings?.includes('TABELA_VIRTUALIZADA')),...(visionRecovery?{visionRecovery}:{}),skipAreaTotals:step>0,...(captureKey?{captureKey}:{})});
             pages[position]={...base,ok:Boolean(captured.ok),queued:Boolean(captured.queued),error:captured.ok?undefined:captured.error,coverageWarnings:captured.snapshot?.coverageWarnings??state.coverageWarnings};
             if(!await persistProgress()){failed=true;break;}
             if(!captured.ok){stoppedReason='captura SPA não confirmada';failed=true;break;}
           }
           ids.forEach(id=>observedIds.add(id));
-          if(pages.find(p=>keyOf(new URL(p.url))===item.key&&p.spaPage===expectedPage)?.coverageWarnings?.length){unsupportedLinks=true;stoppedReason='cobertura SPA parcial';failed=true;break;}
+          const warnings=pages.find(p=>keyOf(new URL(p.url))===item.key&&p.spaPage===expectedPage)?.coverageWarnings??[];
+          if(warnings.length)unsupportedLinks=true;
+          if(warnings.some(w=>w!=='COBERTURA_VISUAL_PARCIAL')){stoppedReason='cobertura SPA parcial';failed=true;break;}
           if(!state.spaPagination.canAdvance){finished=true;break;}
           if(pages.length>=maxPages&&!history.some(p=>p.spaPage===expectedPage+1)){stoppedReason='limite de páginas SPA atingido';failed=true;break;}
           const moved=await chrome.tabs.sendMessage(temporary.id,{type:'MI_CAPTURE_ADVANCE_SPA',reactive:true,pageKind:info.pageKind,accountId:expectedAccountId,url:info.url,filterSignature:info.filterSignature,page:expectedPage}).catch(()=>null);
