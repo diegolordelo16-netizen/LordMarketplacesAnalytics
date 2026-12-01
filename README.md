@@ -83,3 +83,11 @@ Administração > Saúde de conexão e descoberta automática de modelos. O oper
 - Histórico de catálogos com status, latência, modelo configurado e número de modelos gratuitos; retenção de 90 dias, até 20 mil registros. O painel mantém a distinção de disponibilidade inferida das chamadas reais.
 - Workspace valida afirmações numéricas estruturadas por ID de snapshot e chave exata; hipótese, ausência e divergência permanecem explícitas. Texto livre não é verificado. Correções categorizadas pelo próprio usuário e loja influenciam prompts posteriores, sem executar instruções arbitrárias. A compactação preserva valores e descarta snapshots sem métricas.
 - Validação automatizada não substitui testes com credenciais reais; disponibilidade do catálogo não comprova disponibilidade de cada modelo nem gratuidade efetiva.
+
+### 4.0.5 — Confiabilidade, benchmark e comparação de IA
+
+- Benchmark manual de inferência por credencial/modelo configurado, aritmética, extração, ausência de dados ou visão estrutural; 1–3 repetições com dados sintéticos e orçamento existente. Gemini principal permite escolher um dos três modelos internos. Não comprova qualidade em produção.
+- Workspace: comparação explícita de 2–3 credenciais de texto com a mesma evidência e pergunta, sem fallback entre selecionadas. Resultados e divergências por usuário/loja. Concordância não é verificação. Falhas incertas interrompem a comparação. Custo apresentado para respostas recebidas; reservas incertas continuam no orçamento.
+- Feedback detalhado: nota local redigida e referências numéricas confirmadas contra snapshot da sessão. Somente referências ainda válidas nos snapshots atuais e categorias fixas influenciam prompts posteriores. Não envia nota livre nem retreina pesos de modelos.
+- Roteamento ponderado opt-in: qualidade 60%, custo 20%, velocidade 20%; pesos editáveis somam 100. Mantém prioridades explícitas e permissões. Janela de 30 dias por credencial/revisão, tarefa, modalidade e modelo; mínimo de avaliações configurado. Pontuação heurística, não probabilidade calibrada; custos estimados.
+- Homologação de APIs e fluxos comerciais reais permanece necessária.
