@@ -264,7 +264,7 @@ async function discoverAccounts(scan){
  try{
   const r=await call('capture.discoverSellerTabs',{marketplace:$('discover-market').value,scan});
   if(!r?.ok){out.textContent=r?.error?.message||'Falha na descoberta.';return;}
-  out.textContent=(r.result.outcomes??[]).map(o=>(MP_LABEL[o.marketplace]||o.marketplace)+' · '+(o.accountHandle?o.accountHandle+' · ':'')+o.status+(o.message?' — '+o.message:'')).join(' | ')||'Nenhuma loja detectada.';
+  out.textContent=(r.result.outcomes??[]).map(o=>(MP_LABEL[o.marketplace]||o.marketplace)+' · '+(o.accountHandle?o.accountHandle+' · ':'')+o.status+(o.officialSellerId?' · ID vendedor '+o.officialSellerId:'')+(o.message?' — '+o.message:'')).join(' | ')||'Nenhuma loja detectada.';
   await loadSyncAccounts();await loadRecentSyncBatches();
  }finally{buttons.forEach(b=>b.disabled=false);}
 }
