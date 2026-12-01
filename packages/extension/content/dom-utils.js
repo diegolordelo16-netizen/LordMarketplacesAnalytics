@@ -440,7 +440,8 @@
     const idPattern=idPatterns[marketplace];if(!idPattern)return null;
     const idFrom=raw=>marketplace==='mercado_livre'?(/^MLB-?\d{5,14}$/i.test(raw)?raw.toUpperCase().replace('-',''):null):marketplace==='shopee'?(/^\d{5,20}$/.test(raw)?raw:null):(/^[A-Za-z0-9_.-]{1,100}$/.test(raw)?'SKU:'+raw:null);
     const text=el=>String(el.innerText??el.textContent??'').replace(/\s+/g,' ').trim();
-    const tables=Array.from(root.querySelectorAll(profile==='SEMANTIC_TABLE'?'table':'[role="grid"],[role="table"]')).filter(isVisible);
+    const selector=profile==='SEMANTIC_TABLE'?'table':'[role="grid"],[role="table"]';
+    const tables=(root.matches?.(selector)?[root]:Array.from(root.querySelectorAll(selector))).filter(isVisible);
     if(tables.length>20)return null;
     const candidates=[];
     for(const table of tables){
@@ -499,6 +500,10 @@
         if(snap.accountId!==initial.accountId||snap.marketplace!==initial.marketplace||snap.visionProfile!==initial.visionProfile||snap.url!==initial.url||snap.filterSignature!==initial.filterSignature||snap.pageKind!==initial.pageKind||snap.spaPage!==initial.spaPage||snap.coverageWarnings?.includes('FILTRO_NAO_RECONHECIDO'))throw Error('conta, página ou filtros mudaram durante a rolagem');
         if(Number(grid.getAttribute('aria-rowcount'))!==total){valid=false;break;}
         const local=new Map((snap.listings??[]).map(row=>[String(row.listingId),row]));
+        if(snap.visionProfile){
+          const scoped=semanticListingRows(grid,snap.marketplace,snap.visionProfile);
+          if(!scoped||JSON.stringify(scoped.listings)!==JSON.stringify(snap.listings)||JSON.stringify(scoped.indexes)!==JSON.stringify(snap.visionRows)){valid=false;break;}
+        }
         for(const row of grid.querySelectorAll('[aria-rowindex]')){
           if(!isVisible(row))continue;
           const idx=Number(row.getAttribute('aria-rowindex'));
