@@ -1290,7 +1290,7 @@ export class LocalService {
         const current=gemini.providers.all().find(x=>x.id===i.id&&x.enabled);
         if(!current||gemini.providers.revision(current)!==revision)break;
         this.audit(auth,'AI_BENCHMARK_ATTEMPT','secrets',i.id,'STARTED',undefined,{runId,task:i.task,iteration:n+1});
-        const res=await gemini.call({credentialId:i.id,agentKey:'benchmark.'+i.task,model:i.legacyModel??'gemini-2.5-flash-lite',systemPrompt:'Responda somente a saída solicitada. Teste sintético sem dados comerciais.',userContent:i.task==='vision'?'Identifique o retângulo como TABLE.':syntheticCases[i.task].prompt,...(i.task==='vision'?{visionPng:renderVisionImage([{kind:'TABLE',x:10,y:10,w:80,h:80}])}:{}),temperature:0,budget:{maxOutputTokens:16},qualityCheck:text=>benchmarkQuality(i.task,text)});
+        const res=await gemini.call({credentialId:i.id,agentKey:'benchmark.'+i.task,model:i.legacyModel??'gemini-2.5-flash-lite',systemPrompt:'Responda somente a saída solicitada. Teste sintético sem dados comerciais.',userContent:i.task==='vision'?'Classifique a geometria: TABLE para tabela ou CHART para gráfico.':syntheticCases[i.task].prompt,...(i.task==='vision'?{visionPng:renderVisionImage([{kind:'TABLE',x:10,y:10,w:80,h:80}])}:{}),temperature:0,budget:{maxOutputTokens:16},qualityCheck:text=>benchmarkQuality(i.task,text)});
         const row=res.ok?{ok:true,model:res.model,quality:res.quality,latencyMs:res.latencyMs,costUsd:res.costUsd,tokensIn:res.tokensIn,tokensOut:res.tokensOut}:{ok:false,error:res.errorCode};
         rows.push(row);this.audit(auth,'AI_BENCHMARK_RESULT','secrets',i.id,res.ok&&res.quality==='VALID'?'OK':'FAILED',undefined,{runId,task:i.task,...row});
         if(!res.ok)break;
