@@ -1,6 +1,6 @@
-# Marketplace Intelligence & Autonomous Operations — 3.24.4 candidata
+# Marketplace Intelligence & Autonomous Operations — 3.24.5 candidata
 
-Plataforma Local First para inteligência e operação de marketplaces. A candidata 3.24.4 acrescenta afinidade de compra baseada em cestas declaradas por pedido, com suporte, confiança, lift e simulação de margem de kits. Atualize a extensão junto com o serviço: a publicação assistida exige o novo protocolo de revalidação. Consulte [Growth](docs/LORD-GROWTH-ROADMAP.md) e [Control Center](docs/LORD-GROWTH-CONTROL-CENTER.md). A entrega A/B continua incremental.
+Plataforma Local First para inteligência e operação de marketplaces. A candidata 3.24.5 acrescenta identificação de lacunas de sortimento por pesquisa de demanda e mapeamento explícito de categorias e atributos do catálogo local. Atualize a extensão junto com o serviço: a publicação assistida exige o novo protocolo de revalidação. Consulte [Growth](docs/LORD-GROWTH-ROADMAP.md) e [Control Center](docs/LORD-GROWTH-CONTROL-CENTER.md). A entrega A/B continua incremental.
 
 ## Instalação e operação
 
