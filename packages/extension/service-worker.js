@@ -605,6 +605,7 @@ async function captureTabCore(tabId, expected = {}, recovery=null) {
     payload: { accountId: payload.accountId, sourceClass: 'A_PRIMARY_UI', items: customerVoice, captureKey, sourceUrl: payload.url, filterSignature:payload.filterSignature, ...(expected.spaFingerprint?{capturePageIdentity:expected.spaFingerprint}:{}) },
     account, queuedAt: now,
   });
+  const receiptMethods=pending.map(item=>item.method);
   // Persist before any IPC write: a terminated MV3 worker leaves a recoverable outbox.
   try{await enqueue(pending);}catch(error){return {ok:false,error:error.message,snapshot};}
   try {
@@ -612,13 +613,13 @@ async function captureTabCore(tabId, expected = {}, recovery=null) {
     let captureResult = null;
     if (payload.listings.length || payload.accountMetrics || payload.details.length || payload.chartPoints.length) {
       captureResult = await callService('capture.ingest', payload);
-      if (!captureAccepted(captureResult)) return { ok: false, queued:true,error: captureResult.error?.message ?? captureResult.result?.errors?.[0] ?? 'falha no serviço', res: captureResult };
+      if (!captureAccepted(captureResult)) return { ok: false, queued:true,captureKey,receiptMethods,error: captureResult.error?.message ?? captureResult.result?.errors?.[0] ?? 'falha no serviço', res: captureResult };
       await acknowledgeCapture(pending.shift());
     }
     let voiceResult = null;
     if (customerVoice.length) {
       voiceResult = await callService('voc.ingestBatch', { accountId: payload.accountId, sourceClass: 'A_PRIMARY_UI', items: customerVoice, captureKey, sourceUrl: payload.url, filterSignature:payload.filterSignature, ...(expected.spaFingerprint?{capturePageIdentity:expected.spaFingerprint}:{}) });
-      if (!captureAccepted(voiceResult)) return { ok: false, queued:true,error: voiceResult.error?.message ?? 'falha ao registrar avaliações/reclamações', res: voiceResult };
+      if (!captureAccepted(voiceResult)) return { ok: false, queued:true,captureKey,receiptMethods,error: voiceResult.error?.message ?? 'falha ao registrar avaliações/reclamações', res: voiceResult };
       await acknowledgeCapture(pending.shift());
     }
     if(recovery&&['SEMANTIC_TABLE','SEMANTIC_GRID'].includes(recovery.rule)&&captureResult?.result?.runId){
@@ -628,7 +629,7 @@ async function captureTabCore(tabId, expected = {}, recovery=null) {
     }
     return { ok: true, res: captureResult, voice: voiceResult, snapshot,...(response.visual?{visual:response.visual}:{}) };
   } catch (err) {
-    return { ok: false, queued: true, error: err.message, snapshot };
+    return { ok: false, queued: true, captureKey,receiptMethods,error: err.message, snapshot };
   }
 }
 
@@ -2392,6 +2393,22 @@ async function browserAgentTick(){
   const url=j.current,origin=new URL(url).origin;
   const interruptedPlan=j.planPending===url;
   if(interruptedPlan){j.planPending=null;browserAgentLog(s,'PLAN_UNKNOWN',origin);await browserAgentSave(s);}
+  if(j.pendingReceipt){
+   const p=j.pendingReceipt;
+   if(p.url!==url||p.accountId!==j.accountId||j.captureStarted!==url||Date.now()-p.at>30*60000){await finish('PAUSED','CAPTURE_UNCERTAIN');return;}
+   try{
+    await browserAgentEvent(j,'CHECK',origin);
+    if(!browserAgentUrl(url,s.sites,j.seeds.includes(url)||(j.explore===true&&(j.discovered??[]).includes(url)))||!await browserAgentPermission(origin)){await finish('PAUSED','PERMISSION_REVOKED');return;}
+    const receipt=await callService('capture.receipt.status',{accountId:j.accountId,origin,url,filterSignature:p.filterSignature,captureKey:p.captureKey,methods:p.methods});
+    if(!receipt?.ok||receipt.result?.ok!==true||receipt.result.complete!==true)return;
+    await browserAgentEvent(j,'CAPTURE',origin);
+    const record=j.results.find(r=>r.url===url&&r.state==='CAPTURE_PENDING');
+    if(record)record.state='CAPTURED';else j.results.push({url,state:'CAPTURED'});
+    j.seen.push(url);
+    j.pendingReceipt=null;j.captureStarted=null;j.current=null;j.tabProgress=null;j.strategy=null;j.attempts=0;
+    browserAgentLog(s,'CAPTURE_RECONCILED',origin);await browserAgentSave(s);return;
+   }catch{return;}
+  }
   if(j.captureStarted===url){await finish('PAUSED','CAPTURE_UNCERTAIN');return;}
   let readOnlyFailure=false;
   try{
@@ -2494,11 +2511,20 @@ async function browserAgentTick(){
      // Persist uncertain-write marker; never re-run an ambiguous capture after worker death.
      if(j.captureStarted===url){await finish('PAUSED','CAPTURE_UNCERTAIN');return;}
      j.captureStarted=url;await browserAgentSave(s);
-     const result=await captureTab(tab.id,{accountId:j.accountId,url:info.url,pageKind:info.pageKind,filterSignature:info.filterSignature});
+     const captureKey=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([j.id,j.accountId,url,info.pageKind,info.filterSignature??'']))))].map(v=>v.toString(16).padStart(2,'0')).join('');
+     const result=await captureTab(tab.id,{accountId:j.accountId,url:info.url,pageKind:info.pageKind,filterSignature:info.filterSignature,captureKey});
      state=result.ok?'CAPTURED':result.queued?'CAPTURE_PENDING':'NO_DATA';
      if(result.ok&&Array.isArray(result.visual?.visualRoutes))visualRoutes=result.visual.visualRoutes.filter(u=>browserAgentUrl(u,s.sites,true)).slice(0,50);
      await browserAgentEvent(j,result.ok?'CAPTURE':result.queued?'CAPTURE_PENDING':'UNKNOWN',origin);
-     if(result.queued){j.results.push({url,state:'CAPTURE_PENDING',tabCaptures:progress.results});await finish('PAUSED','CAPTURE_UNCERTAIN');return;}
+     if(result.queued){
+      j.results.push({url,state:'CAPTURE_PENDING',tabCaptures:progress.results});
+      if(result.captureKey!==captureKey||typeof info.filterSignature!=='string'||!Array.isArray(result.receiptMethods)||result.receiptMethods.length<1||result.receiptMethods.length>2||new Set(result.receiptMethods).size!==result.receiptMethods.length||result.receiptMethods.some(m=>!['capture.ingest','voc.ingestBatch'].includes(m))){await finish('PAUSED','CAPTURE_UNCERTAIN');return;}
+      j.pendingReceipt={url,accountId:j.accountId,filterSignature:info.filterSignature,captureKey,methods:result.receiptMethods,at:Date.now()};
+      if(j.explore===true)j.discovered=[...new Set([...(j.discovered??[]),...(inspected.navigationLinks??[]).map(u=>browserAgentUrl(u,s.sites,true)).filter(Boolean)])].slice(0,2000);
+      j.queue=browserAgentPlan([...j.queue,...inspected.links,...(inspected.navigationLinks??[])],s.sites,[...j.seen,url],j.goal,s.memory.filter(m=>m.accountId===j.accountId),j.custom,null,j.explore===true?j.discovered:[]);
+      for(const seed of j.seeds)if(seed!==url&&!j.seen.includes(seed)&&!j.queue.includes(seed))j.queue.unshift(seed);
+      await browserAgentClose(j);browserAgentLog(s,'WAITING_RECEIPT',origin);await browserAgentSave(s);return;
+     }
     }else{state='UNKNOWN';await browserAgentEvent(j,'UNKNOWN',origin);}
    }
    const previous=s.memory.find(m=>m.url===url&&m.accountId===j.accountId);
