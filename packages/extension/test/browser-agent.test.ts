@@ -142,3 +142,46 @@ describe('reversible analytical tab exploration',()=>{
   await f.api.browserAgentTick!();expect(f.control.readTabCalls).toBe(0);
  });
 });
+
+describe('read-only route inspection in isolated DOM',()=>{
+ function element(attrs:Record<string,string>={},overrides:Record<string,any>={}):any{
+  return {tagName:'BUTTON',textContent:'Relatórios',type:'button',children:[],disabled:false,form:null,
+   getBoundingClientRect:()=>({width:100,height:30}),getClientRects:()=>[{}],
+   getAttribute:(k:string)=>attrs[k]??null,hasAttribute:(k:string)=>k in attrs,
+   matches:(selector:string)=>selector.includes('button'),closest:(selector:string)=>selector.includes('nav,aside')?{}:null,
+   querySelector:()=>null,querySelectorAll:()=>[],...overrides};
+ }
+ function inspect(nodes:any[],forms:any[]){
+  const context={URL,location:new URL(origin+'/sales'),innerWidth:1200,innerHeight:800,getComputedStyle:()=>({visibility:'visible',display:'block'}),
+   document:{querySelector:()=>null,querySelectorAll:(selector:string)=>selector==='[data-href],[data-url],[data-route]'?nodes:selector==='form[method="get" i]'?forms:[]}};
+  return runInNewContext(code+'\nbrowserAgentInspect(false,false,0,[],false,true)',context);
+ }
+ it('reads observed button targets without clicking or admitting foreign or action-labelled targets',()=>{
+  const forbid=()=>{throw Error('no click expected');};
+  const result=inspect([
+   element({'data-route':'#/analytics'},{click:forbid}),
+   element({'data-href':'/insights-center'},{click:forbid}),
+   element({'data-url':'https://other.com/sales'},{click:forbid}),
+   element({'data-url':'/reports'},{textContent:'Excluir',click:forbid}),
+   element({'data-url':'/reports','data-route':'/sales'},{click:forbid})
+  ],[]);
+  expect(result.navigationLinks).toEqual([origin+'/sales#/analytics',origin+'/insights-center']);
+ });
+ it('builds bounded GET report filter variants without submitting the form or reading unsupported fields',()=>{
+  const select=element({}, {name:'period',value:'7d',type:'select-one',matches:(s:string)=>s.includes('select:not([multiple])'),options:[{value:'7d',textContent:'7 dias'},{value:'30d',textContent:'30 dias'},{value:'delete',textContent:'Excluir'}]});
+  const form=element({action:'/sales'},{elements:[select],submit:()=>{throw Error('no submit expected');}});
+  const unsupported=element({action:'/sales'},{elements:[element({}, {name:'token',value:'secret',type:'text'})]});
+  expect(inspect([], [form,unsupported]).navigationLinks).toEqual([origin+'/sales?period=7d',origin+'/sales?period=30d']);
+ });
+ it('explores and restores an explicitly linked ARIA tab',async()=>{
+  let selected='a';const clicked:string[]=[];
+  const aPanel=element({'aria-labelledby':'a'},{matches:(s:string)=>s==='[role="tabpanel"]',getClientRects:()=>selected==='a'?[{}]:[]});
+  const bPanel=element({'aria-labelledby':'b'},{matches:(s:string)=>s==='[role="tabpanel"]',getClientRects:()=>selected==='b'?[{}]:[],querySelectorAll:()=>[element({}, {href:origin+'/reports'})]});
+  const group=element();
+  function tab(id:string,panelId:string){return element({}, {id,getAttribute:(k:string)=>k==='aria-controls'?panelId:k==='aria-selected'?String(selected===id):null,closest:(s:string)=>s==='[role="tablist"]'?group:null,matches:(s:string)=>s==='button',click:()=>{selected=id;clicked.push(id);}});}
+  const a=tab('a','pa'),b=tab('b','pb');group.querySelectorAll=()=>[a,b];
+  const context={URL,location:new URL(root),getComputedStyle:()=>({visibility:'visible'}),setTimeout:(f:()=>void)=>f(),document:{querySelector:()=>null,querySelectorAll:()=>[group],getElementById:(id:string)=>id==='pa'?aPanel:bPanel}};
+  const result=await runInNewContext(code+'\nbrowserAgentReadTab('+JSON.stringify(root)+',[])',context);
+  expect(result).toMatchObject({ok:true,opened:true,key:'b',links:[origin+'/reports']});expect(clicked).toEqual(['b','a']);expect(selected).toBe('a');
+ });
+});
