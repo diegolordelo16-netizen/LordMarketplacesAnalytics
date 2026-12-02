@@ -707,3 +707,23 @@ test('prévia semântica integrada percorre duas páginas SPA, mantém aviso par
   const result=await vm.runInContext('captureListingPages(1,5)',ctx);
   assert.equal(result.pagesSucceeded,2);assert.equal(result.totalListings,2);assert.equal(result.complete,false);assert.equal(result.unsupportedLinks,true);assert.equal(closed,true);assert.deepEqual(captures.map(x=>x.visionRecovery.rule),['SEMANTIC_GRID','SEMANTIC_GRID']);
 });
+
+test('diretório do dashboard contém todas as telas registradas, sem duplicar a visão executiva', () => {
+  const registry = dashboard.slice(dashboard.indexOf('const VIEWS = {'), dashboard.indexOf('function renderNav()'));
+  const ctx = vm.createContext({ esc: String });
+  for (const [, name] of registry.matchAll(/render:\s*(view\w+)/g)) ctx[name] = () => '';
+  vm.runInContext(registry, ctx);
+  const ids = vm.runInContext('Object.keys(VIEWS).filter(key => key !== "exec").sort()', ctx);
+  const markup = vm.runInContext('renderWorkspaceDirectory()', ctx);
+  const found = [...markup.matchAll(/data-view="([^"]+)"/g)].map(match => match[1]).sort();
+  assert.deepEqual(found, Array.from(ids));
+  assert.ok(dashboard.includes('${renderWorkspaceDirectory()}'));
+  vm.runInContext('VIEWS.futureModule = { label: "Novo", icon: "+", render: () => "" }', ctx);
+  assert.match(vm.runInContext('renderWorkspaceDirectory()', ctx), /data-view="futureModule"/);
+});
+
+test('atalho de pesquisa reutiliza a busca e abre o menu em telas estreitas', () => {
+  assert.ok(dashboard.includes("search.focus();"));
+  assert.ok(dashboard.includes("search.select();"));
+  assert.ok(dashboard.includes("event.key.toLowerCase() === 'k'"));
+});

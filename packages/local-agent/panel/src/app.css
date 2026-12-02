@@ -674,3 +674,41 @@ tbody tr:hover { background: var(--surface-2); }
 
 /* 4.0 — account discovery summary, consistent with the existing dashboard */
 .account-overview{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:12px;margin:4px 0 16px}.account-overview>div{border:1px solid var(--line);border-radius:12px;background:var(--surface-2);padding:14px 16px;display:grid;gap:3px}.account-overview span{font-size:12px;color:var(--muted)}.account-overview strong{font-size:26px;line-height:1.2;color:var(--text);font-variant-numeric:tabular-nums}.card details>summary{cursor:pointer;font-weight:600}.card details[open]>summary{margin-bottom:12px}button:focus-visible,select:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+
+/* Lord Design System — first visual pass, existing semantics preserved. */
+:root {
+  --radius: 14px;
+  --shadow: 0 1px 2px rgba(16,24,40,.035), 0 5px 18px rgba(25,43,96,.045);
+  --shadow-lg: 0 8px 28px rgba(25,43,96,.10);
+  --lord-motion: 160ms cubic-bezier(.2,.7,.3,1);
+}
+.topbar { background: var(--surface); }
+@supports (backdrop-filter: blur(12px)) {
+  .topbar { background: color-mix(in srgb, var(--surface) 90%, transparent); backdrop-filter: blur(12px); }
+}
+.view { max-width: 1840px; }
+.btn { min-height: 36px; border-radius: 10px; transition: background var(--lord-motion), border-color var(--lord-motion), box-shadow var(--lord-motion), transform var(--lord-motion); }
+.btn.tiny { min-height: 28px; }
+.btn.primary { background: linear-gradient(135deg,#364cc3,#4b45b8); border-color: #364cc3; }
+.btn.primary:hover:not(:disabled) { background: #2d3eaa; }
+.btn:not(:disabled):active, .exec-shortcut:active { transform: translateY(1px); }
+.kpi .v { font-variant-numeric: tabular-nums; }
+.exec-shortcut, .kpi-drill { transition: border-color var(--lord-motion), box-shadow var(--lord-motion), transform var(--lord-motion), background var(--lord-motion); }
+.exec-shortcut:hover, .kpi-drill:hover { box-shadow: var(--shadow-lg); }
+.workspace-directory > header { flex-wrap: wrap; }
+.workspace-directory > header p { margin-top: 4px; }
+.workspace-groups { display: grid; gap: 8px; padding: 12px 16px 16px; }
+.workspace-group { min-width: 0; border: 1px solid var(--line); border-radius: 11px; background: var(--surface-2); }
+.workspace-group > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 14px; min-height: 46px; cursor: pointer; list-style: none; font-weight: 650; }
+.workspace-group > summary::-webkit-details-marker { display: none; }
+.workspace-group > summary::before { content: '›'; font-size: 20px; line-height: 1; color: var(--brand); transform-origin: center; transition: transform var(--lord-motion); }
+.workspace-group[open] > summary::before { transform: rotate(90deg); }
+.workspace-count { margin-left: auto; color: var(--muted); font-size: 11px; font-weight: 500; }
+.workspace-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,210px),1fr)); gap: 8px; padding: 0 10px 10px; }
+.workspace-module { min-width: 0; min-height: 64px; }
+.workspace-module > span:nth-child(2) { min-width: 0; overflow-wrap: anywhere; }
+.workspace-module .exec-shortcut-arrow { flex: none; }
+@media (prefers-reduced-motion: reduce) {
+  .btn, .exec-shortcut, .kpi-drill, .workspace-group > summary::before { transition: none; }
+  .btn:not(:disabled):active, .exec-shortcut:active, .kpi-drill:hover { transform: none; }
+}

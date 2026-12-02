@@ -422,6 +422,8 @@ async function viewExec() {
         </button>`).join('')}</div>
       </section>
 
+      ${renderWorkspaceDirectory()}
+
       <details class="card exec-details">
         <summary>Mais indicadores <span>Lucro, estoque, Ads e pós-venda</span></summary>
         <div class="exec-kpi-grid exec-kpi-extra">
@@ -2301,12 +2303,36 @@ const NAV_GROUPS = [
   ['Automação e sistema', ['agents', 'observedLearning', 'controlCenter', 'systemHealth', 'prestart', 'media', 'users', 'admin']],
 ];
 
+
+function workspaceGroups() {
+  const seen = new Set();
+  const groups = [['Painel', PRIMARY_VIEWS], ...NAV_GROUPS].map(([label, keys]) => [label, keys.filter(key => {
+    if (!Object.hasOwn(VIEWS, key) || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  })]);
+  const remaining = Object.keys(VIEWS).filter(key => !seen.has(key));
+  if (remaining.length) groups.push(['Outros módulos', remaining]);
+  return groups.filter(([, keys]) => keys.length);
+}
+
+function renderWorkspaceDirectory() {
+  const groups = workspaceGroups().map(([label, keys]) => [label, keys.filter(key => key !== 'exec')]).filter(([, keys]) => keys.length);
+  const count = groups.reduce((sum, [, keys]) => sum + keys.length, 0);
+  const cards = groups.map(([label, keys]) => `<details class="workspace-group">
+    <summary><span>${esc(label)}</span><span class="workspace-count">${keys.length} módulos</span></summary>
+    <div class="workspace-grid">${keys.map(key => `<button type="button" class="exec-shortcut workspace-module" data-act="nav" data-view="${esc(key)}"><span class="exec-metric-icon blue" aria-hidden="true">${esc(VIEWS[key].icon)}</span><span><strong>${esc(VIEWS[key].label)}</strong><small>Abrir módulo</small></span><span class="exec-shortcut-arrow" aria-hidden="true">→</span></button>`).join('')}</div>
+  </details>`).join('');
+  return `<section class="card workspace-directory" aria-labelledby="workspace-directory-title">
+    <header><div><h2 id="workspace-directory-title">Todos os módulos</h2><p class="muted small">${count} telas disponíveis na navegação · expanda uma categoria para explorar.</p></div></header>
+    <div class="workspace-groups">${cards}</div>
+  </section>`;
+}
+
 function renderNav() {
   const nav = $('#nav');
   const openGroups = new Set(Array.from(nav.querySelectorAll('details[open]'), group => group.dataset.group));
-  const grouped = new Set([...PRIMARY_VIEWS, ...NAV_GROUPS.flatMap(([, keys]) => keys)]);
-  const ungrouped = Object.keys(VIEWS).filter(key => !grouped.has(key));
-  const groups = ungrouped.length ? [...NAV_GROUPS, ['Outros módulos', ungrouped]] : NAV_GROUPS;
+  const groups = workspaceGroups().slice(1);
   const item = key => {
     const view = VIEWS[key];
     const active = state.view === key;
@@ -4514,6 +4540,13 @@ async function boot() {
   const menu = $('.nav-toggle');
   menu.addEventListener('click', () => menu.setAttribute('aria-expanded', menu.getAttribute('aria-expanded') === 'false' ? 'true' : 'false'));
   document.addEventListener('keydown', event => {
+    if (!event.isComposing && !event.altKey && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+      event.preventDefault();
+      if (window.matchMedia('(max-width: 920px)').matches) menu.setAttribute('aria-expanded', 'true');
+      search.focus();
+      search.select();
+      return;
+    }
     if (event.key === 'Escape' && menu.getAttribute('aria-expanded') === 'true') {
       menu.setAttribute('aria-expanded', 'false');
       menu.focus();

@@ -1,0 +1,73 @@
+# Lord Analytics — evolução UI/UX, fase 1
+
+Base: master 9e2d9a725df57f9389ca012eabf852b797c820ac, versão 4.1.2. PR #75 permanece independente.
+
+## Inventário inicial: telas registradas (57)
+
+- `controlCenter`
+- `systemHealth`
+- `growthOpportunities`
+- `marketResearch`
+- `pricingAnalytics`
+- `adsIntelligence`
+- `contentIntelligence`
+- `portfolioMatrix`
+- `regionalIntelligence`
+- `expansionIntelligence`
+- `supplierIntelligence`
+- `cohorts`
+- `repeatPurchase`
+- `predictiveHealth`
+- `immobilizedCapital`
+- `reputationIntelligence`
+- `freightIntelligence`
+- `seasonality`
+- `competitiveBenchmark`
+- `commercialStrength`
+- `buyBox`
+- `shareSearch`
+- `searchSimulator`
+- `launchIntelligence`
+- `strategyMemory`
+- `commercialGoals`
+- `digitalSimulator`
+- `lifecycle`
+- `assortment`
+- `kitAffinity`
+- `stockCapital`
+- `skuForecast`
+- `revenueRadar`
+- `exec`
+- `prestart`
+- `browserSync`
+- `listings`
+- `finance`
+- `ads`
+- `profitability`
+- `inventory`
+- `productOperations`
+- `keywords`
+- `market`
+- `competition`
+- `pricing`
+- `voc`
+- `growth`
+- `agents`
+- `observedLearning`
+- `tasks`
+- `connectors`
+- `accounts`
+- `compare`
+- `media`
+- `users`
+- `admin`
+
+O diretório usa o mesmo registro e as mesmas ações de navegação. Não amplia permissões nem garante que todas as operações de backend tenham interface. Mantém os seis atalhos executivos existentes. A visão executiva é o próprio dashboard e não aparece como atalho para si mesma.
+
+## Critérios e limites
+
+- Visual inicial compartilhado em CSS sem alterar contratos IPC, armazenamento ou permissões.
+- Diretório por categoria e atalho Ctrl/Cmd+K para busca já existente.
+- Teste de regressão cobre equivalência entre registro e diretório e inclusão automática de telas futuras.
+- A CI precisa confirmar build, testes e instalador. Teste visual em navegador e matriz backend/IPC → interface → permissão ainda pendentes.
+- Temas, persistência por usuário, widgets configuráveis, gráficos adicionais, monitoramento, auditoria de cada operação, versão final e publicação estão fora deste primeiro incremento.
