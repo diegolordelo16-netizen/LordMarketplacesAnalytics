@@ -211,6 +211,7 @@ async function pingPrestart(extra={}){
 async function pingPrestartOnce(extra = {}) {
   let port=0;
   const fail=async(code)=>{
+    if(heartbeatStatus.code!==code||heartbeatStatus.port!==port)console.warn('[heartbeat]',code,'porta',port);
     heartbeatStatus={ok:false,code,port,receivedAt:null};
     await recordDiagnostic('DISCONNECTED');
     return false;
@@ -284,7 +285,6 @@ void chrome.alarms.get('mi.heartbeat').then((alarm) => {
     if (!alarm) chrome.alarms.create('mi.flush', { periodInMinutes: 5 });
   });
 });
-void pingPrestart();
 
 chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
   if (info.status !== 'complete' || !tab?.url) return;
@@ -2912,3 +2912,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   })();
   return true;
 });
+
+// Start after port, native probe and all other lexical bindings are initialized.
+void pingPrestart();
