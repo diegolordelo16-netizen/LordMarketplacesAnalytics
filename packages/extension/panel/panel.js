@@ -4,8 +4,46 @@
  */
 const $ = (id) => document.getElementById(id);
 
+
+function installSectionNavigation() {
+  const search = $('section-search'), choice = $('section-choice'), go = $('section-go'), count = $('section-count');
+  if (!search || !choice || !go || !count) return;
+  const sections = Array.from(document.querySelectorAll('body > section.card')).map((section,index) => {
+    const heading = section.querySelector('h2');
+    if (!heading) return null;
+    heading.tabIndex = -1;
+    return { section, heading, key:String(index), label:heading.textContent.trim(), terms:[...section.querySelectorAll('label,button')].map(el=>el.textContent).join(' ') };
+  }).filter(Boolean);
+  const normalize = value => String(value).normalize('NFD').replace(/\p{M}/gu,'').toLocaleLowerCase('pt-BR');
+  function rebuild() {
+    const terms = normalize(search.value).trim().split(/\s+/).filter(Boolean);
+    const current = choice.value;
+    const matches = sections.filter(item=>!item.section.hidden && terms.every(term=>normalize(item.label+' '+item.terms).includes(term)));
+    choice.replaceChildren(...matches.map(item=>{const option=document.createElement('option');option.value=item.key;option.textContent=item.label;return option;}));
+    if(matches.some(item=>item.key===current))choice.value=current;
+    go.disabled=!matches.length;
+    count.textContent=matches.length+' '+(matches.length===1?'seção disponível':'seções disponíveis');
+  }
+  function jump() {
+    const item=sections.find(item=>item.key===choice.value&&!item.section.hidden);
+    if(!item)return;
+    item.heading.focus({preventScroll:true});
+    item.section.scrollIntoView({block:'start',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
+  }
+  search.addEventListener('input',rebuild);
+  search.addEventListener('keydown',event=>{if(event.key==='Enter'&&!go.disabled){event.preventDefault();jump();}else if(event.key==='Escape'){search.value='';rebuild();}});
+  go.addEventListener('click',jump);
+  document.addEventListener('keydown',event=>{if(!event.isComposing&&!event.altKey&&(event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='k'){event.preventDefault();search.focus();search.select();}});
+  const observer=new MutationObserver(rebuild);
+  for(const item of sections)observer.observe(item.section,{attributes:true,attributeFilter:['hidden']});
+  rebuild();
+}
+
+document.addEventListener('DOMContentLoaded',installSectionNavigation);
+
 const MP_LABEL = { mercado_livre: 'Mercado Livre', shopee: 'Shopee', amazon: 'Amazon', tiktok_shop: 'TikTok Shop' };
 let currentRole = null;
+let uiThemeToken = '';
 
 const KIND_LABEL = {
   listing_public: 'anúncio público',
@@ -82,6 +120,13 @@ async function pingOnce(){
  const res=token?await call('auth.session',{token}):null;
  const authenticated=res?.ok===true&&res.result?.ok===true;
  currentRole=authenticated?res.result?.role??null:null;
+ if(!authenticated){uiThemeToken='';delete document.documentElement.dataset.lordTheme;}
+ else if(token!==uiThemeToken){
+   uiThemeToken=token;delete document.documentElement.dataset.lordTheme;
+   void call('ui.preferences.get',{}).then(pref=>{
+     if(uiThemeToken===token&&pref?.ok&&['light','dark','auto'].includes(pref.result?.theme))document.documentElement.dataset.lordTheme=pref.result.theme;
+   }).catch(()=>{});
+ }
  const admin=$('user-admin');
  if(admin){admin.hidden=currentRole!=='super_admin';if(currentRole==='super_admin')void loadUsers();}
  mark('http',diag?.http?.authenticated?'ok':diag?.http?.ok?'warn':'bad',diag?.http?.authenticated?'autenticado':diag?.http?.ok?'sessão recusada':'sem resposta');

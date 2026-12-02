@@ -88,3 +88,8 @@ O diretório usa o mesmo registro e as mesmas ações de navegação. Não ampli
 - Gráficos da série histórica em linha, área, barras e tabela; exportação JSON dos valores observados no recorte e dados ausentes preservados. Não preenche lacunas.
 - Matriz inicial de 408 métodos IPC com permissão declarada e referências literais nas superfícies de interface. Não comprova acesso funcional, uso indireto ou autorização efetiva.
 - Correções nas fixtures de concorrência de renderização (troca de loja) e destino das recomendações.
+
+## Incremento 5
+- Extensão com busca das seções, seleção, navegação por teclado e Ctrl/Cmd+K; seções ocultas por permissão não entram no índice. Identidade Lord Analytics e leitura do tema autenticado ao abrir a extensão.
+- Teste de persistência ampliado para dois usuários reais no SQLite; não repete escrita de preferências quando o token muda.
+- Validação visual e todos os jobs da CI continuam obrigatórios antes do merge.

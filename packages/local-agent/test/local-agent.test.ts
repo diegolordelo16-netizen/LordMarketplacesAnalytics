@@ -4528,5 +4528,14 @@ describe('Dashboard preferences — isolated authenticated persistence',()=>{
     expect((await call('settings.set',{key:saved!.key,value:{}})).ok).toBe(false);
     expect(Object.keys((await call('settings.get')).result as object)).not.toContain(saved!.key);
     expect((await call('ui.preferences.get',{userId:'other'})).ok).toBe(false);
+    expect((await call('user.upsert',{email:'viewer@local.test',displayName:'Viewer',role:'visualizador',password:'senha-viewer-123'})).ok).toBe(true);
+    const second=await call('auth.login',{email:'viewer@local.test',password:'senha-viewer-123'},false);
+    const secondToken=(second.result as {token:string}).token;
+    const secondCall=(method:string,payload:unknown)=>service.handle({id:'second',protocolVersion:1,method,payload,token:secondToken});
+    expect((await secondCall('ui.preferences.get',{})).result).toBeNull();
+    const different={...prefs,theme:'light',favorites:['agents']};
+    expect((await secondCall('ui.preferences.set',different)).ok).toBe(true);
+    expect((await secondCall('ui.preferences.get',{})).result).toEqual(different);
+    expect((await call('ui.preferences.get',{})).result).toEqual(prefs);
   });
 });

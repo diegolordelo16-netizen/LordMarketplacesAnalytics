@@ -162,6 +162,11 @@ async function api(method, payload = {}) {
     const fresh = await recoverToken();
     if (fresh && fresh !== state.token) {
       state.token = fresh;
+      // Never replay a personal preference write under a different session.
+      dashboardPrefs = normalizeDashboardPrefs(null);
+      dashboardPrefsAvailable = false; dashboardPrefsDirty = false; recentViews = [];
+      applyDashboardTheme();
+      if (method === 'ui.preferences.set') throw Error('Sessão mudou. Recarregue o painel antes de salvar preferências.');
       res = await call(fresh);
     }
   }
