@@ -106,6 +106,9 @@ export const TABLE_SPECS: TableSpec[] = [
   { name: 'typing_profiles', purpose: 'configuração de teclado virtual por editor', scope: ['marketplace'], retention: 'permanente' },
 
   // ---------------------------------------------------------------- IA & governança
+  { name: 'director_policies', purpose: 'objetivos pessoais por loja, revisão opt-in', scope: ['user_id','account_id'], retention: 'permanente' },
+  { name: 'director_plans', purpose: 'planos locais de recomendação e recibos idempotentes', scope: ['user_id','account_id'], retention: 'permanente' },
+  { name: 'director_plan_steps', purpose: 'etapas locais dependentes e evidência de execução', scope: ['plan_id','listing_id'], retention: 'permanente' },
   { name: 'agent_runs', purpose: 'execução de agente com orçamento e resultado', scope: ['account_id'], retention: '365 dias' },
   { name: 'agent_evidence', purpose: 'evidências citadas por recomendação', scope: ['agent_run_id'], retention: '365 dias' },
   { name: 'agent_recommendations', purpose: 'recomendação com contrato de 10 campos', scope: ['agent_run_id'], retention: 'permanente' },

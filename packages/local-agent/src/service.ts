@@ -1,4 +1,5 @@
 import { captureIdentity } from './capture/receipt';
+import {directorScopeSchema,directorSetSchema,directorCreateSchema,directorPlanSchema,directorStepSchema,getDirectorPolicy,setDirectorPolicy,createDirectorPlan,listDirectorPlans,getDirectorPlan,executeDirectorStep,cancelDirectorPlan} from './ai/director-plans';
 /**
  * Serviço local: registro de métodos IPC, autenticação/perfis, auditoria e ciclo de vida.
  * Exposto por Named Pipe no Windows (host nativo) e por HTTP local no painel do desktop.
@@ -132,6 +133,13 @@ type Handler = (payload: unknown, auth: AuthContext | null) => unknown | Promise
  * significa acesso livre: o dispatcher nega por padrão.
  */
 const METHOD_PERMISSION: Record<string, Permission> = {
+  'director.policy.get': 'view_reports',
+  'director.policy.set': 'use_gemini_workspace',
+  'director.plan.create': 'use_gemini_workspace',
+  'director.plan.list': 'view_reports',
+  'director.plan.get': 'view_reports',
+  'director.plan.step': 'use_gemini_workspace',
+  'director.plan.cancel': 'use_gemini_workspace',
   'control.emergency.get': 'view_reports',
   'control.emergency.set': 'execute_task',
   'control.user.get': 'manage_users',
@@ -6091,7 +6099,7 @@ export class LocalService {
     });
 
     // ------------------------------------------------------------ agentes
-    this.register('analysis.run', (payload, auth) => db.transaction(() => {
+    const runObservedAnalysis=(payload:unknown,auth:AuthContext|null)=>db.transaction(() => {
       const i = z.object({ mode: z.enum(['RAPIDA','PADRAO','FORENSE','360']), accountId: z.string().optional(), listingId: z.string().optional(), catalogProductId: z.string().optional(), days: z.number().int().min(1).max(365).default(30),agents:z.array(z.enum(AGENT_KEYS)).min(1).max(14).optional(),offset:z.number().int().min(0).max(1000000).default(0),limit:z.number().int().min(1).max(300).optional() }).refine((value) => !(value.listingId && value.catalogProductId), 'selecione anúncio ou produto, não ambos').parse(payload);
       if(i.accountId&&!db.row('SELECT id FROM accounts WHERE id=? AND is_active=1',i.accountId))throw Error('conta ativa não encontrada');
       const selected: AgentKey[] = i.agents?[...new Set(i.agents)]:i.mode === 'RAPIDA' ? ['finance','inventory','ads','conversion_cro'] : i.mode === 'PADRAO' ? ['seo_demand','ads','competition','conversion_cro','finance','inventory','content_postpurchase','pricing_offer'] : [...AGENT_KEYS];
@@ -6170,7 +6178,27 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
       });
       this.audit(auth, 'ANALYSIS_RUN', 'analysis', null, 'OK', `${i.mode}: ${analyses.length} anúncios`);
       return { ok: true, mode: i.mode, scope: i.catalogProductId ? 'catalog_product' : i.listingId ? 'listing' : i.accountId ? 'account' : 'all_accounts', catalogProductId: i.catalogProductId ?? null, agents: selected, listingCount: analyses.length, totalMatched: listingRows.length, truncated, limit: requestedLimit,offset,nextOffset:truncated?offset+targets.length:null,analyses };
-    }));
+    });
+    this.register('analysis.run',runObservedAnalysis);
+    const directorActor=(auth:AuthContext|null)=>{
+      if(!auth||auth.technicalExecutor)throw Error('sessão de usuário necessária');
+      return auth;
+    };
+    this.register('director.policy.get',(payload,auth)=>getDirectorPolicy(db,directorActor(auth),directorScopeSchema.parse(payload).accountId));
+    this.register('director.policy.set',(payload,auth)=>setDirectorPolicy(db,directorActor(auth),directorSetSchema.parse(payload)));
+    this.register('director.plan.create',(payload,auth)=>createDirectorPlan(db,directorActor(auth),directorCreateSchema.parse(payload)));
+    this.register('director.plan.list',(payload,auth)=>listDirectorPlans(db,directorActor(auth),directorScopeSchema.parse(payload).accountId));
+    this.register('director.plan.get',(payload,auth)=>getDirectorPlan(db,directorActor(auth),directorPlanSchema.parse(payload)));
+    this.register('director.plan.step',(payload,auth)=>{
+      const actor=directorActor(auth);
+      return executeDirectorStep(db,actor,directorStepSchema.parse(payload),request=>{
+        if(this.readEmergency().paused||!this.permitted(actor,'use_gemini_workspace'))throw Error('execução suspensa ou revogada');
+        const records=scopeRecords(db),scope=resolveOperationScope(request.accountId,request.listingId);
+        if(request.agents.some(agentKey=>effectiveScope(records,{...scope,agentKey}).rule.denied.includes('AGENT')))throw Error('especialista bloqueado pela política vigente');
+        return runObservedAnalysis({mode:'360',...request},actor);
+      });
+    });
+    this.register('director.plan.cancel',(payload,auth)=>cancelDirectorPlan(db,directorActor(auth),directorPlanSchema.extend({confirmed:z.literal(true)}).strict().parse(payload)));
 
     this.register('agent.run', (payload, auth) => {
       const schema = z.object({

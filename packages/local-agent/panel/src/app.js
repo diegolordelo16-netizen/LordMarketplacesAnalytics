@@ -224,7 +224,7 @@ async function api(method, payload = {}) {
       dashboardPrefs = normalizeDashboardPrefs(null);
       dashboardPrefsAvailable = false; dashboardPrefsDirty = false; recentViews = []; state.allowedMethods=null;
       applyDashboardTheme();
-      if (['ui.preferences.set','agent.opportunity.classify','agent.feedback'].includes(method)) throw Error('Sessão mudou. Recarregue o painel antes de repetir a ação.');
+      if ((['ui.preferences.set','agent.opportunity.classify','agent.feedback'].includes(method)||method.startsWith('director.'))) throw Error('Sessão mudou. Recarregue o painel antes de repetir a ação.');
       res = await call(fresh);
     }
   }
@@ -1006,7 +1006,7 @@ async function viewObservedLearning(){
  return card('Aprendizado observacional por loja','<p>Resultados informados e medidos; não demonstram causalidade nem autorizam alterações. Quando habilitado, o Director suspende a sugestão final se houver histórico desfavorável suficiente da mesma ação.</p><div id="learning-editor" data-account="'+esc(accountId)+'" data-revision="'+esc(config.revision||'')+'"><label><input id="learning-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar aprendizado observacional</label><div class="form-grid">'+LEARNING_FIELDS.map(([k,t])=>'<label>'+esc(t)+'<input type="number" id="learning-'+k+'" value="'+esc(p[k])+'"></label>').join('')+'</div>'+LEARNING_SOURCES.map(s=>'<label><input type="checkbox" data-learning-source="'+s+'" '+(p.sources.includes(s)?'checked':'')+'> '+esc(s)+'</label>').join('')+'<button class="btn" data-act="learning-save">Salvar política</button></div><p>Estado: '+esc(report.status)+' · Grupos: '+num(report.totalGroups)+' · Observações excluídas: '+num(report.excluded)+'</p>'+table(['Agente','Estratégia','Observações','Positivas','Desfavoráveis','% observado','Classificação'],report.groups.map(g=>'<tr><td>'+esc(g.agentKey)+'</td><td>'+esc(g.action)+'</td><td>'+num(g.observations)+'</td><td>'+num(g.successes)+'</td><td>'+num(g.failures)+'</td><td>'+num(g.observedSuccessPct,1)+'%</td><td>'+esc(g.status)+'</td></tr>'),'Sem observações elegíveis.')+'<p class="muted small">Até 100 grupos exibidos. Último feedback por recomendação; amostras não somadas. Taxa observada não é probabilidade de sucesso.</p>');
 }
 function applyAgentActionPermissions(host) {
-  const actions={'agent-run':'analysis.run','agent-all':'analysis.run','analysis-run':'analysis.run','debate':'agent.workspace.ask','agent-feedback':'agent.feedback','opportunity-classify':'agent.opportunity.classify','agent-feedback-implemented':'agent.feedback','lord-rollback-preview':'task.rollbackPlan','lord-competitor-add':'competitor.upsert','lord-competitor-history':'competitor.timeline','task-add':'task.create','task-create-filtered':'task.createByFilter','task-run':'task.runNow','task-approve-publish':'task.approvePublish','task-rollback':'task.rollbackPrepare','task-recover-draft':'task.recoverDraft','task-pause':'task.pause','task-resume':'task.resume','task-skip':'task.skipItem','task-cancel':'task.cancel'};
+  const actions={'director-save':'director.policy.set','director-create':'director.plan.create','director-step':'director.plan.step','director-detail':'director.plan.get','director-cancel':'director.plan.cancel','agent-run':'analysis.run','agent-all':'analysis.run','analysis-run':'analysis.run','debate':'agent.workspace.ask','agent-feedback':'agent.feedback','opportunity-classify':'agent.opportunity.classify','agent-feedback-implemented':'agent.feedback','lord-rollback-preview':'task.rollbackPlan','lord-competitor-add':'competitor.upsert','lord-competitor-history':'competitor.timeline','task-add':'task.create','task-create-filtered':'task.createByFilter','task-run':'task.runNow','task-approve-publish':'task.approvePublish','task-rollback':'task.rollbackPrepare','task-recover-draft':'task.recoverDraft','task-pause':'task.pause','task-resume':'task.resume','task-skip':'task.skipItem','task-cancel':'task.cancel'};
   for(const button of host.querySelectorAll('[data-act]')){
     const method=actions[button.dataset.act];
     if(!method||!Array.isArray(state.allowedMethods)||state.allowedMethods.includes(method))continue;
@@ -1034,6 +1034,28 @@ function agentCommandSummary(runs,budget,memory,recommendations,models,learning,
   ];
   return card('Central de inteligência artificial','<div class="lord-ai-summary">'+items.map(([label,value,detail])=>'<div class="kpi"><span class="l">'+esc(label)+'</span><span class="v">'+esc(value)+'</span><span class="muted small">'+esc(detail)+'</span></div>').join('')+'</div><div class="actions"><button class="btn" data-act="nav" data-view="admin">APIs e limites</button><button class="btn" data-act="nav" data-view="observedLearning">Aprendizado</button><button class="btn" data-act="nav" data-view="browserSync">Navegação e recuperação</button><button class="btn" data-act="nav" data-view="tasks">Fila de tarefas</button></div>'+ (failures.length?'<p class="muted small" role="status">Consultas indisponíveis: '+esc(failures.join(' · '))+'. Ausente não significa zero.</p>':''));
 }
+const directorGoals=[['PROFIT','Lucro'],['MARGIN','Margem'],['CONVERSION','Conversão'],['STOCK','Estoque'],['ACQUISITION','Aquisição'],['SEO','SEO'],['GROWTH','Crescimento']];
+function directorMarkup(config,plans,allowed){
+ if(!config)return card('Lord Director AI','<p class="muted">Selecione uma loja ativa e verificada para configurar os objetivos pessoais.</p>');
+ const cfg=config.policy;
+ return card('Lord Director AI',`
+  <p class="muted small">Planos de análise local. Nenhuma publicação, alteração de preço ou chamada externa automática. Cada etapa usa as evidências disponíveis e os limites vigentes.</p>
+  <div id="director-config" data-account="${esc(state.accountId)}" data-revision="${esc(config.revision||'')}">
+   <label><input type="checkbox" id="director-enabled" ${cfg.enabled?'checked':''}> Ativar Director nesta loja</label>
+   <div class="form-grid">${directorGoals.map(([goal,label])=>{const item=cfg.objectives.find(x=>x.goal===goal);return '<div><label><input type="checkbox" data-director-goal="'+goal+'" '+(item?'checked':'')+'> '+label+'</label><label>Peso '+label+' <input type="number" min="1" max="100" data-director-weight="'+goal+'" value="'+(item?.weight??50)+'"></label></div>';}).join('')}</div>
+   <label>Máximo de especialistas <input type="number" id="director-max" min="1" max="14" value="${cfg.maxSpecialists}"></label>
+   <div class="actions"><button type="button" class="btn primary" data-act="director-save">Salvar política</button></div>
+   <div class="form-row"><label>IDs internos de anúncios (até 10, separados por vírgula)<input id="director-listings"></label><label>Janela em dias<input type="number" id="director-days" min="1" max="365" value="30"></label><button type="button" class="btn" data-act="director-create" ${cfg.enabled&&config.revision?'':'disabled'}>Criar plano</button></div>
+  </div>
+  ${Array.isArray(plans)?table(['Plano / data','Estado','Etapas / dependências','Controle'],plans.map(plan=>{const next=plan.steps.find(step=>step.status==='PENDING');return '<tr><td>'+esc(plan.id.slice(0,8))+' · '+dt(plan.createdAt)+'</td><td>'+esc(plan.status)+'</td><td>'+plan.steps.map(step=>'<div>'+esc(step.listingId)+' · '+esc(step.status)+(step.dependsOn?' · após etapa '+step.position:'')+'</div>').join('')+'</td><td><div class="actions"><button type="button" class="btn tiny" data-act="director-detail" data-id="'+esc(plan.id)+'">Evidências</button>'+(plan.status==='PENDING'&&next?'<button type="button" class="btn tiny" data-act="director-step" data-id="'+esc(plan.id)+'" data-step="'+esc(next.id)+'">Executar próxima</button><button type="button" class="btn tiny" data-act="director-cancel" data-id="'+esc(plan.id)+'">Cancelar</button>':'')+'</div></td></tr>'; }),'Nenhum plano pessoal nesta loja.'):'<p>Histórico indisponível.</p>'}
+  <div id="director-detail" class="out" aria-live="polite"></div>`);
+}
+function directorAccount(){
+ const accountId=$('#director-config')?.dataset.account;
+ if(!accountId||accountId!==state.accountId)throw Error('Loja mudou; recarregue.');
+ return accountId;
+}
+
 async function viewAgents() {
   const failures=[];
   const read=(name,promise)=>promise.catch(error=>{failures.push(name+': '+error.message);return null;});
@@ -1055,6 +1077,9 @@ async function viewAgents() {
     read('Tarefas e progresso',api('task.list',{accountId:state.accountId||undefined})),
     read('Eventos pessoais de navegação',api('browser.agent.status',{limit:50}))
   ]);
+  const director=state.accountId&&allowed('director.policy.get')?await read('Política Director',api('director.policy.get',{accountId:state.accountId})):null;
+  const plans=state.accountId&&allowed('director.plan.list')?await read('Planos Director',api('director.plan.list',{accountId:state.accountId})):null;
+  const directorCard=directorMarkup(director,plans,allowed);
   const aiOperations=card('Operação e disponibilidade da IA',`
     <div class="lord-ai-summary"><div class="kpi"><span class="l">Tarefas em execução</span><span class="v">${Array.isArray(queue)?num(queue.find(row=>row.status==='RUNNING')?.total??0):'—'}</span></div><div class="kpi"><span class="l">Tarefas pausadas</span><span class="v">${Array.isArray(queue)?num(queue.find(row=>row.status==='PAUSED')?.total??0):'—'}</span></div><div class="kpi"><span class="l">Rotas observadas</span><span class="v">${Array.isArray(navigation?.routes)?num(navigation.routes.length):'—'}</span></div></div>
     <p class="muted small">A fila é operacional, não um contador de execuções de IA. A disponibilidade do provedor reflete o último resultado conhecido, não uma sondagem ao vivo.</p>
@@ -1076,7 +1101,7 @@ async function viewAgents() {
   const routing=card('Decisões de roteamento e fallback',Array.isArray(providers?.history)?table(['Data','Tarefa','Credencial','Motivo'],providers.history.map(e=>'<tr><td>'+dt(e.at)+'</td><td>'+esc(e.task)+'</td><td>'+esc(providers.credentials?.find(p=>p.id===e.credential_id)?.label||'—')+'</td><td>'+esc(e.reason)+'</td></tr>'),'Nenhuma decisão registrada.'):'<p class="muted">Consulta não disponível para esta sessão.</p>');
   const b = budget || {};
   const effective=limits?.effective;
-  return aiOperations+taskOverview+browserTimeline+routing+card('Política efetiva de IA',effective?`<div class="lord-ai-summary"><div class="kpi"><span class="l">Execução</span><span class="v">${effective.enabled===true?'Habilitada':effective.enabled===false?'Bloqueada':'—'}</span></div><div class="kpi"><span class="l">Modelo fixado</span><span class="v">${esc(effective.model||'Seleção por política')}</span></div><div class="kpi"><span class="l">Teto diário estimado (USD)</span><span class="v">${num(effective.dailyCostLimitUsd,2)}</span></div><div class="kpi"><span class="l">Teto diário de tokens</span><span class="v">${num(effective.dailyTokenLimit)}</span></div></div><p class="muted small">Limites do serviço local; não confirmam a disponibilidade de provedores externos.</p><button class="btn" data-act="nav" data-view="controlCenter">Configurar limites</button>`:'<p class="muted">Política não disponível para a sessão atual.</p>')+agentCommandSummary(runs,budget,memory,recommendations,aiModels,commercialLearning,failures)+card('Orçamento e consumo do Gemini', `
+  return directorCard+aiOperations+taskOverview+browserTimeline+routing+card('Política efetiva de IA',effective?`<div class="lord-ai-summary"><div class="kpi"><span class="l">Execução</span><span class="v">${effective.enabled===true?'Habilitada':effective.enabled===false?'Bloqueada':'—'}</span></div><div class="kpi"><span class="l">Modelo fixado</span><span class="v">${esc(effective.model||'Seleção por política')}</span></div><div class="kpi"><span class="l">Teto diário estimado (USD)</span><span class="v">${num(effective.dailyCostLimitUsd,2)}</span></div><div class="kpi"><span class="l">Teto diário de tokens</span><span class="v">${num(effective.dailyTokenLimit)}</span></div></div><p class="muted small">Limites do serviço local; não confirmam a disponibilidade de provedores externos.</p><button class="btn" data-act="nav" data-view="controlCenter">Configurar limites</button>`:'<p class="muted">Política não disponível para a sessão atual.</p>')+agentCommandSummary(runs,budget,memory,recommendations,aiModels,commercialLearning,failures)+card('Orçamento e consumo do Gemini', `
     <div class="kpi-grid">
       <div class="kpi"><div class="l">Chamadas (24h)</div><div class="v">${num(b.callsToday)}</div></div>
       <div class="kpi"><div class="l">Tokens entrada</div><div class="v">${num(b.tokensIn)}</div></div>
@@ -3938,6 +3963,37 @@ const ACTIONS = {
     renderView();
   },
 
+  'director-save': async()=>{
+    const accountId=directorAccount(),expectedRevision=$('#director-config').dataset.revision||null;
+    const objectives=[...document.querySelectorAll('[data-director-goal]:checked')].map(el=>({goal:el.dataset.directorGoal,weight:Number(document.querySelector('[data-director-weight="'+el.dataset.directorGoal+'"]').value)}));
+    await run(()=>api('director.policy.set',{accountId,expectedRevision,policy:{enabled:$('#director-enabled').checked,objectives,maxSpecialists:Number($('#director-max').value)},confirmed:true}),'Política salva.');
+    renderView();
+  },
+  'director-create':async()=>{
+    const accountId=directorAccount(),expectedRevision=$('#director-config').dataset.revision;
+    const listingIds=$('#director-listings').value.split(',').map(x=>x.trim()).filter(Boolean),days=Number($('#director-days').value);
+    const signature=JSON.stringify([accountId,expectedRevision,listingIds,days]);
+    // Persist the request key in this view until acknowledgement; a lost reply can be retried.
+    const host=$('#director-config');
+    if(host.dataset.requestSignature!==signature){host.dataset.requestSignature=signature;host.dataset.requestId=crypto.randomUUID();}
+    await run(()=>api('director.plan.create',{accountId,expectedRevision,listingIds,days,requestId:host.dataset.requestId,confirmed:true}),'Plano criado.');
+    renderView();
+  },
+  'director-detail':async d=>{
+    const accountId=directorAccount(),result=await api('director.plan.get',{accountId,planId:d.id});
+    if(state.accountId===accountId&&$('#director-detail'))$('#director-detail').innerHTML='<pre class="json">'+esc(JSON.stringify(result,null,2))+'</pre>';
+  },
+  'director-step':async d=>{
+    const accountId=directorAccount();
+    await run(()=>api('director.plan.step',{accountId,planId:d.id,stepId:d.step,confirmed:true}),'Etapa local confirmada.');
+    renderView();
+  },
+  'director-cancel':async d=>{
+    const accountId=directorAccount();
+    if(!confirm('Cancelar etapas pendentes deste plano? Os resultados anteriores serão preservados.'))return;
+    await run(()=>api('director.plan.cancel',{accountId,planId:d.id,confirmed:true}),'Plano cancelado.');
+    renderView();
+  },
   'analysis-run': async () => {
     const mode = $('#analysis-mode').value;
     const listingId = $('#analysis-listing').value.trim();

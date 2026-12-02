@@ -5042,3 +5042,77 @@ describe('4.2.2 final positive IPC evidence',()=>{
     expect((await call('audit.rollback',payload)).ok).toBe(false);
   });
 });
+
+describe('Lord Director 4.2.3 — scoped policy and transactional local plans',()=>{
+ const accountId='director-fixture',other='director-other',listingIds=['director-list-a','director-list-b'];
+ const policy={enabled:true,objectives:[{goal:'PROFIT',weight:80}],maxSpecialists:2};
+ function fixture(){
+  seedImportAccount(accountId);seedImportAccount(other);
+  const at=new Date().toISOString();
+  for(const [n,id] of listingIds.entries())db.db.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(id,accountId,'mercado_livre','MLB123456'+n,'Fixture','ACTIVE',at,at);
+ }
+ async function configure(){
+  const response=await call('director.policy.set',{accountId,expectedRevision:null,policy,confirmed:true});
+  expect(response.ok,JSON.stringify(response.error)).toBe(true);
+  return (response.result as {revision:string}).revision;
+ }
+ async function create(revision:string){
+  const input={accountId,expectedRevision:revision,requestId:'123e4567-e89b-42d3-a456-426614174000',listingIds,days:30,confirmed:true};
+  const response=await call('director.plan.create',input);expect(response.ok,JSON.stringify(response.error)).toBe(true);
+  return {input,plan:response.result as {id:string;steps:{id:string;dependsOn:string|null}[]}};
+ }
+ it('persists a personal policy and rejects stale revisions and cross-account plans',async()=>{
+  fixture();expect((await call('director.policy.get',{accountId})).result).toMatchObject({revision:null,policy:{enabled:false}});
+  const revision=await configure();
+  expect((await call('director.policy.set',{accountId,expectedRevision:null,policy,confirmed:true})).ok).toBe(false);
+  expect((await call('director.policy.get',{accountId:other})).result).toMatchObject({revision:null});
+  expect((await call('settings.get',{})).result).not.toHaveProperty('director_policies');
+  const {input,plan}=await create(revision);
+  expect((await call('director.plan.create',input)).result).toMatchObject({id:plan.id});
+  expect((await call('director.plan.create',{...input,days:31})).ok).toBe(false);
+  expect((await call('director.plan.get',{accountId:other,planId:plan.id})).ok).toBe(false);
+  expect((await call('director.plan.list',{accountId})).result).toEqual([expect.objectContaining({id:plan.id})]);
+  expect((await call('user.upsert',{email:'director-other@local.test',displayName:'Director other',role:'super_admin',password:'senha-director-other-123'})).ok).toBe(true);
+  const login=await call('auth.login',{email:'director-other@local.test',password:'senha-director-other-123'},false);
+  const otherToken=(login.result as {token:string}).token;
+  const remote=(method:string,payload:unknown)=>service.handle({id:'director-other',protocolVersion:1,method,payload,token:otherToken});
+  expect((await remote('director.policy.get',{accountId})).result).toMatchObject({revision:null,policy:{enabled:false}});
+  expect((await remote('director.plan.list',{accountId})).result).toEqual([]);
+  expect((await remote('director.plan.get',{accountId,planId:plan.id})).ok).toBe(false);
+ });
+ it('commits real local analysis and receipt together, enforces dependencies, resumes after reopen and deduplicates',async()=>{
+  fixture();const revision=await configure();const {plan}=await create(revision);
+  const step=(stepId:string)=>call('director.plan.step',{accountId,planId:plan.id,stepId,confirmed:true});
+  expect((await step(plan.steps[1]!.id)).ok).toBe(false);
+  const first=await step(plan.steps[0]!.id);expect(first.ok,JSON.stringify(first.error)).toBe(true);
+  expect(first.result).toMatchObject({replayed:false,plan:{status:'PENDING',steps:[{status:'COMPLETED',result:{listingCount:1,analyses:[{contextEvidence:{windowVerified:false}}]}},{status:'PENDING'}]}});
+  const count=()=>db.row<{n:number}>('SELECT COUNT(*) n FROM agent_runs WHERE account_id=?',accountId)?.n;
+  const before=count();expect(before).toBe(2);
+  db.close();db=new LocalDatabase({file:join(dir,'test.db')});db.migrate();service=build();
+  expect((await step(plan.steps[0]!.id)).result).toMatchObject({replayed:true});expect(count()).toBe(before);
+  const last=await step(plan.steps[1]!.id);expect(last.ok,JSON.stringify(last.error)).toBe(true);
+  expect(last.result).toMatchObject({plan:{status:'COMPLETED'}});
+  expect(count()).toBe(4);
+  expect(db.row('SELECT actor_user_id,account_id FROM audit_log WHERE action=? AND entity_id=?','DIRECTOR_STEP_COMPLETED',plan.steps[1]!.id)).toMatchObject({actor_user_id:expect.any(String),account_id:accountId});
+ });
+ it('blocks emergency, policy changes and cancelled plans without creating agent runs',async()=>{
+  fixture();const revision=await configure();const {plan}=await create(revision);
+  const payload={accountId,planId:plan.id,stepId:plan.steps[0]!.id,confirmed:true};
+  const stop=await call('control.emergency.set',{paused:true,expectedRevision:null,confirmed:true});expect(stop.ok).toBe(true);
+  expect((await call('director.plan.step',payload)).error?.code).toBe('BLOCKED_BY_GUARD');
+  expect((await call('control.emergency.set',{paused:false,expectedRevision:(stop.result as {revision:string}).revision,confirmed:true})).ok).toBe(true);
+  expect((await call('director.policy.set',{accountId,expectedRevision:revision,policy:{...policy,enabled:false},confirmed:true})).ok).toBe(true);
+  expect((await call('director.plan.step',payload)).ok).toBe(false);
+  expect((await call('director.plan.cancel',{accountId,planId:plan.id,confirmed:true})).result).toMatchObject({status:'CANCELLED'});
+  expect(db.row<{n:number}>('SELECT COUNT(*) n FROM agent_runs WHERE account_id=?',accountId)?.n).toBe(0);
+ });
+ it('rolls back reservations and analysis if the Director receipt audit fails',async()=>{
+  fixture();const revision=await configure();const {plan}=await create(revision);
+  db.db.exec("CREATE TRIGGER ci_director_audit_fail BEFORE INSERT ON audit_log WHEN NEW.action='DIRECTOR_STEP_COMPLETED' BEGIN SELECT RAISE(ABORT,'fixture audit failure'); END");
+  const result=await call('director.plan.step',{accountId,planId:plan.id,stepId:plan.steps[0]!.id,confirmed:true});
+  expect(result.ok).toBe(false);
+  expect(db.row<{n:number}>('SELECT COUNT(*) n FROM agent_runs WHERE account_id=?',accountId)?.n).toBe(0);
+  expect(db.row<{n:number}>('SELECT COUNT(*) n FROM control_action_reservations WHERE account_id=?',accountId)?.n).toBe(0);
+  expect(db.row('SELECT status,result_json FROM director_plan_steps WHERE id=?',plan.steps[0]!.id)).toMatchObject({status:'PENDING',result_json:null});
+ });
+});
