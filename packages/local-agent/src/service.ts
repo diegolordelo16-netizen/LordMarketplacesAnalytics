@@ -1,5 +1,5 @@
 import { captureIdentity } from './capture/receipt';
-import {directorScopeSchema,directorSetSchema,directorCreateSchema,directorPlanSchema,directorStepSchema,getDirectorPolicy,setDirectorPolicy,createDirectorPlan,listDirectorPlans,getDirectorPlan,executeDirectorStep,cancelDirectorPlan} from './ai/director-plans';
+import {directorScopeSchema,directorSetSchema,directorCreateSchema,directorPlanSchema,directorStepSchema,getDirectorPolicy,setDirectorPolicy,createDirectorPlan,listDirectorPlans,getDirectorPlan,executeDirectorStep,cancelDirectorPlan,directorDue,pauseDirectorDue} from './ai/director-plans';
 /**
  * Serviço local: registro de métodos IPC, autenticação/perfis, auditoria e ciclo de vida.
  * Exposto por Named Pipe no Windows (host nativo) e por HTTP local no painel do desktop.
@@ -856,6 +856,24 @@ export class LocalService {
           scheduleEvent('sync_schedule',schedule,runId,'QUEUED');
         });
         syncs += 1;
+      }
+      if(!this.readEmergency().paused){
+        for(const due of directorDue(db)){
+          if(this.readEmergency().paused)break;
+          try{
+            const owner=db.row<{role:AccessRole}>('SELECT role FROM users WHERE id=? AND is_active=1',due.user_id);
+            if(!owner||!scheduleOwnerAllowed(due.user_id,'use_gemini_workspace')){
+              pauseDirectorDue(db,due,'OWNER_REVOKED');continue;
+            }
+            const handler=this.handlers.get('director.plan.step');
+            if(!handler)throw Error('executor Director indisponível');
+            const result=handler({accountId:due.account_id,planId:due.id,stepId:due.step_id,confirmed:true},{userId:due.user_id,role:owner.role,technicalExecutor:'local_scheduler',correlationId:randomUUID()});
+            if(!result||result instanceof Promise)throw Error('executor local inválido');
+          }catch{
+            try{pauseDirectorDue(db,due,'LOCAL_STEP_FAILED');}catch{errors.push('Director: pausa sem confirmação de auditoria');}
+            errors.push('Director: etapa automática não concluída; revise o plano');
+          }
+        }
       }
       try{await this.externalSeo.processDue();}catch{errors.push('falha no ciclo SEO externo');}
       return { analyses, reports, syncs, errors };
@@ -6190,7 +6208,7 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
     this.register('director.plan.list',(payload,auth)=>listDirectorPlans(db,directorActor(auth),directorScopeSchema.parse(payload).accountId));
     this.register('director.plan.get',(payload,auth)=>getDirectorPlan(db,directorActor(auth),directorPlanSchema.parse(payload)));
     this.register('director.plan.step',(payload,auth)=>{
-      const actor=directorActor(auth);
+      const actor=auth?.technicalExecutor==='local_scheduler'?auth:directorActor(auth);
       return executeDirectorStep(db,actor,directorStepSchema.parse(payload),request=>{
         if(this.readEmergency().paused||!this.permitted(actor,'use_gemini_workspace'))throw Error('execução suspensa ou revogada');
         const records=scopeRecords(db),scope=resolveOperationScope(request.accountId,request.listingId);

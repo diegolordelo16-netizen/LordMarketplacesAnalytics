@@ -5116,3 +5116,44 @@ describe('Lord Director 4.2.3 — scoped policy and transactional local plans',(
   expect(db.row('SELECT status,result_json FROM director_plan_steps WHERE id=?',plan.steps[0]!.id)).toMatchObject({status:'PENDING',result_json:null});
  });
 });
+
+describe('Director autonomous local scheduler',()=>{
+ const accountId='director-auto',listingId='director-auto-listing';
+ async function fixture(automatic:boolean){
+  seedImportAccount(accountId);
+  const at=new Date().toISOString();
+  db.db.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(listingId,accountId,'mercado_livre','MLB1234567','Fixture','ACTIVE',at,at);
+  const policy={enabled:true,automatic,objectives:[{goal:'PROFIT',weight:80}],maxSpecialists:1};
+  const response=await call('director.policy.set',{accountId,expectedRevision:null,policy,confirmed:true});expect(response.ok).toBe(true);
+  return {policy,revision:(response.result as {revision:string}).revision};
+ }
+ async function plan(revision:string,automatic:boolean){
+  return call('director.plan.create',{accountId,expectedRevision:revision,requestId:'123e4567-e89b-42d3-a456-426614174001',listingIds:[listingId],days:30,automatic,confirmed:true});
+ }
+ it('does not execute an unapproved or manual plan automatically',async()=>{
+  const {revision}=await fixture(false);
+  expect((await plan(revision,true)).ok).toBe(false);
+  const manual=await plan(revision,false);expect(manual.ok).toBe(true);
+  await service.processScheduledWork();
+  expect(db.row('SELECT status FROM director_plans WHERE account_id=?',accountId)).toMatchObject({status:'PENDING'});
+  expect(db.row<{n:number}>('SELECT COUNT(*) n FROM agent_runs WHERE account_id=?',accountId)?.n).toBe(0);
+ });
+ it('executes once after reopening SQLite, with technical executor and original initiator',async()=>{
+  const {revision}=await fixture(true);
+  expect((await plan(revision,true)).ok).toBe(true);
+  db.close();db=new LocalDatabase({file:join(dir,'test.db')});db.migrate();service=build();
+  await service.processScheduledWork();await service.processScheduledWork();
+  expect(db.row('SELECT status,next_at FROM director_plans WHERE account_id=?',accountId)).toMatchObject({status:'COMPLETED',next_at:null});
+  expect(db.row<{n:number}>('SELECT COUNT(*) n FROM agent_runs WHERE account_id=?',accountId)?.n).toBe(1);
+  const audit=db.row<{actor_user_id:string|null;after_json:string}>("SELECT actor_user_id,after_json FROM audit_log WHERE action='DIRECTOR_STEP_COMPLETED' AND account_id=?",accountId)!;
+  expect(audit.actor_user_id).toBeNull();expect(JSON.parse(audit.after_json)).toMatchObject({initiatorUserId:expect.any(String),executor:'local_scheduler'});
+ });
+ it('pauses instead of repeating a step after a policy revision',async()=>{
+  const {revision,policy}=await fixture(true);expect((await plan(revision,true)).ok).toBe(true);
+  expect((await call('director.policy.set',{accountId,expectedRevision:revision,policy:{...policy,enabled:false},confirmed:true})).ok).toBe(true);
+  await service.processScheduledWork();await service.processScheduledWork();
+  expect(db.row('SELECT status,pause_reason FROM director_plans WHERE account_id=?',accountId)).toMatchObject({status:'PENDING',pause_reason:'LOCAL_STEP_FAILED'});
+  expect(db.row<{n:number}>('SELECT COUNT(*) n FROM agent_runs WHERE account_id=?',accountId)?.n).toBe(0);
+  expect(db.row<{n:number}>("SELECT COUNT(*) n FROM audit_log WHERE account_id=? AND action='DIRECTOR_SCHEDULE_PAUSED'",accountId)?.n).toBe(1);
+ });
+});

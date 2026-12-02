@@ -1043,11 +1043,12 @@ function directorMarkup(config,plans,allowed){
   <div id="director-config" data-account="${esc(state.accountId)}" data-revision="${esc(config.revision||'')}">
    <label><input type="checkbox" id="director-enabled" ${cfg.enabled?'checked':''}> Ativar Director nesta loja</label>
    <div class="form-grid">${directorGoals.map(([goal,label])=>{const item=cfg.objectives.find(x=>x.goal===goal);return '<div><label><input type="checkbox" data-director-goal="'+goal+'" '+(item?'checked':'')+'> '+label+'</label><label>Peso '+label+' <input type="number" min="1" max="100" data-director-weight="'+goal+'" value="'+(item?.weight??50)+'"></label></div>';}).join('')}</div>
+   <label><input type="checkbox" id="director-automatic" ${cfg.automatic?'checked':''}> Permitir análise automática local</label>
    <label>Máximo de especialistas <input type="number" id="director-max" min="1" max="14" value="${cfg.maxSpecialists}"></label>
    <div class="actions"><button type="button" class="btn primary" data-act="director-save">Salvar política</button></div>
-   <div class="form-row"><label>IDs internos de anúncios (até 10, separados por vírgula)<input id="director-listings"></label><label>Janela em dias<input type="number" id="director-days" min="1" max="365" value="30"></label><button type="button" class="btn" data-act="director-create" ${cfg.enabled&&config.revision?'':'disabled'}>Criar plano</button></div>
+   <div class="form-row"><label>IDs internos de anúncios (até 10, separados por vírgula)<input id="director-listings"></label><label>Janela em dias<input type="number" id="director-days" min="1" max="365" value="30"></label><label><input type="checkbox" id="director-plan-automatic" ${cfg.automatic?'':'disabled'}> Agendar etapas automaticamente</label><button type="button" class="btn" data-act="director-create" ${cfg.enabled&&config.revision?'':'disabled'}>Criar plano</button></div>
   </div>
-  ${Array.isArray(plans)?table(['Plano / data','Estado','Etapas / dependências','Controle'],plans.map(plan=>{const next=plan.steps.find(step=>step.status==='PENDING');return '<tr><td>'+esc(plan.id.slice(0,8))+' · '+dt(plan.createdAt)+'</td><td>'+esc(plan.status)+'</td><td>'+plan.steps.map(step=>'<div>'+esc(step.listingId)+' · '+esc(step.status)+(step.dependsOn?' · após etapa '+step.position:'')+'</div>').join('')+'</td><td><div class="actions"><button type="button" class="btn tiny" data-act="director-detail" data-id="'+esc(plan.id)+'">Evidências</button>'+(plan.status==='PENDING'&&next?'<button type="button" class="btn tiny" data-act="director-step" data-id="'+esc(plan.id)+'" data-step="'+esc(next.id)+'">Executar próxima</button><button type="button" class="btn tiny" data-act="director-cancel" data-id="'+esc(plan.id)+'">Cancelar</button>':'')+'</div></td></tr>'; }),'Nenhum plano pessoal nesta loja.'):'<p>Histórico indisponível.</p>'}
+  ${Array.isArray(plans)?table(['Plano / data','Estado','Etapas / dependências','Controle'],plans.map(plan=>{const next=plan.steps.find(step=>step.status==='PENDING');return '<tr><td>'+esc(plan.id.slice(0,8))+' · '+dt(plan.createdAt)+'</td><td>'+esc(plan.status)+(plan.pauseReason?' · '+esc(plan.pauseReason):'')+(plan.automatic?' · automático':' · manual')+(plan.nextAt?'<br>'+dt(plan.nextAt):'')+'</td><td>'+plan.steps.map(step=>'<div>'+esc(step.listingId)+' · '+esc(step.status)+(step.dependsOn?' · após etapa '+step.position:'')+'</div>').join('')+'</td><td><div class="actions"><button type="button" class="btn tiny" data-act="director-detail" data-id="'+esc(plan.id)+'">Evidências</button>'+(plan.status==='PENDING'&&next?'<button type="button" class="btn tiny" data-act="director-step" data-id="'+esc(plan.id)+'" data-step="'+esc(next.id)+'">Executar próxima</button><button type="button" class="btn tiny" data-act="director-cancel" data-id="'+esc(plan.id)+'">Cancelar</button>':'')+'</div></td></tr>'; }),'Nenhum plano pessoal nesta loja.'):'<p>Histórico indisponível.</p>'}
   <div id="director-detail" class="out" aria-live="polite"></div>`);
 }
 function directorAccount(){
@@ -3966,17 +3967,18 @@ const ACTIONS = {
   'director-save': async()=>{
     const accountId=directorAccount(),expectedRevision=$('#director-config').dataset.revision||null;
     const objectives=[...document.querySelectorAll('[data-director-goal]:checked')].map(el=>({goal:el.dataset.directorGoal,weight:Number(document.querySelector('[data-director-weight="'+el.dataset.directorGoal+'"]').value)}));
-    await run(()=>api('director.policy.set',{accountId,expectedRevision,policy:{enabled:$('#director-enabled').checked,objectives,maxSpecialists:Number($('#director-max').value)},confirmed:true}),'Política salva.');
+    await run(()=>api('director.policy.set',{accountId,expectedRevision,policy:{enabled:$('#director-enabled').checked,automatic:$('#director-automatic').checked,objectives,maxSpecialists:Number($('#director-max').value)},confirmed:true}),'Política salva.');
     renderView();
   },
   'director-create':async()=>{
     const accountId=directorAccount(),expectedRevision=$('#director-config').dataset.revision;
     const listingIds=$('#director-listings').value.split(',').map(x=>x.trim()).filter(Boolean),days=Number($('#director-days').value);
-    const signature=JSON.stringify([accountId,expectedRevision,listingIds,days]);
+    const automatic=$('#director-plan-automatic').checked;
+    const signature=JSON.stringify([accountId,expectedRevision,listingIds,days,automatic]);
     // Persist the request key in this view until acknowledgement; a lost reply can be retried.
     const host=$('#director-config');
     if(host.dataset.requestSignature!==signature){host.dataset.requestSignature=signature;host.dataset.requestId=crypto.randomUUID();}
-    await run(()=>api('director.plan.create',{accountId,expectedRevision,listingIds,days,requestId:host.dataset.requestId,confirmed:true}),'Plano criado.');
+    await run(()=>api('director.plan.create',{accountId,expectedRevision,listingIds,days,automatic,requestId:host.dataset.requestId,confirmed:true}),'Plano criado.');
     renderView();
   },
   'director-detail':async d=>{

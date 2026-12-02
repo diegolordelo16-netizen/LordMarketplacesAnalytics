@@ -7,11 +7,11 @@ import {directorPolicySchema,defaultDirectorPolicy,selectDirectorSpecialists} fr
 const id=z.string().min(1).max(200);
 export const directorScopeSchema=z.object({accountId:id}).strict();
 export const directorSetSchema=directorScopeSchema.extend({expectedRevision:z.string().uuid().nullable(),policy:directorPolicySchema,confirmed:z.literal(true)}).strict();
-export const directorCreateSchema=directorScopeSchema.extend({requestId:z.string().uuid(),expectedRevision:z.string().uuid(),listingIds:z.array(id).min(1).max(10).refine(v=>new Set(v).size===v.length,'anúncios duplicados'),days:z.number().int().min(1).max(365),confirmed:z.literal(true)}).strict();
+export const directorCreateSchema=directorScopeSchema.extend({requestId:z.string().uuid(),expectedRevision:z.string().uuid(),listingIds:z.array(id).min(1).max(10).refine(v=>new Set(v).size===v.length,'anúncios duplicados'),days:z.number().int().min(1).max(365),automatic:z.boolean().default(false),confirmed:z.literal(true)}).strict();
 export const directorPlanSchema=directorScopeSchema.extend({planId:z.string().uuid()}).strict();
 export const directorStepSchema=directorPlanSchema.extend({stepId:z.string().uuid(),confirmed:z.literal(true)}).strict();
-type Actor={userId:string;role:string;correlationId?:string};
-type PlanRow={id:string;user_id:string;account_id:string;request_json:string;policy_revision:string;agents_json:string;days:number;status:'PENDING'|'COMPLETED'|'CANCELLED';created_at:string;updated_at:string};
+type Actor={userId:string;role:string;correlationId?:string;technicalExecutor?:'local_scheduler'};
+type PlanRow={id:string;user_id:string;account_id:string;request_json:string;policy_revision:string;agents_json:string;days:number;status:'PENDING'|'COMPLETED'|'CANCELLED';created_at:string;updated_at:string;automatic:number;next_at:string|null;pause_reason:string|null};
 type StepRow={id:string;position:number;listing_id:string;depends_on:string|null;status:'PENDING'|'COMPLETED';result_json:string|null;completed_at:string|null};
 const stamp=()=>new Date().toISOString();
 export function readDirectorPolicy(db:LocalDatabase,userId:string,accountId:string){
@@ -20,10 +20,10 @@ export function readDirectorPolicy(db:LocalDatabase,userId:string,accountId:stri
 }
 function scope(db:LocalDatabase,actor:Actor,accountId:string){
  if(!db.row('SELECT id FROM users WHERE id=? AND role=? AND is_active=1',actor.userId,actor.role))throw Error('usuário revogado');
- if(!db.row('SELECT id FROM accounts WHERE id=? AND is_active=1 AND verified_by_user=1',accountId))throw Error('conta ativa e verificada necessária');
+ if(!db.row('SELECT a.id FROM accounts a JOIN marketplaces m ON m.id=a.marketplace AND m.enabled=1 WHERE a.id=? AND a.is_active=1 AND a.verified_by_user=1',accountId))throw Error('conta ativa e verificada necessária');
 }
 function audit(db:LocalDatabase,actor:Actor,accountId:string,action:string,entityId:string,details:unknown){
- db.db.prepare('INSERT INTO audit_log(at,actor_user_id,actor_role,action,entity,entity_id,account_id,result,after_json,correlation_id) VALUES(?,?,?,?,?,?,?,?,?,?)').run(stamp(),actor.userId,actor.role,action,'director',entityId,accountId,'OK',JSON.stringify(details),actor.correlationId??randomUUID());
+ db.db.prepare('INSERT INTO audit_log(at,actor_user_id,actor_role,action,entity,entity_id,account_id,result,after_json,correlation_id) VALUES(?,?,?,?,?,?,?,?,?,?)').run(stamp(),actor.technicalExecutor?null:actor.userId,actor.technicalExecutor?null:actor.role,action,'director',entityId,accountId,'OK',JSON.stringify({details,initiatorUserId:actor.userId,executor:actor.technicalExecutor??'authenticated_ipc'}),actor.correlationId??randomUUID());
 }
 export function setDirectorPolicy(db:LocalDatabase,actor:Actor,i:z.infer<typeof directorSetSchema>){
  return db.transaction(()=>{
@@ -44,7 +44,7 @@ function requirePlan(db:LocalDatabase,actor:Actor,accountId:string,planId:string
 }
 function planView(db:LocalDatabase,p:PlanRow,includeResults=false){
  const steps=db.rows<StepRow>('SELECT * FROM director_plan_steps WHERE plan_id=? ORDER BY position',p.id);
- return {id:p.id,accountId:p.account_id,policyRevision:p.policy_revision,days:p.days,agents:z.array(z.enum(AGENT_KEYS)).min(1).max(14).parse(JSON.parse(p.agents_json)),status:p.status,createdAt:p.created_at,updatedAt:p.updated_at,mode:'RECOMMENDATION_ONLY' as const,steps:steps.map(s=>({id:s.id,position:s.position,listingId:s.listing_id,dependsOn:s.depends_on,status:s.status,completedAt:s.completed_at,...(includeResults&&s.result_json?{result:JSON.parse(s.result_json) as unknown}:{})}))};
+ return {id:p.id,accountId:p.account_id,policyRevision:p.policy_revision,days:p.days,agents:z.array(z.enum(AGENT_KEYS)).min(1).max(14).parse(JSON.parse(p.agents_json)),status:p.status,automatic:p.automatic===1,nextAt:p.next_at,pauseReason:p.pause_reason,createdAt:p.created_at,updatedAt:p.updated_at,mode:'RECOMMENDATION_ONLY' as const,steps:steps.map(s=>({id:s.id,position:s.position,listingId:s.listing_id,dependsOn:s.depends_on,status:s.status,completedAt:s.completed_at,...(includeResults&&s.result_json?{result:JSON.parse(s.result_json) as unknown}:{})}))};
 }
 export function listDirectorPlans(db:LocalDatabase,actor:Actor,accountId:string){
  scope(db,actor,accountId);
@@ -54,11 +54,12 @@ export function getDirectorPlan(db:LocalDatabase,actor:Actor,i:z.infer<typeof di
 export function createDirectorPlan(db:LocalDatabase,actor:Actor,i:z.infer<typeof directorCreateSchema>){
  return db.transaction(()=>{
   scope(db,actor,i.accountId);
-  const request=JSON.stringify([i.expectedRevision,i.listingIds,i.days]);
+  const request=JSON.stringify([i.expectedRevision,i.listingIds,i.days,...(i.automatic?[true]:[])]);
   const prior=db.row<PlanRow>('SELECT * FROM director_plans WHERE user_id=? AND account_id=? AND request_id=?',actor.userId,i.accountId,i.requestId);
   if(prior){if(prior.request_json!==request)throw Error('identificador já usado com outro contexto');return planView(db,prior);}
   const config=readDirectorPolicy(db,actor.userId,i.accountId);
   if(!config.policy.enabled||config.revision!==i.expectedRevision)throw Error('política desativada ou revisada');
+  if(i.automatic&&!config.policy.automatic)throw Error('agendamento automático não autorizado pela política');
   for(const listing of i.listingIds)if(!db.row("SELECT id FROM listings WHERE id=? AND account_id=? AND status<>'CLOSED'",listing,i.accountId))throw Error('anúncio indisponível ou fora da loja');
   const n=db.row<{n:number}>("SELECT COUNT(*) n FROM director_plans WHERE user_id=? AND account_id=? AND status='PENDING'",actor.userId,i.accountId)?.n??0;
   if(n>=20)throw Error('limite de planos pendentes atingido');
@@ -70,6 +71,7 @@ export function createDirectorPlan(db:LocalDatabase,actor:Actor,i:z.infer<typeof
    db.db.prepare("INSERT INTO director_plan_steps(id,plan_id,position,listing_id,depends_on,status) VALUES(?,?,?,?,?,'PENDING')").run(stepId,planId,position,listing,dependsOn);
    dependsOn=stepId;
   }
+  if(i.automatic)db.db.prepare('UPDATE director_plans SET automatic=1,next_at=? WHERE id=?').run(at,planId);
   audit(db,actor,i.accountId,'DIRECTOR_PLAN_CREATED',planId,{requestId:i.requestId,agents,steps:i.listingIds.length,policyRevision:i.expectedRevision});
   return planView(db,requirePlan(db,actor,i.accountId,planId));
  });
@@ -87,6 +89,7 @@ export function executeDirectorStep(db:LocalDatabase,actor:Actor,i:z.infer<typeo
   if(p.status!=='PENDING')throw Error('plano encerrado');
   const cfg=readDirectorPolicy(db,actor.userId,i.accountId);
   if(!cfg.policy.enabled||cfg.revision!==p.policy_revision)throw Error('política revisada; crie um plano novo');
+  if(actor.technicalExecutor&&(p.automatic!==1||!cfg.policy.automatic||p.pause_reason!==null||!p.next_at||p.next_at>stamp()))throw Error('etapa automática indisponível');
   if(step.depends_on&&!db.row("SELECT id FROM director_plan_steps WHERE id=? AND plan_id=? AND status='COMPLETED'",step.depends_on,p.id))throw Error('dependência ainda pendente');
   if(!db.row("SELECT id FROM listings WHERE id=? AND account_id=? AND status<>'CLOSED'",step.listing_id,i.accountId))throw Error('anúncio indisponível');
   const agents=agentsSchema.parse(JSON.parse(p.agents_json));
@@ -95,8 +98,8 @@ export function executeDirectorStep(db:LocalDatabase,actor:Actor,i:z.infer<typeo
   const at=stamp();
   db.db.prepare("UPDATE director_plan_steps SET status='COMPLETED',result_json=?,completed_at=? WHERE id=? AND status='PENDING'").run(JSON.stringify(result),at,step.id);
   const pending=db.row<{n:number}>("SELECT COUNT(*) n FROM director_plan_steps WHERE plan_id=? AND status='PENDING'",p.id)?.n??0;
-  db.db.prepare('UPDATE director_plans SET status=?,updated_at=? WHERE id=?').run(pending?'PENDING':'COMPLETED',at,p.id);
-  audit(db,actor,i.accountId,'DIRECTOR_STEP_COMPLETED',step.id,{planId:p.id,executor:'local_sqlite_analysis',initiatorUserId:actor.userId,mode:'RECOMMENDATION_ONLY'});
+  db.db.prepare('UPDATE director_plans SET status=?,updated_at=?,next_at=?,pause_reason=NULL WHERE id=?').run(pending?'PENDING':'COMPLETED',at,pending&&p.automatic===1?new Date(Date.parse(at)+60000).toISOString():null,p.id);
+  audit(db,actor,i.accountId,'DIRECTOR_STEP_COMPLETED',step.id,{planId:p.id,executor:actor.technicalExecutor??'local_sqlite_analysis',initiatorUserId:actor.userId,mode:'RECOMMENDATION_ONLY'});
   return {replayed:false,plan:planView(db,requirePlan(db,actor,i.accountId,p.id),true)};
  });
 }
@@ -105,10 +108,26 @@ export function cancelDirectorPlan(db:LocalDatabase,actor:Actor,i:z.infer<typeof
  return db.transaction(()=>{
   const p=requirePlan(db,actor,i.accountId,i.planId);
   if(p.status==='PENDING'){
-   db.db.prepare("UPDATE director_plans SET status='CANCELLED',updated_at=? WHERE id=?").run(stamp(),p.id);
+   db.db.prepare("UPDATE director_plans SET status='CANCELLED',updated_at=?,next_at=NULL WHERE id=?").run(stamp(),p.id);
    audit(db,actor,i.accountId,'DIRECTOR_PLAN_CANCELLED',p.id,{completedReceiptsPreserved:true});
   }
   return planView(db,requirePlan(db,actor,i.accountId,p.id));
  });
 }
 export function getDirectorPolicy(db:LocalDatabase,actor:Actor,accountId:string){scope(db,actor,accountId);return readDirectorPolicy(db,actor.userId,accountId);}
+
+export type DirectorDue={id:string;user_id:string;account_id:string;step_id:string};
+export function directorDue(db:LocalDatabase,now=stamp()){
+ return db.rows<DirectorDue>(`SELECT p.id,p.user_id,p.account_id,s.id step_id
+ FROM director_plans p JOIN director_plan_steps s ON s.plan_id=p.id
+ WHERE p.status='PENDING' AND p.automatic=1 AND p.pause_reason IS NULL AND p.next_at<=?
+ AND s.status='PENDING' AND (s.depends_on IS NULL OR EXISTS(SELECT 1 FROM director_plan_steps q WHERE q.id=s.depends_on AND q.plan_id=p.id AND q.status='COMPLETED'))
+ ORDER BY p.next_at,p.id,s.position LIMIT 2`,now);
+}
+/** A failed or revoked scheduled operation is paused, never blindly retried. */
+export function pauseDirectorDue(db:LocalDatabase,due:DirectorDue,reason:'OWNER_REVOKED'|'LOCAL_STEP_FAILED'){
+ db.transaction(()=>{
+  const changed=db.db.prepare("UPDATE director_plans SET pause_reason=?,updated_at=? WHERE id=? AND user_id=? AND account_id=? AND status='PENDING' AND automatic=1 AND pause_reason IS NULL AND EXISTS(SELECT 1 FROM director_plan_steps WHERE id=? AND plan_id=? AND status='PENDING')").run(reason,stamp(),due.id,due.user_id,due.account_id,due.step_id,due.id);
+  if(Number(changed.changes)>0)db.db.prepare('INSERT INTO audit_log(at,action,entity,entity_id,account_id,result,after_json,correlation_id) VALUES(?,?,?,?,?,?,?,?)').run(stamp(),'DIRECTOR_SCHEDULE_PAUSED','director',due.id,due.account_id,'BLOCKED',JSON.stringify({reason,initiatorUserId:due.user_id,executor:'local_scheduler',stepId:due.step_id}),randomUUID());
+ });
+}
