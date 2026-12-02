@@ -2557,7 +2557,7 @@ async function refreshExecutivePulse(host) {
       ['Extensão',ext.value ? (ext.value.connected === true ? 'Conectada' : ext.value.connected === false ? 'Sem sinal' : '—') : '—',ext.error || ('Último sinal: '+dt(ext.value?.lastSeenAt)),'browserSync'],
       ['Chamadas Gemini',num(budget.value?.callsToday),budget.error || 'Chamadas registradas nas últimas 24 h','agents'],
       ['Execuções de IA',count(runs),runs.error || 'Até 100 execuções recentes registradas','agents'],
-      ['Recomendações',count(recs),recs.error || 'Até 100 recomendações recentes, não total histórico','growthOpportunities'],
+      ['Recomendações',count(recs),recs.error || 'Até 100 recomendações recentes, não total histórico','agents'],
       ['Tarefas em execução',count(tasks,t => t.status === 'RUNNING'),tasks.error || 'Estado RUNNING na fila local','tasks'],
       ['Rotas aprendidas',Array.isArray(nav.value?.routes) ? num(nav.value.routes.length) : '—',nav.error || 'Até 100 rotas registradas da loja','browserSync'],
     ];

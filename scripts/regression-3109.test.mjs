@@ -145,9 +145,9 @@ test('tabela virtualizada impede conclusão integral',async()=>{
 
 function renderFixture() {
   const pending = [];
-  const host = { innerHTML: '' }, title = { textContent: '' };
+  const host = { innerHTML: '', querySelector: () => null }, title = { textContent: '' };
   const state = { view: 'exec', accountId: 'a' };
-  const ctx = vm.createContext({ state, VIEWS: { exec: { label: 'Dashboard', render: () => new Promise((resolve, reject) => pending.push({ resolve, reject })) } }, $: (sel) => sel === '#view' ? host : title, initializeTables: () => {}, esc: String });
+  const ctx = vm.createContext({ state, VIEWS: { exec: { label: 'Dashboard', render: () => new Promise((resolve, reject) => pending.push({ resolve, reject })) } }, $: (sel) => sel === '#view' ? host : title, initializeTables: () => {}, mountDashboardWorkspace: () => {}, esc: String });
   vm.runInContext(dashboard.slice(dashboard.indexOf('let viewRenderSequence'), dashboard.indexOf('// ------------------------------------------------------------------ ações')), ctx);
   return { pending, state, host, render: () => vm.runInContext('renderView()', ctx) };
 }
