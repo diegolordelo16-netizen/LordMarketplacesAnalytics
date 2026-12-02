@@ -4588,3 +4588,18 @@ describe('Named workspace layouts',()=>{
     expect((await call('ui.preferences.get',{})).result).toEqual(prefs);
   });
 });
+
+
+describe('Opportunity triage',()=>{
+  it('records deferral without inventing a measured outcome',async()=>{
+    seedImportAccount('opp-defer');
+    const at=new Date().toISOString();
+    db.db.prepare('INSERT INTO agent_runs(id,agent_key,account_id,started_at,status) VALUES(?,?,?,?,?)').run('opp-run','seo_demand','opp-defer',at,'OK');
+    db.db.prepare('INSERT INTO agent_recommendations(id,agent_run_id,account_id,diagnosis,evidence_json,confidence,status,created_at) VALUES(?,?,?,?,?,?,?,?)').run('opp-id','opp-run','opp-defer','Review','[]',.8,'PROPOSTA',at);
+    const result=await call('agent.feedback',{recommendationId:'opp-id',decision:'ADIADO',reason:'Revisão na próxima janela'});
+    expect(result.ok).toBe(true);
+    expect(result.result).toMatchObject({decision:'ADIADO',verificationStatus:'NOT_PROVIDED'});
+    expect((await call('agent.recommendations',{accountId:'opp-defer',status:'ADIADO'})).result).toEqual([expect.objectContaining({id:'opp-id'})]);
+    expect(db.row<{outcome_json:string|null}>("SELECT outcome_json FROM human_feedback WHERE recommendation_id='opp-id'")?.outcome_json).toBeNull();
+  });
+});

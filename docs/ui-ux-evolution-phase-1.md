@@ -125,3 +125,5 @@ O diretório usa o mesmo registro e as mesmas ações de navegação. Não ampli
 - Central de IA exibe estado/término das execuções, modelo, consumo, erros registrados e política efetiva quando autorizada.
 - Gráfico com recortes de 7/14/30 dias do período observado e exportação CSV/JSON do recorte. Não cria observações ausentes.
 - Quatro cores de destaque e tokens semânticos compartilhados nos novos componentes. Testes de regressão e Chromium ampliados. Não representa ainda auditoria visual de todos os módulos ou cobertura funcional de todos os métodos IPC.
+
+- Auditoria IPC reproduzível na CI, com referências literais ou classificação explícita de rotinas internas. Não equivale a comprovação de acesso funcional de todos os métodos. Adiamento não aceita resultado medido; teste de persistência incluído.

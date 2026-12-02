@@ -6166,6 +6166,7 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
           notes: z.string().max(2000).optional(),
         }).optional(),
       }).parse(payload ?? {});
+      if(input.decision==='ADIADO'&&input.outcome)throw Error('adiamento não é resultado observado');
       if (input.decision === 'IMPLEMENTADO' && !input.outcome) throw new Error('para registrar uma ação implementada, informe métricas de antes/depois, amostra e origem');
       const outcome = input.outcome;
       if (outcome) {
