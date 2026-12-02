@@ -798,3 +798,13 @@ body{font-family:var(--lord-font)}
   #view[data-render-view="prestart"] .kv{display:flex;flex-wrap:wrap;gap:4px 12px}
   #view[data-render-view="productOperations"] .form-grid{grid-template-columns:minmax(0,1fr)}
 }
+
+/* Competition: keep forms, long action labels and result cards inside narrow viewports. */
+@media(max-width:680px){
+  #view[data-render-view="competition"] :is(.card,.card-body,.form-grid,.form-grid>*,.form-row,.form-row>*,.actions,.tabs,.checks,.rel-card,.rel-head,.rel-head>*,.table-wrap,.out){min-width:0;max-width:100%}
+  #view[data-render-view="competition"] .form-grid{grid-template-columns:minmax(0,1fr)}
+  #view[data-render-view="competition"] :is(.btn,.tab,label,p,.note,.rationale,.rel-head>*){white-space:normal;overflow-wrap:anywhere}
+  #view[data-render-view="competition"] :is(input,select,textarea){min-width:0;max-width:100%}
+  #view[data-render-view="competition"] :is(.actions,.tabs,.checks,.rel-head){flex-wrap:wrap}
+  #view[data-render-view="competition"] .kpi-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,158px),1fr))}
+}
