@@ -5024,7 +5024,7 @@ describe('4.2.2 final positive IPC evidence',()=>{
     expect(result.ok,JSON.stringify(result.error)).toBe(true);
     expect(result.result).toMatchObject({ok:true,proposalId:expect.any(String)});
     const proposalId=(result.result as {proposalId:string}).proposalId;
-    expect((await call('autoupgrade.inspect',{proposalId})).result).toMatchObject({status:'PROPOSTO',diff:diff.trim(),syntaxValid:true,tests:[{passed:false}]});
+    expect((await call('autoupgrade.inspect',{proposalId})).result).toMatchObject({status:'PROPOSTO',diff,syntaxValid:true,tests:[{passed:false}]});
     expect((await call('autoupgrade.rollback',{proposalId})).result).toMatchObject({ok:false,message:expect.stringContaining('Nenhum arquivo foi alterado')});
     expect(db.row('SELECT status FROM auto_upgrade_proposals WHERE id=?',proposalId)).toMatchObject({status:'PROPOSTO'});
   });
