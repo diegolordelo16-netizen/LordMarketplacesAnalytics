@@ -598,7 +598,12 @@ describe('SEO externo integrado',()=>{
       expect((await call('seo.watch.history',{accountId,id:watch.id})).result).toMatchObject([{position:4,status:'OBSERVED',costUsd:0.01}]);
       expect((await call('seo.watch.history',{accountId:other,id:watch.id})).ok).toBe(false);
       expect((await call('seo.watch.list',{accountId})).result).toMatchObject([{id:watch.id,remaining:0,enabled:0}]);
-      const activeWatch=(await call('seo.watch.create',{accountId,keyword:'capacete',domain:'own.com',intervalDays:1,maxRuns:1,confirmedPaidSchedule:true})).result as {id:string};
+      // The original watch is retained for audit and has a unique account/keyword/domain/device/location key.
+      expect((await call('seo.watch.create',{accountId,keyword:'capacete',domain:'own.com',intervalDays:1,maxRuns:1,confirmedPaidSchedule:true})).ok).toBe(false);
+      const activeWatchResponse=await call('seo.watch.create',{accountId,keyword:'luva moto',domain:'own.com',intervalDays:1,maxRuns:1,confirmedPaidSchedule:true});
+      expect(activeWatchResponse.ok,JSON.stringify(activeWatchResponse.error)).toBe(true);
+      const activeWatch=activeWatchResponse.result as {id:string};
+      expect(activeWatch.id).toBeTruthy();
       expect((await call('seo.watch.disable',{accountId,id:activeWatch.id})).ok).toBe(true);
       expect((await call('seo.watch.list',{accountId})).result).toEqual(expect.arrayContaining([expect.objectContaining({id:activeWatch.id,enabled:0})]));
       const config=await call('seo.config.save',{login:'encrypted-login',password:'encrypted-password',enableSchedules:false});expect(config.result).toMatchObject({configured:true,source:'LOCAL_ENCRYPTED',schedulesEnabled:false});expect(JSON.stringify(config)).not.toContain('encrypted-password');
