@@ -67,6 +67,7 @@ afterEach(() => {
 });
 
 // Observed responses, not a claim of exhaustive business-rule coverage.
+const verifiedPolicyBlocks=new Set<string>();
 const ipcEvidence=new Map<string,{accepted:number;denied:number;rejected:number;codes:Record<string,number>}>();
 const call = async (method: string, payload?: unknown, useToken = true) => {
   const result=await service.handle({ id:'r',protocolVersion:1,method,payload,token:useToken?token:undefined });
@@ -84,6 +85,7 @@ afterAll(()=>{
   if(process.env.LORD_IPC_EVIDENCE!=='1')return;
   mkdirSync('ui-audit-artifacts',{recursive:true});
   writeFileSync('ui-audit-artifacts/ipc-observed.json',JSON.stringify(Object.fromEntries(ipcEvidence),null,2));
+  writeFileSync('ui-audit-artifacts/ipc-policy-blocks.json',JSON.stringify([...verifiedPolicyBlocks],null,2));
 });
 
 function seedImportAccount(id: string): void {
@@ -5033,6 +5035,8 @@ describe('4.2.2 final positive IPC evidence',()=>{
     expect(db.row('SELECT diff_text FROM auto_upgrade_proposals WHERE id=?',proposalId)).toMatchObject({diff_text:storedDiff});
     expect((await call('autoupgrade.rollback',{proposalId})).result).toMatchObject({ok:false,message:expect.stringContaining('Nenhum arquivo foi alterado')});
     expect(db.row('SELECT status FROM auto_upgrade_proposals WHERE id=?',proposalId)).toMatchObject({status:'PROPOSTO'});
+    expect(db.row("SELECT result FROM audit_log WHERE action='AUTOUPGRADE_ROLLBACK' AND entity_id=?",proposalId)).toMatchObject({result:'BLOCKED'});
+    verifiedPolicyBlocks.add('autoupgrade.rollback');
   });
   it('creates one local rollback draft via audit IPC and requires subsequent verified publication',async()=>{
     const accountId='audit-rollback-positive',listingId='audit-rollback-listing',at=new Date().toISOString();seedImportAccount(accountId);
