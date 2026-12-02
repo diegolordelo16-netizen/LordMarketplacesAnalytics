@@ -802,8 +802,8 @@ test('specialized charts preserve unknown observations and do not synthesize sta
  assert.match(heat,/2026-11-02 · Sem observação/);assert.match(heat,/2026-11-01 · 0/);
  const spark=vm.runInContext('renderHistoryChart([{date:"2026-11-01",orders:0},{date:"2026-11-03",orders:8}],"orders","sparkline")',ctx);
  assert.equal((spark.match(/M /g)||[]).length,2);
- const funnel=vm.runInContext('renderObservedFunnel({label:"A",growthOpportunity:{funnel:{visits:10,orders:0}}})',ctx);
- assert.match(funnel,/Sem observação/);assert.match(funnel,/<strong>0<\/strong>/);
+ const funnel=vm.runInContext('renderObservedFunnel({label:"A",growthOpportunity:{funnel:{visits:10,orders:0}},funnelDetails:{checkout:3}})',ctx);
+ assert.match(funnel,/Sem observação/);assert.match(funnel,/<strong>0<\/strong>/);assert.match(funnel,/<strong>3<\/strong>/);
  assert.equal(vm.runInContext('renderParticipationTreemap([{current:{metrics:{gmv:-10}}}],"gmv",String)',ctx),'');
  assert.equal(vm.runInContext('renderForecastVisual([{week:1,low:8,value:4,high:9}])',ctx),'');
 });

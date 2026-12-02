@@ -189,7 +189,7 @@ function renderParticipationTreemap(rows,metric,format){
 }
 function renderObservedFunnel(row){
   const f=row?.growthOpportunity?.funnel||{},d=row?.funnelDetails||{};
-  const stages=[['Impressões totais',d.totalImpressions],['Visitas',f.visits],['Carrinho',d.addToCart],['Checkout',d.checkoutStarts],['Pedidos',f.orders]];
+  const stages=[['Impressões totais',d.totalImpressions],['Visitas',f.visits],['Carrinho',d.addToCart],['Checkout',d.checkout],['Pedidos',f.orders]];
   const scale=stages.reduce((max,[,v])=>typeof v==='number'&&Number.isFinite(v)&&v>=0?Math.max(max,v):max,1);
   return '<details><summary>Visualizar etapas: '+esc(row.label||row.id)+'</summary><p class="muted small">Contagens observadas por etapa, não usuários únicos nem coorte comprovada. Não calcula perdas quando as origens são incompatíveis.</p>'+stages.map(([label,v])=>'<div class="lord-funnel-row"><span>'+esc(label)+'</span>'+(typeof v==='number'&&Number.isFinite(v)&&v>=0?'<div class="lord-funnel-track"><span style="width:'+v/scale*100+'%"></span><strong>'+num(v)+'</strong></div>':'<span>Sem observação</span>')+'</div>').join('')+'</details>';
 }
@@ -2787,7 +2787,7 @@ function mountOpportunityPreview(panel, result) {
   status.replaceChildren(...[['all','Todos os estados'],...values.filter(s=>s!=='all').map(s=>[s,s])].map(([v,label])=>{const option=document.createElement('option');option.value=v;option.textContent=label;return option;}));
   if(values.includes(current))status.value=current;
   function render(){output.innerHTML=result.error?'<p class="muted" role="status">'+esc(result.error)+'</p>':renderOpportunityPreview(rows,order.value,status.value,query.value,Number(confidence.value),Number(limit.value));applyAgentActionPermissions(output);}
-  order.onchange=render;status.onchange=render;query.oninput=render;confidence.onchange=render;limit.onchange=render;render();
+  order.onchange=render;status.onchange=render;query.oninput=render;confidence.onchange=render;limit.onchange=render;output.oninput=event=>{if(event.target.closest('[data-opp-classification]'))output.dataset.dirty='true';};render();
 }
 
 function executivePulseMarkup() {
@@ -2795,7 +2795,7 @@ function executivePulseMarkup() {
 }
 async function refreshExecutivePulse(host) {
   const panel = host?.querySelector('.lord-pulse');
-  if (!panel || panel.dataset.loading === 'true' || !panel.isConnected || panel.querySelector('[data-opp-classification]:focus-within')) return;
+  if (!panel || panel.dataset.loading === 'true' || !panel.isConnected || panel.querySelector('[data-opp-classification]:focus-within') || panel.querySelector('[data-opp-results][data-dirty=true]')) return;
   const accountId = state.accountId;
   const sessionAtStart = state.token;
   const scope = accountId ? {accountId} : {};
@@ -3892,7 +3892,7 @@ const ACTIONS = {
     if(!form||(state.accountId&&state.accountId!==d.account))throw Error('Escopo mudou; atualize a consulta.');
     const classification=Object.fromEntries([...form.querySelectorAll('[data-opp-field]')].map(el=>[el.dataset.oppField,el.value.trim()||null]));
     await api('agent.opportunity.classify',{recommendationId:d.id,accountId:d.account||null,classification});
-    toast('Classificação pessoal salva.');document.activeElement?.blur();await refreshExecutivePulse(document);
+    toast('Classificação pessoal salva.');const output=form.closest('[data-opp-results]');if(output)delete output.dataset.dirty;document.activeElement?.blur();await refreshExecutivePulse(document);
   },
   'agent-feedback': async (d) => {
     const reason = window.prompt('Motivo ou observação (opcional):','');

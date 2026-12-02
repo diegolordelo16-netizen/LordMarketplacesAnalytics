@@ -4604,7 +4604,14 @@ describe('Opportunity triage',()=>{
     expect((await call('agent.opportunity.classify',{recommendationId:'opp-id',accountId:'opp-defer',classification})).ok).toBe(true);
     service=build();
     const recommendations=(await call('agent.recommendations',{accountId:'opp-defer'})).result as {classification_json:string}[];
-    expect(JSON.parse(recommendations[0].classification_json)).toEqual(classification);
+    expect(recommendations).toHaveLength(1);
+    expect(JSON.parse(recommendations[0]!.classification_json)).toEqual(classification);
+    expect((await call('user.upsert',{email:'opportunity-viewer@local.test',displayName:'Viewer',role:'visualizador',password:'senha-viewer-123'})).ok).toBe(true);
+    const otherLogin=await call('auth.login',{email:'opportunity-viewer@local.test',password:'senha-viewer-123'},false);
+    const otherToken=(otherLogin.result as {token:string}).token;
+    const other=(method:string,payload:unknown)=>service.handle({id:'opp-other',protocolVersion:1,method,payload,token:otherToken});
+    expect((await other('agent.recommendations',{accountId:'opp-defer'})).result).toEqual([expect.objectContaining({id:'opp-id',classification_json:null})]);
+    expect((await other('agent.opportunity.classify',{recommendationId:'opp-id',accountId:'opp-defer',classification})).error?.code).toBe('FORBIDDEN');
     const result=await call('agent.feedback',{recommendationId:'opp-id',decision:'ADIADO',reason:'Revisão na próxima janela'});
     expect(result.ok).toBe(true);
     expect(result.result).toMatchObject({decision:'ADIADO',verificationStatus:'NOT_PROVIDED'});
