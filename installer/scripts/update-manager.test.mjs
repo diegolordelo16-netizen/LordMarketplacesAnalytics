@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, truncateSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { buildManifest, verifyPayload, installUpdate, rollbackUpdate, recoverUpdate, installedBuildDigest } from './update-manager.mjs';
+import { buildManifest, verifyPayload, installUpdate, rollbackUpdate, recoverUpdate, installedBuildDigest, MAX_UPDATE_BYTES } from './update-manager.mjs';
 const hash=p=>createHash('sha256').update(readFileSync(p)).digest('hex');
 function tree(root,version){
   for(const name of ['local-agent/migrations','native-host','extension'])mkdirSync(join(root,name),{recursive:true});
@@ -87,4 +87,15 @@ test('same-version build requires explicit installed fingerprint and supports ro
  const result=await installUpdate({...f,expectedDigest,expectedInstalledDigest});assert.equal(result.version,'3.16.0');assert.equal(result.commit,'b'.repeat(40));assert.notEqual(result.buildDigest,expectedInstalledDigest);
  await assert.rejects(installUpdate({...f,expectedDigest,expectedInstalledDigest:result.buildDigest}),/já instalado/);
  await rollbackUpdate(f);assert.equal(installedBuildDigest(f.root),expectedInstalledDigest);
+});
+
+test('rejects oversized model payload before hashing its bytes',t=>{
+ const f=fixture(t),file=join(f.payload,'local-agent/model.onnx');
+ writeFileSync(file,'');truncateSync(file,MAX_UPDATE_BYTES+1);
+ assert.throws(()=>buildManifest(f.payload,'3.17.0','a'.repeat(40)),/pacote acima do limite/);
+});
+test('streamed model digest matches SHA-256 across chunk boundaries',t=>{
+ const f=fixture(t),file=join(f.payload,'local-agent/model.onnx');
+ writeFileSync(file,Buffer.alloc(2*1024*1024+123,0x4a));
+ assert.equal(buildManifest(f.payload,'3.17.0','a'.repeat(40)).files['local-agent/model.onnx'].sha256,hash(file));
 });
