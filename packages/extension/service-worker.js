@@ -1681,7 +1681,7 @@ async function prepareVisualFallback(tabId, requireActive=true){
     const ctx=await visualContext(tabId,requireActive),payload={accountId:ctx.accountId,origin:ctx.origin,pageKind:ctx.pageKind,layoutHash:ctx.layoutHash};
     const cfg=await callService('capture.vision.lookup',payload);
     if(!cfg?.ok||!cfg.result?.enabled)return null;
-    return {...ctx,diagnosis:cfg.result.diagnosis,automatic:cfg.result.automatic===true,apiFallback:cfg.result.apiFallback===true,screenshotAutomatic:cfg.result.screenshotAutomatic===true,localOcr:cfg.result.localOcr===true,revision:cfg.result.revision,rule:cfg.result.rule??null};
+    return {...ctx,diagnosis:cfg.result.diagnosis,automatic:cfg.result.automatic===true,apiFallback:cfg.result.apiFallback===true,screenshotAutomatic:cfg.result.screenshotAutomatic===true,localOcr:cfg.result.localOcr===true,localOmni:cfg.result.localOmni===true,revision:cfg.result.revision,rule:cfg.result.rule??null};
   }catch{return null;}
 }
 // Only our newly opened Gemini tab, never an existing conversation. No account data,
@@ -1739,6 +1739,23 @@ async function geminiWebRead(){
  if(document.querySelector('button[aria-label="Stop response"],button[aria-label="Parar resposta"]'))return null;
  return typeof text==='string'?text.slice(0,200):null;
 }
+// Ground visual candidates against visible, unambiguous DOM links. No coordinate click.
+function matchLocalVisualRoutes(expectedUrl,regions){
+ if(location.href!==expectedUrl||!Array.isArray(regions)||document.querySelector('input[type="password"],iframe[src*="captcha" i],iframe[src*="challenge" i]'))return [];
+ const action=/(?:^|[^a-z])(?:edit|editar|alterar|save|salvar|delete|excluir|remove|remover|cancel|cancelar|publish|publicar|create|criar|buy|comprar|checkout|payment|pagar|submit|enviar|confirm|confirmar|approve|aprovar|transfer|transferir|logout|sair|download|export|exportar|update|atualizar|settings|configurar|senha|password)(?:[^a-z]|$)/i;
+ const links=[...document.querySelectorAll('nav a[href],aside a[href],[role="navigation"] a[href],[role="menu"] a[href],[role="tablist"] a[href]')].filter(e=>{
+  const r=e.getBoundingClientRect(),style=getComputedStyle(e);
+  return r.width>0&&r.height>0&&r.x>=0&&r.y>=0&&r.right<=innerWidth&&r.bottom<=innerHeight&&style.visibility!=='hidden'&&style.display!=='none'&&!e.hasAttribute('download')&&!e.closest('form,[hidden],[aria-hidden="true"],[contenteditable="true"]')&&e.getAttribute('aria-disabled')!=='true'&&!action.test((e.getAttribute('aria-label')||e.textContent||'').normalize('NFD').replace(/[\u0300-\u036f]/g,''));
+ }).slice(0,200).map(e=>{const r=e.getBoundingClientRect();return {url:e.href,box:[r.x/innerWidth,r.y/innerHeight,r.right/innerWidth,r.bottom/innerHeight]};});
+ const iou=(a,b)=>{const x=Math.max(0,Math.min(a[2],b[2])-Math.max(a[0],b[0])),y=Math.max(0,Math.min(a[3],b[3])-Math.max(a[1],b[1]));const i=x*y,u=(a[2]-a[0])*(a[3]-a[1])+(b[2]-b[0])*(b[3]-b[1])-i;return u>0?i/u:0;};
+ const found=[];
+ for(const r of regions){
+  if(!Array.isArray(r.box)||r.box.length!==4||!r.box.every(v=>Number.isFinite(v)&&v>=0&&v<=1)||r.confidence<.5)continue;
+  const matches=links.filter(l=>iou(l.box,r.box)>=.45);
+  if(matches.length===1){try{const u=new URL(matches[0].url);if(u.origin===location.origin&&u.protocol==='https:'&&!u.username&&!u.password)found.push(u.href);}catch{}}
+ }
+ return [...new Set(found)].slice(0,50);
+}
 async function automaticVisualDiagnosis(ctx){
  if(!ctx||(!ctx.localOcr&&!ctx.automatic&&!ctx.apiFallback)||ctx.diagnosis||visionRunning)return ctx;
  visionRunning=true;let tabId=null,sent=false,image=null;
@@ -1758,7 +1775,14 @@ async function automaticVisualDiagnosis(ctx){
      const local=await callHttp('capture.vision.local',{...payload,screenshotPng:localImage.base64,expectedRevision:ctx.revision},50000);
      const result=local?.result;
      if(!await sourceUnchanged())return {...ctx,automaticResult:'Página alterada durante OCR local.'};
-     if(local?.ok&&result?.ok&&result.diagnosis==='TABLE_LAYOUT_CHANGED')return {...ctx,diagnosis:result.diagnosis,automaticResult:'OCR local PaddleOCR/RapidOCR: leitores locais serão verificados.'};
+     // Visual detections are candidates only; intersect with live DOM and never click coordinates.
+     let visualRoutes=[];
+     if(local?.ok&&result?.ok&&result.detectorStatus==='OK'&&Array.isArray(result.regions)){
+      const regions=result.regions.filter(r=>r.confidence>=.5&&Array.isArray(r.box)&&r.box.length===4&&r.box.every(v=>Number.isFinite(v)&&v>=0&&v<=1)).slice(0,200);
+      const observation=(await chrome.scripting.executeScript({target:{tabId:ctx.tabId},func:matchLocalVisualRoutes,args:[ctx.url,regions]}))[0]?.result;
+      if(await sourceUnchanged()&&Array.isArray(observation))visualRoutes=observation.filter(u=>browserAgentUrl(u,[ctx.origin],true)).slice(0,50);
+     }
+     if(local?.ok&&result?.ok&&result.diagnosis==='TABLE_LAYOUT_CHANGED')return {...ctx,diagnosis:result.diagnosis,visualRoutes,detectorStatus:result.detectorStatus,automaticResult:'OCR local PaddleOCR/RapidOCR: leitores locais serão verificados.'};
      if(!ctx.automatic&&!ctx.apiFallback)return {...ctx,automaticResult:local?.ok&&result?.ok?'OCR local concluído sem estratégia validável.':'OCR local indisponível.'};
     }
    }catch{if(!ctx.automatic&&!ctx.apiFallback)return {...ctx,automaticResult:'OCR local indisponível.'};}
@@ -2103,10 +2127,11 @@ function browserAgentPriority(url,goal){
  const rules={SALES:/vendas|sales|orders?|pedidos|report|metric/i,LISTINGS:/anuncios|listings|products?|produtos|catalog/i,ADS:/ads|publicidade|advertising/i,STOCK:/inventory|estoque|stock/i,SERVICE:/questions|perguntas|reputation|reputacao|returns|devolucoes|complaints|reclamacoes/i,RESEARCH:/search|results|catalog|docs|help|pricing/i};
  return goal==='ALL'?1:rules[goal]?.test(path)?3:0;
 }
-function browserAgentPlan(links,origins,seen,goal,memory=[],custom='',preferred=null,discovered=[]){
+function browserAgentPlan(links,origins,seen,goal,memory=[],custom='',preferred=null,discovered=[],visualRoutes=[]){
  const known=new Set(memory.filter(m=>m.captured===true).map(m=>m.url));
- const words=browserAgentWords(custom),observed=new Set(discovered);
- const score=url=>browserAgentPriority(url,goal)+ (preferred?browserAgentPriority(url,preferred):0)+words.filter(w=>new URL(url).pathname.toLowerCase().includes(w)).length*4;
+ const words=browserAgentWords(custom),observed=new Set(discovered),visual=new Set(visualRoutes);
+ const learned=new Map(memory.map(m=>[m.url,m]));
+ const score=url=>browserAgentPriority(url,goal)+ (preferred?browserAgentPriority(url,preferred):0)+words.filter(w=>new URL(url).pathname.toLowerCase().includes(w)).length*4+Number(visual.has(url))*2+Math.min(3,learned.get(url)?.successes??0)-Math.min(3,learned.get(url)?.failures??0);
  return [...new Set((Array.isArray(links)?links:[]).map(u=>{const clean=browserAgentUrl(u,origins,true);return clean?browserAgentUrl(clean,origins,observed.has(clean)):null;}).filter(u=>u&&!seen.includes(u)))].sort((a,b)=>score(b)-score(a)||Number(known.has(b))-Number(known.has(a))||a.localeCompare(b)).slice(0,100);
 }
 // Runs in the isolated world: no credentials, raw page text, inputs, screenshots,
@@ -2449,7 +2474,7 @@ async function browserAgentTick(){
    if(!inspected||after.active||after.url!==url||!await browserAgentPermission(origin)){await finish('PAUSED','CONTEXT_CHANGED');return;}
    if(inspected.blocked){await browserAgentEvent(j,'BLOCKED',origin);await finish('PAUSED','LOGIN_OR_CHALLENGE');return;}
    const digest=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(inspected.shape))))].map(v=>v.toString(16).padStart(2,'0')).join('');
-   let state='STRUCTURE_ONLY';
+   let state='STRUCTURE_ONLY',visualRoutes=[];
    if(j.accountId&&marketplaceOf(url)){
     const info=await readCapturePageInfo(tab.id);
     if(info?.loginRequired||info?.challenge){await finish('PAUSED','LOGIN_OR_CHALLENGE');return;}
@@ -2463,6 +2488,7 @@ async function browserAgentTick(){
      j.captureStarted=url;await browserAgentSave(s);
      const result=await captureTab(tab.id,{accountId:j.accountId,url:info.url,pageKind:info.pageKind,filterSignature:info.filterSignature});
      state=result.ok?'CAPTURED':result.queued?'CAPTURE_PENDING':'NO_DATA';
+     if(result.ok&&Array.isArray(result.visual?.visualRoutes))visualRoutes=result.visual.visualRoutes.filter(u=>browserAgentUrl(u,s.sites,true)).slice(0,50);
      await browserAgentEvent(j,result.ok?'CAPTURE':result.queued?'CAPTURE_PENDING':'UNKNOWN',origin);
     }else{state='UNKNOWN';await browserAgentEvent(j,'UNKNOWN',origin);}
    }
@@ -2488,9 +2514,9 @@ async function browserAgentTick(){
     if(entry){entry.validatedCategory=incoming.category;entry.validatedAt=Date.now();}
    }
    j.strategy=null;
-   s.memory=[...s.memory.filter(m=>m.url!==url||m.accountId!==j.accountId),{url,accountId:j.accountId,hash:digest,observations:Math.min(1000000,(previous?.observations??0)+1),changes:(previous?.changes??0)+Number(!!previous&&previous.hash!==digest),captured:state==='CAPTURED',controls,...(learned?{validatedCategory:learned,validatedAt:previous.validatedAt}:{}),lastAt:Date.now()}].slice(-200);
+   s.memory=[...s.memory.filter(m=>m.url!==url||m.accountId!==j.accountId),{url,accountId:j.accountId,hash:digest,observations:Math.min(1000000,(previous?.observations??0)+1),changes:(previous?.changes??0)+Number(!!previous&&previous.hash!==digest),captured:state==='CAPTURED',successes:Math.min(100,(previous?.hash===digest?previous.successes??0:0)+Number(state==='CAPTURED')),failures:Math.min(100,(previous?.hash===digest?previous.failures??0:0)+Number(state==='NO_DATA')),controls,...(learned?{validatedCategory:learned,validatedAt:previous.validatedAt}:{}),lastAt:Date.now()}].slice(-200);
    j.results.push({url,state,controls,tabCaptures:progress.results,planSource:plan.source,category:plan.category,layoutChanged:!!previous&&previous.hash!==digest});j.seen.push(url);
-   j.queue=browserAgentPlan([...j.queue,...inspected.links,...(inspected.navigationLinks??[])],s.sites,j.seen,j.goal,s.memory.filter(m=>m.accountId===j.accountId),j.custom,plan.category,discovered);
+   j.queue=browserAgentPlan([...j.queue,...inspected.links,...(inspected.navigationLinks??[])],s.sites,j.seen,j.goal,s.memory.filter(m=>m.accountId===j.accountId),j.custom,plan.category,discovered,visualRoutes);
    if(plan.category&&j.queue[0]&&browserAgentPriority(j.queue[0],plan.category)>0)j.strategy={from:url,hash:digest,target:j.queue[0],category:plan.category};
    // Preserve explicitly approved seeds even if the URL is not a recognized read route.
    for(const seed of j.seeds)if(!j.seen.includes(seed)&&!j.queue.includes(seed))j.queue.unshift(seed);
