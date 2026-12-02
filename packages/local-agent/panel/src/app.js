@@ -783,7 +783,23 @@ async function viewCompetition() {
   const rankingCard=card('Ranking competitivo — evidências públicas',
     '<p class="muted small">Selecione um produto ou referência de pesquisa. Os grupos separam marketplace e período informado. Ordenação por quantidade mínima vendida visível; quando ausente, por posição observada na busca. Não representa faturamento, participação de mercado ou ranking absoluto.</p>'+
     ([...rankGroups].map(([group,rows])=>'<h3>'+esc(group)+'</h3>'+table(['Ordem','Produto','Vendas exibidas','Preço','Avaliação','Avaliações','Posição observada','Patrocinado','Similaridade','Captura'],rows.map((r,index)=>'<tr><td>'+num(index+1)+'</td><td>'+esc(r.title)+(r.url?'<div class="small muted">'+esc(r.url)+'</div>':'')+'</td><td>'+esc(r.sold_evidence||'Não informado')+'</td><td>'+(r.price_cents==null?'—':brl(r.price_cents))+'</td><td>'+(r.rating==null?'—':num(r.rating,2))+'</td><td>'+(r.reviews==null?'—':num(r.reviews))+'</td><td>'+num(r.observed_order)+'</td><td>'+(r.sponsored===1?'Sim':'Não identificado')+'</td><td>'+(r.similarity_pct==null?'—':num(r.similarity_pct,1)+'%')+'</td><td>'+dt(r.observed_at)+'</td></tr>'),'Sem resultados.')).join('')||'<p>Nenhuma evidência pública coletada. Use a pesquisa de produto e marca ou a varredura do catálogo na extensão.</p>'));
-  return rankingCard + card('Meu produto', `
+  const jobs=accountId?await api('competitor.autonomous',{action:'list',accountId}).catch(()=>[]):[];
+  const autonomousCard=card('Pesquisa e monitoramento autônomos', `
+    <div class="form-grid">
+      <label>Produto para pesquisa livre<input id="autocomp-title" maxlength="200"></label>
+      <label>Marca (opcional)<input id="autocomp-brand" maxlength="200"></label>
+      <label>Limite de produtos do catálogo<input id="autocomp-limit" type="number" min="1" max="500" value="50"></label>
+      <label>Ciclos de monitoramento<input id="autocomp-cycles" type="number" min="1" max="30" value="1"></label>
+      <label>Intervalo (minutos)<input id="autocomp-interval" type="number" min="15" max="43200" value="1440"></label>
+      <div><span class="small muted">Marketplaces</span>${['mercado_livre','shopee','amazon'].map(m=>'<label class="chk"><input class="autocomp-mp" type="checkbox" value="'+m+'" '+(m==='mercado_livre'?'checked':'')+'> '+m+'</label>').join('')}</div>
+    </div><div class="actions">
+      <button class="btn primary" data-act="autocomp-research" ${accountId?'':'disabled'}>Pesquisar produto e marca</button>
+      <button class="btn" data-act="autocomp-selected" ${ownProductId?'':'disabled'}>Pesquisar produto selecionado</button>
+      <button class="btn" data-act="autocomp-catalog" ${accountId?'':'disabled'}>Varrer catálogo capturado</button>
+      <button class="btn ghost" data-act="autocomp-refresh">Atualizar resultados</button>
+    </div><p class="muted small">A extensão executa as tarefas com o navegador aberto. A pesquisa não altera anúncios. Amazon exige permissão pública concedida na extensão. Ciclos falhos ficam disponíveis para revisão.</p>`
+    +table(['Produto','Estado','Ciclos restantes','Próxima execução','Resultado','Ações'],(Array.isArray(jobs)?jobs:[]).map(j=>'<tr><td>'+esc(products.find(p=>p.id===j.own_product_id)?.title||j.own_product_id)+'</td><td>'+esc(j.status)+'</td><td>'+num(j.cycles_remaining)+'</td><td>'+dt(j.due_at)+'</td><td>'+esc(j.result_json||'—')+'</td><td>'+(['QUEUED','NOT_VERIFIED','PAUSED'].includes(j.status)&&j.cycles_remaining>0?'<button class="btn tiny" data-act="autocomp-'+(j.status==='QUEUED'?'pause':'resume')+'" data-id="'+esc(j.id)+'">'+(j.status==='QUEUED'?'Pausar':'Retomar')+'</button>':'')+'</td></tr>'),'Nenhuma tarefa registrada.'));
+  return autonomousCard + rankingCard + card('Meu produto', `
     <div class="form-grid">
       <label>Título <input id="op-title" placeholder="Capacete Norisk FF302 Fechado Fosco Preto"></label>
       <label>Marca <input id="op-brand" placeholder="Norisk"></label>
@@ -3996,6 +4012,27 @@ const ACTIONS = {
     $('#search-out').innerHTML='<p class="muted small">Exemplo ilustrativo, sem gravação no banco.</p>'+table(['Título fictício','Marketplace','Preço fictício'],['<tr><td>Capacete demonstrativo</td><td>Mercado Livre</td><td>R$ 439,00</td></tr>'],'');
     initializeTables($('#search-out'));
   },
+  'autocomp-research':async()=>{
+    const accountId=state.accountId,title=$('#autocomp-title').value.trim(),brand=$('#autocomp-brand').value.trim(),marketplaces=$('.autocomp-mp').filter(c=>c.checked).map(c=>c.value);
+    const cycles=Number($('#autocomp-cycles').value),intervalMinutes=Number($('#autocomp-interval').value);
+    if(!accountId||title.length<2||!marketplaces.length)throw Error('Informe loja, produto e marketplace.');
+    const reference=await api('competitor.ownProduct.upsert',{accountId,marketplace:marketplaces[0],title,brand:brand||null,researchOnly:true});
+    await api('competitor.autonomous',{action:'enqueue',accountId,ownProductId:reference.id,marketplaces,cycles,intervalMinutes});
+    state.ownProductId=reference.id;toast('Pesquisa registrada.');await renderView();
+  },
+  'autocomp-selected':async()=>{
+    const accountId=state.accountId,ownProductId=state.ownProductId,marketplaces=$('.autocomp-mp').filter(c=>c.checked).map(c=>c.value);
+    await api('competitor.autonomous',{action:'enqueue',accountId,ownProductId,marketplaces,cycles:Number($('#autocomp-cycles').value),intervalMinutes:Number($('#autocomp-interval').value)});
+    toast('Pesquisa registrada.');await renderView();
+  },
+  'autocomp-catalog':async()=>{
+    const accountId=state.accountId,marketplaces=$('.autocomp-mp').filter(c=>c.checked).map(c=>c.value);
+    const result=await api('competitor.autonomous',{action:'enqueue',accountId,marketplaces,maxProducts:Number($('#autocomp-limit').value),cycles:Number($('#autocomp-cycles').value),intervalMinutes:Number($('#autocomp-interval').value)});
+    toast(result.queued+' produtos na fila'+(result.truncated?' · limite atingido':''));await renderView();
+  },
+  'autocomp-pause':async(d)=>{await api('competitor.autonomous',{action:'pause',accountId:state.accountId,id:d.id});await renderView();},
+  'autocomp-resume':async(d)=>{await api('competitor.autonomous',{action:'resume',accountId:state.accountId,id:d.id});await renderView();},
+  'autocomp-refresh':renderView,
   'search-plan':async()=>{
     const accountId=state.accountId,ownProductId=state.ownProductId,generation=viewRenderSequence,host=$('#search-plan-out'),marketplaces=$$('.mp-chk').filter(c=>c.checked).map(c=>c.value);
     const r=await api('competitor.searchPlan',{accountId,ownProductId,marketplaces});
