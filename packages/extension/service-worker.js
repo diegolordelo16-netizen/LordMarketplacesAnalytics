@@ -315,6 +315,7 @@ chrome.action.onClicked.addListener(async (tab) => {
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === 'mi.flush') void flushQueue();
   if (alarm.name === 'mi.heartbeat') void browserAgentTick().catch(()=>{});
+  if (alarm.name === 'mi.heartbeat') void competitorCatalogTick().catch(()=>{});
 });
 
 /** Envia um pedido ao host nativo. Lança se o host não estiver instalado. */
@@ -2110,6 +2111,52 @@ async function executePublicCompetitorPlan(input){
     return {outcomes,coverageVerified:false};
   }finally{publicPlanBusy=false;}
 }
+// A bounded catalogue queue survives MV3 suspension. Each item has its own
+// verified search result. Never mark a failed or undispatched product as done.
+const COMP_CATALOG_KEY='mi.competitor.catalog.v1';
+let catalogTickBusy=false;
+async function competitorCatalog(action,input={}){
+ return withCompetitorSchedule(async()=>{
+  const existing=(await chrome.storage.local.get(COMP_CATALOG_KEY))[COMP_CATALOG_KEY];
+  if(action==='status')return existing??null;
+  if(action==='stop'){if(existing)await chrome.storage.local.set({[COMP_CATALOG_KEY]:{...existing,enabled:false}});return {enabled:false};}
+  if(action!=='start'||input.confirmed!==true||typeof input.accountId!=='string'||!input.accountId||!Array.isArray(input.marketplaces)||!input.marketplaces.length||input.marketplaces.length>3||input.marketplaces.some(m=>!['mercado_livre','shopee','amazon'].includes(m))||!Number.isInteger(input.maxProducts)||input.maxProducts<1||input.maxProducts>500)throw Error('Escopo ou limite inválido.');
+  if(existing?.enabled||catalogTickBusy)throw Error('Já existe uma varredura de catálogo em execução.');
+  if(input.marketplaces.includes('amazon')&&!await chrome.permissions.contains({origins:['https://www.amazon.com.br/*']}))throw Error('Permissão Amazon ausente.');
+  const accounts=await callService('account.list',{});if(!accounts?.ok||!accounts.result.some(a=>a.id===input.accountId&&a.is_active))throw Error('Conta ativa necessária.');
+  const products=await callService('competitor.ownProduct.list',{accountId:input.accountId});
+  if(!products?.ok||!Array.isArray(products.result))throw Error('Catálogo indisponível.');
+  const ids=products.result.filter(p=>p.listing_id&&p.title).map(p=>p.id).slice(0,input.maxProducts);
+  if(!ids.length)throw Error('Nenhum produto da loja capturado. Faça a varredura de anúncios primeiro.');
+  const state={enabled:true,accountId:input.accountId,marketplaces:[...new Set(input.marketplaces)],ids,index:0,results:[],fingerprint:await competitorSessionFingerprint(),total:ids.length,truncated:products.result.filter(p=>p.listing_id&&p.title).length>ids.length};
+  await chrome.storage.local.set({[COMP_CATALOG_KEY]:state});return state;
+ });
+}
+async function competitorCatalogTick(){
+ if(catalogTickBusy||publicPlanBusy)return;
+ catalogTickBusy=true;
+ try{
+  await withCompetitorSchedule(async()=>{
+   const s=(await chrome.storage.local.get(COMP_CATALOG_KEY))[COMP_CATALOG_KEY];
+   if(!s?.enabled)return;
+   if(await competitorSessionFingerprint()!==s.fingerprint){s.enabled=false;s.error='Sessão alterada; autorize novamente.';await chrome.storage.local.set({[COMP_CATALOG_KEY]:s});return;}
+   const id=s.ids[s.index];
+   if(!id){s.enabled=false;await chrome.storage.local.set({[COMP_CATALOG_KEY]:s});return;}
+   // One product per tick; persist dispatch before opening pages.
+   if(s.inFlight===id){s.results.push({ownProductId:id,status:'NOT_VERIFIED',reason:'Execução anterior interrompida'});s.index++;delete s.inFlight;}
+   else{
+    s.inFlight=id;await chrome.storage.local.set({[COMP_CATALOG_KEY]:s});
+    try{
+     const result=await executePublicCompetitorPlan({accountId:s.accountId,ownProductId:id,kind:'TITLE',marketplaces:s.marketplaces,confirmed:true});
+     s.results.push({ownProductId:id,status:result.outcomes.every(r=>r.status==='OBSERVED')?'OBSERVED':'NOT_VERIFIED',outcomes:result.outcomes});
+    }catch(error){s.results.push({ownProductId:id,status:'NOT_VERIFIED',reason:String(error?.message||error).slice(0,300)});}
+    s.index++;delete s.inFlight;
+   }
+   if(s.index>=s.ids.length)s.enabled=false;
+   await chrome.storage.local.set({[COMP_CATALOG_KEY]:s});
+  });
+ }finally{catalogTickBusy=false;}
+}
 async function competitorSchedule(action,input={}){
   return withCompetitorSchedule(async()=>{
     const existing=(await chrome.storage.local.get(COMP_PLAN_KEY))[COMP_PLAN_KEY];
@@ -2747,6 +2794,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const action=message.method.slice('browser.agent.'.length);
         const result=await browserAgentCommand(action,message.payload??{});
         sendResponse({ok:true,result});if(['start','resume'].includes(action))void browserAgentTick().catch(()=>{});return;
+      }
+      if(['competitor.catalog.start','competitor.catalog.stop','competitor.catalog.status'].includes(message.method)){
+        const action=message.method.split('.').pop();
+        const result=await competitorCatalog(action,message.payload??{});
+        sendResponse({ok:true,result});if(action==='start')void competitorCatalogTick().catch(()=>{});return;
       }
       if(message.method==='competitor.executePublicPlan'){
         sendResponse({ok:true,result:await executePublicCompetitorPlan(message.payload??{})});return;
