@@ -5085,7 +5085,7 @@ describe('Lord Director 4.2.3 — scoped policy and transactional local plans',(
   const step=(stepId:string)=>call('director.plan.step',{accountId,planId:plan.id,stepId,confirmed:true});
   expect((await step(plan.steps[1]!.id)).ok).toBe(false);
   const first=await step(plan.steps[0]!.id);expect(first.ok,JSON.stringify(first.error)).toBe(true);
-  expect(first.result).toMatchObject({replayed:false,plan:{status:'PENDING',steps:[{status:'COMPLETED',result:{listingCount:1,analyses:[{contextEvidence:{windowVerified:false}}]}},{status:'PENDING'}]}});
+  expect(first.result).toMatchObject({replayed:false,plan:{status:'PENDING',steps:[{status:'COMPLETED',result:{listingCount:1,analyses:[{contextEvidence:{windowVerified:false},directorPriority:{tier:'COLLECT_EVIDENCE',projectedGainCents:null},directorRouting:{requiresEvidence:true,externalCallsMade:0,verifiedRouteCount:0}}]}},{status:'PENDING'}]}});
   const count=()=>db.row<{n:number}>('SELECT COUNT(*) n FROM agent_runs WHERE account_id=?',accountId)?.n;
   const before=count();expect(before).toBe(2);
   db.close();db=new LocalDatabase({file:join(dir,'test.db')});db.migrate();service=build();

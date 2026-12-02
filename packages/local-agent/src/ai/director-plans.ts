@@ -44,7 +44,8 @@ function requirePlan(db:LocalDatabase,actor:Actor,accountId:string,planId:string
 }
 function planView(db:LocalDatabase,p:PlanRow,includeResults=false){
  const steps=db.rows<StepRow>('SELECT * FROM director_plan_steps WHERE plan_id=? ORDER BY position',p.id);
- return {id:p.id,accountId:p.account_id,policyRevision:p.policy_revision,days:p.days,agents:z.array(z.enum(AGENT_KEYS)).min(1).max(14).parse(JSON.parse(p.agents_json)),status:p.status,automatic:p.automatic===1,nextAt:p.next_at,pauseReason:p.pause_reason,createdAt:p.created_at,updatedAt:p.updated_at,mode:'RECOMMENDATION_ONLY' as const,steps:steps.map(s=>({id:s.id,position:s.position,listingId:s.listing_id,dependsOn:s.depends_on,status:s.status,completedAt:s.completed_at,...(includeResults&&s.result_json?{result:JSON.parse(s.result_json) as unknown}:{})}))};
+ const priorities=steps.flatMap(step=>{if(!includeResults||!step.result_json)return [];const result=JSON.parse(step.result_json) as {analyses?:Array<{listingId:string;directorPriority?:{rank:number;tier:string}}>};return (result.analyses??[]).filter(a=>a.directorPriority&&Number.isInteger(a.directorPriority.rank)).map(a=>({listingId:a.listingId,stepId:step.id,...a.directorPriority!}));}).sort((a,b)=>a.rank-b.rank||a.listingId.localeCompare(b.listingId));
+ return {id:p.id,accountId:p.account_id,policyRevision:p.policy_revision,priorities,days:p.days,agents:z.array(z.enum(AGENT_KEYS)).min(1).max(14).parse(JSON.parse(p.agents_json)),status:p.status,automatic:p.automatic===1,nextAt:p.next_at,pauseReason:p.pause_reason,createdAt:p.created_at,updatedAt:p.updated_at,mode:'RECOMMENDATION_ONLY' as const,steps:steps.map(s=>({id:s.id,position:s.position,listingId:s.listing_id,dependsOn:s.depends_on,status:s.status,completedAt:s.completed_at,...(includeResults&&s.result_json?{result:JSON.parse(s.result_json) as unknown}:{})}))};
 }
 export function listDirectorPlans(db:LocalDatabase,actor:Actor,accountId:string){
  scope(db,actor,accountId);

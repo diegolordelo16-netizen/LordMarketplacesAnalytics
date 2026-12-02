@@ -55,6 +55,7 @@ import { listingSeoEvidence } from './ai/agent-evidence';
 import { revenueDrivers } from './growth/revenue-drivers';
 import { growthOpportunity } from './growth/growth-opportunity';
 import { financialOpportunity } from './growth/financial-opportunity';
+import {directorPriority} from './ai/director-priority';
 import { adsPolicySchema,adsPolicyKey,readAdsPolicy,hourlyBucketsSchema,hourlyStudy,adsIntelligence } from './growth/ads-intelligence';
 import { contentPolicySchema,contentPolicyKey,readContentPolicy,contentIntelligence } from './growth/content-intelligence';
 import { portfolioPolicySchema,portfolioKey,readPortfolio,portfolioMatrix } from './growth/portfolio-matrix';
@@ -6117,7 +6118,7 @@ export class LocalService {
     });
 
     // ------------------------------------------------------------ agentes
-    const runObservedAnalysis=(payload:unknown,auth:AuthContext|null)=>db.transaction(() => {
+    const runObservedAnalysis=(payload:unknown,auth:AuthContext|null,forDirector=false)=>db.transaction(() => {
       const i = z.object({ mode: z.enum(['RAPIDA','PADRAO','FORENSE','360']), accountId: z.string().optional(), listingId: z.string().optional(), catalogProductId: z.string().optional(), days: z.number().int().min(1).max(365).default(30),agents:z.array(z.enum(AGENT_KEYS)).min(1).max(14).optional(),offset:z.number().int().min(0).max(1000000).default(0),limit:z.number().int().min(1).max(300).optional() }).refine((value) => !(value.listingId && value.catalogProductId), 'selecione anúncio ou produto, não ambos').parse(payload);
       if(i.accountId&&!db.row('SELECT id FROM accounts WHERE id=? AND is_active=1',i.accountId))throw Error('conta ativa não encontrada');
       const selected: AgentKey[] = i.agents?[...new Set(i.agents)]:i.mode === 'RAPIDA' ? ['finance','inventory','ads','conversion_cro'] : i.mode === 'PADRAO' ? ['seo_demand','ads','competition','conversion_cro','finance','inventory','content_postpurchase','pricing_offer'] : [...AGENT_KEYS];
@@ -6192,7 +6193,16 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
           db.db.prepare(`INSERT INTO agent_recommendations (id,agent_run_id,account_id,listing_id,diagnosis,evidence_json,window,facts_json,hypotheses_json,confidence,missing_data_json,impact_range_json,risk,guardrail_metric,action_proposed,alternative,requires_approval,required_permission,verification_criteria,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
             .run(randomUUID(), runId, listing.account_id, listing.id, rec.diagnosis, JSON.stringify(rec.evidence), rec.window, JSON.stringify(rec.facts), JSON.stringify(rec.hypotheses), rec.confidence, JSON.stringify(rec.missingData), rec.impactRange ? JSON.stringify(rec.impactRange) : null, rec.risk, rec.guardrailMetric, rec.actionProposed, rec.alternative, rec.requiresApproval ? 1 : 0, rec.requiredPermission, rec.verificationCriteria, 'PROPOSTA', nowIso());
         }
-        return { listingId:listing.id,accountId:listing.account_id,marketplace:listing.marketplace,missingData:missing,recommendationCount:recs.length,recommendations:recs,disabledAgents:selected.filter(key=>!available.includes(key)),director:summary,contextEvidence:{snapshotId:verified?snapshot?.id??null:null,capturedAt:snapshot?.captured_at??null,windowVerified:verified,period:{start,end},realizedProfitId:validProfit?profit?.id??null:null,marginPct:margin,returnReasonGroups:reasons.length,externalSeo} };
+        const priority=forDirector?directorPriority({context:ctx,snapshotId:verified?snapshot?.id??null:null,capturedAt:snapshot?.captured_at??null,windowVerified:verified,records,observedRevenue:{gmv:p?.revenue_profit.gmv??null,netRevenue:p?.revenue_profit.netRevenue??null},summary}):null;
+        let directorRouting:unknown=null;
+        if(priority&&auth){
+          const goal=priority.tier==='PROTECT_STOCK'?'STOCK':priority.tier==='PROTECT_MARGIN'||priority.tier==='RECONCILE_FINANCE'?'SALES':'LISTINGS';
+          const routes=experiences(listing.account_id,auth.userId).filter(m=>m.accountId===listing.account_id&&m.goal===goal);
+          const visual=visionPolicy(listing.account_id),ai=effectiveAiLimits(db,listing.account_id);
+          const canNavigate=this.permitted(auth,'execute_task')&&!this.readEmergency().paused;
+          directorRouting={goal,requiresEvidence:priority.tier==='COLLECT_EVIDENCE'||priority.tier==='RECONCILE_FINANCE',verifiedRouteCount:routes.length,latestReceiptAt:routes.map(r=>r.receiptAt).sort().at(-1)??null,dom:canNavigate?'EXISTING_BROWSER_AGENT':'NOT_AUTHORIZED',ocr:canNavigate&&visual.enabled&&localOcrAvailable()?'AVAILABLE':'UNAVAILABLE_OR_DISABLED',onnx:canNavigate&&visual.enabled&&localOmniAvailable()?'AVAILABLE':'UNAVAILABLE_OR_DISABLED',geminiWeb:canNavigate&&visual.enabled&&visual.automatic&&ai.enabled?'POLICY_PERMITS':'DISABLED',apiFallback:canNavigate&&visual.enabled&&visual.apiFallback&&ai.enabled&&gemini.hasKey()?'POLICY_PERMITS':'DISABLED_OR_NO_KEY',next:'AUTHORIZED_EXTENSION_HANDOFF',externalCallsMade:0,learning:{status:learning.status,causalProof:false,appliedGroups:recs.filter(r=>observed.get(learningActionKey(r.agentKey,r.actionProposed))?.status==='CAUTION').length}};
+        }
+        return { listingId:listing.id,accountId:listing.account_id,marketplace:listing.marketplace,missingData:missing,recommendationCount:recs.length,recommendations:recs,disabledAgents:selected.filter(key=>!available.includes(key)),director:summary,...(forDirector?{directorPriority:priority,directorRouting}:{}),contextEvidence:{snapshotId:verified?snapshot?.id??null:null,capturedAt:snapshot?.captured_at??null,windowVerified:verified,period:{start,end},realizedProfitId:validProfit?profit?.id??null:null,marginPct:margin,returnReasonGroups:reasons.length,externalSeo} };
       });
       this.audit(auth, 'ANALYSIS_RUN', 'analysis', null, 'OK', `${i.mode}: ${analyses.length} anúncios`);
       return { ok: true, mode: i.mode, scope: i.catalogProductId ? 'catalog_product' : i.listingId ? 'listing' : i.accountId ? 'account' : 'all_accounts', catalogProductId: i.catalogProductId ?? null, agents: selected, listingCount: analyses.length, totalMatched: listingRows.length, truncated, limit: requestedLimit,offset,nextOffset:truncated?offset+targets.length:null,analyses };
@@ -6213,7 +6223,7 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
         if(this.readEmergency().paused||!this.permitted(actor,'use_gemini_workspace'))throw Error('execução suspensa ou revogada');
         const records=scopeRecords(db),scope=resolveOperationScope(request.accountId,request.listingId);
         if(request.agents.some(agentKey=>effectiveScope(records,{...scope,agentKey}).rule.denied.includes('AGENT')))throw Error('especialista bloqueado pela política vigente');
-        return runObservedAnalysis({mode:'360',...request},actor);
+        return runObservedAnalysis({mode:'360',...request},actor,true);
       });
     });
     this.register('director.plan.cancel',(payload,auth)=>cancelDirectorPlan(db,directorActor(auth),directorPlanSchema.extend({confirmed:z.literal(true)}).strict().parse(payload)));

@@ -3983,7 +3983,7 @@ const ACTIONS = {
   },
   'director-detail':async d=>{
     const accountId=directorAccount(),result=await api('director.plan.get',{accountId,planId:d.id});
-    if(state.accountId===accountId&&$('#director-detail'))$('#director-detail').innerHTML='<pre class="json">'+esc(JSON.stringify(result,null,2))+'</pre>';
+    if(state.accountId===accountId&&$('#director-detail'))$('#director-detail').innerHTML='<h3>Prioridades por evidência</h3>'+table(['Anúncio','Prioridade','Contribuição histórica','Estoque (dias)'],(result.priorities||[]).map(x=>'<tr><td>'+esc(x.listingId)+'</td><td>'+esc(x.tier)+'</td><td>'+ (Number.isSafeInteger(x.historical?.profitCents)?brl(x.historical.profitCents):'Não conciliada')+'</td><td>'+ (typeof x.stockDays==='number'?num(x.stockDays,1):'Não observado')+'</td></tr>'),'Nenhuma análise concluída.')+'<p class="muted small">Contribuição histórica não é ganho previsto. Coletas adicionais devem seguir o agente de navegação autorizado.</p><button type="button" class="btn" data-act="nav" data-view="browserSync">Coletas e recuperação</button><details><summary>Recibos e decisões completas</summary><pre class="json">'+esc(JSON.stringify(result,null,2))+'</pre></details>';
   },
   'director-step':async d=>{
     const accountId=directorAccount();
