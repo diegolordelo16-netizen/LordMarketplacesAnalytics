@@ -108,12 +108,19 @@ function showVision(ctx){
  const c=$('vision-map'),g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);
  for(const b of ctx.layout){g.strokeStyle=VISION_COLORS[b.kind]||'#555';g.lineWidth=2;g.strokeRect(b.x*c.width/100,b.y*c.height/100,b.w*c.width/100,b.h*c.height/100);g.fillStyle=g.strokeStyle;g.font='10px sans-serif';g.fillText(b.kind,b.x*c.width/100+2,b.y*c.height/100+11);}
 }
+async function refreshVisionSettings(){
+ const r=await call('vision.context'),out=$('vision-settings');
+ if(!r?.ok){out.textContent='Abra a área do vendedor e confirme a loja para configurar.';return;}
+ const c=r.result.config,on=v=>v?'ligado':'desligado';
+ out.textContent='Diagnóstico: '+on(c.enabled)+' · Web: '+on(c.automatic)+' · Imagem: '+on(c.screenshotAutomatic)+' · API: '+on(c.apiFallback);
+}
 async function toggleVision(){
  const out=$('vision-config-status'),r=await call('vision.context');
  if(!r?.ok){out.textContent=r?.error?.message||'Confirme a loja no dashboard.';return;}
  const {accountId,origin,config}=r.result;
- if(!confirm(config.enabled?'Desativar diagnóstico visual para esta loja?':'Ativar diagnóstico visual local? O envio ao Gemini web depende da sua revisão.'))return;
+ if(!confirm(config.enabled?'Desativar diagnóstico visual para esta loja?':'Ativar diagnóstico visual para esta loja? Configure o Gemini automático abaixo.'))return;
  const saved=await call('capture.vision.set',{accountId,origin,expectedRevision:config.revision,enabled:!config.enabled,confirmed:true});
+ void refreshVisionSettings();
  out.textContent=saved?.ok?(saved.result.enabled?'Ativado para a loja.':'Desativado.'):(saved?.error?.message||'Falha.');
  if(saved?.ok&&!saved.result.enabled)clearVision();
 }
@@ -126,17 +133,28 @@ async function toggleAutoVision(){
  if(!r?.ok){out.textContent=r?.error?.message||'Confirme a loja no dashboard.';return;}
  const {accountId,origin,config}=r.result;
  const automatic=!config.automatic;
- if(!confirm(automatic?'Autorizar consultas automáticas ao Gemini Web nesta loja, somente com mapas estruturais sem textos? Limite: uma tentativa a cada 10 minutos e cinco por dia na extensão.':'Desativar consultas automáticas nesta loja?'))return;
+ if(!confirm(automatic?'Autorizar consultas automáticas ao Gemini Web nesta loja? A opção de imagem automática define se envia screenshot ou mapa estrutural. Limite: uma tentativa a cada 10 minutos e cinco por dia.':'Desativar consultas automáticas nesta loja?'))return;
  const saved=await call('capture.vision.set',{accountId,origin,expectedRevision:config.revision,enabled:automatic||config.enabled,automatic,confirmed:true});
+ void refreshVisionSettings();
  out.textContent=saved?.ok?(automatic?'Consulta automática experimental ativada.':'Consulta automática desativada.'):saved?.error?.message||'Falha.';
 }
 async function toggleApiVision(){
  const out=$('vision-config-status'),r=await call('vision.context');
  if(!r?.ok){out.textContent=r?.error?.message||'Confirme a loja no dashboard.';return;}
  const {accountId,origin,config}=r.result,apiFallback=!config.apiFallback;
- if(!confirm(apiFallback?'Autorizar fallback pela API Gemini nesta loja? Usa apenas geometria sem dados, respeita limites de IA e pode consumir a cota da chave configurada.':'Desativar fallback pela API nesta loja?'))return;
+ if(!confirm(apiFallback?'Autorizar fallback pela API Gemini nesta loja? Usa a mesma imagem ou mapa do diagnóstico Web, respeita os limites de IA e pode consumir a cota da chave configurada.':'Desativar fallback pela API nesta loja?'))return;
  const saved=await call('capture.vision.set',{accountId,origin,expectedRevision:config.revision,enabled:apiFallback||config.enabled,automatic:config.automatic===true,apiFallback,confirmed:true});
+ void refreshVisionSettings();
  out.textContent=saved?.ok?(apiFallback?'Fallback API habilitado.':'Fallback API desativado.'):saved?.error?.message||'Falha.';
+}
+async function toggleScreenshotVision(){
+ const out=$('vision-config-status'),r=await call('vision.context');
+ if(!r?.ok){out.textContent=r?.error?.message||'Confirme a loja no dashboard.';return;}
+ const {accountId,origin,config}=r.result,screenshotAutomatic=!config.screenshotAutomatic;
+ if(!confirm(screenshotAutomatic?'Enviar automaticamente ao Gemini a imagem visível desta loja quando a captura falhar? Pode incluir informações comerciais ou pessoais. A configuração vale para próximas capturas, somente na aba ativa; abas em segundo plano usam mapa estrutural.':'Desativar envio automático de imagens desta loja?'))return;
+ const saved=await call('capture.vision.set',{accountId,origin,expectedRevision:config.revision,enabled:screenshotAutomatic||config.enabled,screenshotAutomatic,confirmed:true});
+ void refreshVisionSettings();
+ out.textContent=saved?.ok?(screenshotAutomatic?'Imagem automática ativada. Ative também Gemini Web automático; API é opcional.':'Imagem automática desativada.'):saved?.error?.message||'Falha.';
 }
 async function prepareOriginal(){
  const ctx=visionContextCurrent;if(!ctx)return;
@@ -162,16 +180,19 @@ async function openVisionWeb(){
 }
 async function rememberVision(){
  const ctx=visionContextCurrent,diagnosis=$('vision-answer').value;if(!ctx||!diagnosis)return;
- if(!confirm('Confirmar diagnóstico observado? Isso memoriza a classificação, não altera dados nem código de captura.'))return;
+ if(!confirm('Confirmar diagnóstico e testar a recuperação desta captura? O leitor só será aprendido depois de salvar dados válidos.'))return;
  const r=await call('capture.vision.remember',{accountId:ctx.accountId,origin:ctx.origin,pageKind:ctx.pageKind,layoutHash:ctx.layoutHash,diagnosis,confirmed:true});
- if(ctx===visionContextCurrent)$('vision-status').textContent=r?.ok?'Diagnóstico registrado para a mesma estrutura. Não é correção automática do extrator.':(r?.error?.message||'Falha ao memorizar.');
+ if(ctx!==visionContextCurrent)return;
+ if(!r?.ok){$('vision-status').textContent=r?.error?.message||'Falha ao memorizar.';return;}
+ $('vision-status').textContent='Diagnóstico registrado. Testando novamente a captura com os leitores locais…';
+ await capture(ctx);
 }
-async function capture() {
+async function capture(expectedVisionContext=null) {
   const button = $('capture');
   button.disabled = true;
   button.textContent = 'Capturando…';
   clearVision();
-  const res = await call('capture.activeTab');
+  const res = await call('capture.activeTab',expectedVisionContext?{expectedVisionContext}:undefined);
   if(res?.visual)showVision(res.visual);
   if(res?.visual?.automaticResult)$('vision-status').textContent=res.visual.automaticResult;
   button.disabled = false;
@@ -766,8 +787,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('learning-observe').addEventListener('click',()=>void learningAction('observe'));
   $('learning-list').addEventListener('click',()=>void learningAction('list'));
   $('learning-clear').addEventListener('click',()=>void learningAction('clear'));
+  void refreshVisionSettings();
+  chrome.tabs.onActivated?.addListener(()=>void refreshVisionSettings());
   $('vision-enable').addEventListener('click',()=>void toggleVision());
   $('vision-auto').addEventListener('click',()=>void toggleAutoVision());
+  $('vision-screenshot-auto').addEventListener('click',()=>void toggleScreenshotVision());
   $('vision-api').addEventListener('click',()=>void toggleApiVision());
   $('vision-real').addEventListener('click',()=>void prepareOriginal());
   $('vision-copy').addEventListener('click',()=>void openVisionWeb());
@@ -834,7 +858,7 @@ async function renderBrowserAgent(){
  sites.replaceChildren(...s.sites.map(origin=>{const option=document.createElement('option');option.value=origin;option.textContent=origin;return option;}));
  if(s.sites.includes(selected))sites.value=selected;
  out.textContent=j?j.status+' · '+j.seen.length+'/'+j.maxPages+' páginas · '+j.queue.length+' na fila · '+j.results.filter(r=>r.state==='CAPTURED').length+' capturas confirmadas · '+(j.aiUsed??0)+'/'+(j.maxAi??0)+' planejamentos externos':'Nenhuma tarefa iniciada.';
- $('agent-log').textContent=[...(j?.results??[]).slice(-15).map(v=>v.state+' · '+v.url+(v.layoutChanged?' · layout alterado':'')+(v.controls?' · '+JSON.stringify(v.controls):'')+(v.planSource?' · plano '+v.planSource+(v.category?' / '+v.category:''):'')),...s.log.slice(-10).map(v=>v.at+' · '+v.event+(v.origin?' · '+v.origin:''))].join('\n');
+ $('agent-log').textContent=[...(j?.results??[]).slice(-15).map(v=>v.state+' · '+v.url+(v.tabCaptures?.length?' · abas: '+v.tabCaptures.map(t=>t.state).join(', '):'')+(v.layoutChanged?' · layout alterado':'')+(v.controls?' · '+JSON.stringify(v.controls):'')+(v.planSource?' · plano '+v.planSource+(v.category?' / '+v.category:''):'')),...s.log.slice(-10).map(v=>v.at+' · '+v.event+(v.origin?' · '+v.origin:''))].join('\n');
  const busy=j&&['RUNNING','PAUSED'].includes(j.status);
  $('agent-start').disabled=!!busy;$('agent-pause').disabled=j?.status!=='RUNNING';$('agent-resume').disabled=j?.status!=='PAUSED';$('agent-stop').disabled=!busy;
 }
@@ -860,7 +884,7 @@ document.addEventListener('DOMContentLoaded',async()=>{
   const confirmedExternal=maxAi>0&&(aiWeb||aiApi)?confirm('Autoriza enviar ao Gemini somente categorias e contagens estruturais? A API pode gerar custo.'):false;
   if(maxAi>0&&(aiWeb||aiApi)&&!confirmedExternal)return;
   if(maxAi>0&&aiWeb&&!await chrome.permissions.request({origins:['https://gemini.google.com/*']}).catch(()=>false)){ $('agent-state').textContent='Permissão Gemini Web não concedida.';return; }
-  void browserAgentPanelAction('start',{seeds,goal:$('agent-goal').value,custom:$('agent-custom').value,menus:$('agent-menus').checked,aiWeb,aiApi,maxAi,confirmedExternal,accountId:$('agent-account').value||null,maxPages:Number($('agent-limit').value),scroll:$('agent-scroll').checked,confirmed:true});
+  void browserAgentPanelAction('start',{seeds,goal:$('agent-goal').value,custom:$('agent-custom').value,menus:$('agent-menus').checked,explore:$('agent-explore').checked,readRoutes:$('agent-read-routes').checked,readTabs:$('agent-read-tabs').checked,collectTabs:$('agent-collect-tabs').checked,maxMenus:Number($('agent-max-menus').value),aiWeb,aiApi,maxAi,confirmedExternal,accountId:$('agent-account').value||null,maxPages:Number($('agent-limit').value),scroll:$('agent-scroll').checked,confirmed:true});
  });
  for(const action of ['pause','resume','stop'])$('agent-'+action).addEventListener('click',()=>void browserAgentPanelAction(action));
  $('agent-refresh').addEventListener('click',()=>void renderBrowserAgent());

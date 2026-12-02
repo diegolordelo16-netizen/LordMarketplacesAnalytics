@@ -12,7 +12,7 @@
         <span class="dot" id="status-dot" aria-hidden="true"></span>
         <strong>Marketplace Intelligence</strong>
       </div>
-      <span class="version" id="version">v4.0.9</span>
+      <span class="version" id="version">v4.0.10</span>
     </header>
 
     <section class="card">
@@ -34,9 +34,11 @@
 
     <section class="card">
       <h2>Gemini — diagnóstico visual</h2>
-      <p class="hint">Prioridade Gemini web. Ative para a loja confirmada. Falha sem dados prepara imagem estrutural. No modo automático experimental, somente mapas geométricos sem textos são enviados; screenshot original continua exigindo revisão.</p>
+      <p class="hint">Quando a captura falhar, o Gemini pode analisar a imagem e orientar uma nova leitura. Ative para a loja confirmada. A imagem automática usa somente a aba ativa; sem ela, enviamos um mapa estrutural sem textos.</p>
+      <p id="vision-settings" class="hint" role="status">Verificando configuração da loja…</p>
       <button id="vision-enable">Ativar / desativar nesta loja</button>
       <button id="vision-auto">Ativar / desativar Gemini Web automático (experimental)</button>
+      <button id="vision-screenshot-auto">Ativar / desativar imagem automática da loja</button>
       <button id="vision-api">Ativar / desativar fallback API Gemini</button>
       <p class="hint">Web primeiro; API somente se o envio web ainda não ocorreu e o fallback estiver autorizado. Regras locais são reaproveitadas após captura comprovada.</p>
       <div id="vision-work" hidden>
@@ -48,7 +50,7 @@
         <button id="vision-prompt">Copiar instrução de diagnóstico</button>
         <label for="vision-answer">Resultado revisado do Gemini</label>
         <select id="vision-answer"><option value="">Selecione</option><option value="TABLE_LAYOUT_CHANGED">Estrutura da tabela mudou</option><option value="LABELS_CHANGED">Rótulos mudaram</option><option value="CHART_ONLY">Gráfico sem tabela legível</option><option value="EMPTY_OR_LOADING">Página vazia/carregando</option><option value="UNSUPPORTED_LAYOUT">Layout não suportado</option></select>
-        <button id="vision-remember">Confirmar e memorizar diagnóstico</button>
+        <button id="vision-remember">Confirmar diagnóstico e tentar recuperar</button>
         <button id="vision-clear">Descartar imagens locais</button>
       </div>
       <p id="vision-config-status" class="hint" role="status"></p>
@@ -230,7 +232,7 @@
       <button id="agent-site-add" type="button">Autorizar site</button>
       <label class="field-label" for="agent-sites">Sites autorizados</label><select id="agent-sites"></select>
       <button id="agent-site-remove" type="button">Remover do agente</button>
-      <label class="field-label" for="agent-seeds">Páginas iniciais (uma URL por linha, sem parâmetros)</label>
+      <label class="field-label" for="agent-seeds">Páginas iniciais (uma URL por linha; filtros de leitura compatíveis são aceitos)</label>
       <textarea id="agent-seeds" rows="3" placeholder="https://vendedores.mercadolivre.com.br/resumo"></textarea>
       <label class="field-label" for="agent-goal">Objetivo</label>
       <select id="agent-goal"><option value="ALL">Todas as áreas de leitura</option><option value="SALES">Vendas</option><option value="LISTINGS">Anúncios e produtos</option><option value="ADS">Publicidade</option><option value="STOCK">Estoque</option><option value="SERVICE">Atendimento e reputação</option><option value="RESEARCH">Pesquisa e documentação</option><option value="CUSTOM">Objetivo personalizado</option></select>
@@ -238,7 +240,7 @@
       <select id="agent-account"><option value="">Somente inspeção estrutural</option></select>
       <label class="field-label" for="agent-limit">Máximo de páginas</label><input id="agent-limit" type="number" min="1" max="100" value="30">
       <label><input id="agent-scroll" type="checkbox" checked> Expandir menus nativos e rolar página</label>
-      <label><input id="agent-menus" type="checkbox"> Expandir menus dinâmicos de leitura reconhecidos</label><label><input id="agent-ai-web" type="checkbox"> Planejamento Gemini Web (categorias e contagens, sem dados da página)</label><label><input id="agent-ai-api" type="checkbox"> API como alternativa autorizada</label><label class="field-label" for="agent-max-ai">Máximo de consultas de planejamento por tarefa</label><input id="agent-max-ai" type="number" min="0" max="5" value="1"><div class="actions"><button id="agent-start" class="primary">Iniciar</button><button id="agent-pause">Pausar</button><button id="agent-resume">Retomar</button><button id="agent-stop">Parar</button><button id="agent-refresh">Atualizar</button></div>
+      <label><input id="agent-explore" type="checkbox" checked> Descobrir novas rotas de leitura pelos menus dos sites autorizados</label><label><input id="agent-menus" type="checkbox" checked> Expandir menus dinâmicos de leitura reconhecidos</label><label class="field-label" for="agent-max-menus">Máximo de expansões de menu por página</label><input id="agent-max-menus" type="number" min="1" max="20" value="6"><label><input id="agent-read-routes" type="checkbox" checked> Descobrir destinos de botões e filtros GET de relatórios</label><label><input id="agent-read-tabs" type="checkbox" checked> Explorar abas analíticas reversíveis na loja confirmada</label><label><input id="agent-collect-tabs" type="checkbox" checked> Coletar separadamente abas com contexto de relatório ou filtro comprovadamente distinto</label><p class="hint">O agente verifica a loja e restaura a aba original antes da captura principal. Não envia formulários de ação nem autoriza alterações comerciais ou novos domínios.</p><label><input id="agent-ai-web" type="checkbox"> Planejamento Gemini Web (categorias e contagens, sem dados da página)</label><label><input id="agent-ai-api" type="checkbox"> API como alternativa autorizada</label><label class="field-label" for="agent-max-ai">Máximo de consultas de planejamento por tarefa</label><input id="agent-max-ai" type="number" min="0" max="5" value="1"><div class="actions"><button id="agent-start" class="primary">Iniciar</button><button id="agent-pause">Pausar</button><button id="agent-resume">Retomar</button><button id="agent-stop">Parar</button><button id="agent-refresh">Atualizar</button></div>
       <p class="hint" id="agent-state" role="status"></p>
       <pre class="hint" id="agent-log" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
     </section>

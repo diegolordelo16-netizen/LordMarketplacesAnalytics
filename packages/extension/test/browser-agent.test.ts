@@ -7,14 +7,14 @@ const code=worker.slice(worker.indexOf('const BROWSER_AGENT_KEY='),worker.indexO
 const origin='https://example.com',root=origin+'/home',sales=origin+'/sales';
 function fixture(){
  const storage:Record<string,any>={},tabs=new Map<number,any>(),events:string[]=[];
- const control={permission:true,owner:'user-a',marketplace:'',account:'store-a',captureCount:0,failCapture:false,failInspection:false,links:[sales,origin+'/checkout','https://other.com/sales'],webSent:false,apiCalls:0,apiAnswer:'LISTINGS',webAvailable:false,webAnswer:'LISTINGS'};
+ const control={permission:true,owner:'user-a',marketplace:'',account:'store-a',captureCount:0,failCapture:false,failInspection:false,links:[sales,origin+'/checkout','https://other.com/sales'],navigationLinks:[] as string[],menuPasses:0,menuOpened:0,menuLinks:[] as string[][],readTabResults:[] as any[],readTabCalls:0,filterSignature:'',captureScopes:[] as string[],heldFilter:'period=30d',queuedCapture:false,webSent:false,apiCalls:0,apiAnswer:'LISTINGS',webAvailable:false,webAnswer:'LISTINGS'};
  let seq=0;
  const ctx={URL,TextEncoder,visionRunning:false,GEMINI_VISION_URL:'https://gemini.google.com/app',geminiWebRead:()=>null,crypto:{subtle:webcrypto.subtle,randomUUID},setTimeout:(f:()=>void)=>f(),
-  chrome:{storage:{local:{get:async(k:string)=>({[k]:structuredClone(storage[k])}),set:async(o:Record<string,any>)=>Object.assign(storage,structuredClone(o))}},permissions:{contains:async({origins}:any)=>origins[0].includes('gemini.google.com')?control.webAvailable:control.permission},tabs:{get:async(id:number)=>{if(!tabs.has(id))throw Error('missing');return tabs.get(id);},create:async({url}:any)=>{const t={id:++seq,url,active:false,status:'complete'};tabs.set(t.id,t);return t;},remove:async(id:number)=>{tabs.delete(id);}},scripting:{executeScript:async({func}:any)=>{if(func.name==='browserAgentWebPrepare')return [{result:true}];if(func.name==='browserAgentWebSend'){control.webSent=true;return [{result:{sent:true}}];}if(func.name==='geminiWebRead')return [{result:control.webAnswer}];if(control.failInspection)throw Error('offline');return [{result:{blocked:false,links:control.links,shape:[['MAIN','',2]],controls:{menus:2,buttons:3,fields:4,filters:1}}}];}}},
+  chrome:{storage:{local:{get:async(k:string)=>({[k]:structuredClone(storage[k])}),set:async(o:Record<string,any>)=>Object.assign(storage,structuredClone(o))}},permissions:{contains:async({origins}:any)=>origins[0].includes('gemini.google.com')?control.webAvailable:control.permission},tabs:{get:async(id:number)=>{if(!tabs.has(id))throw Error('missing');return tabs.get(id);},create:async({url}:any)=>{const t={id:++seq,url,active:false,status:'complete'};tabs.set(t.id,t);return t;},remove:async(id:number)=>{tabs.delete(id);}},scripting:{executeScript:async({func,args}:any)=>{if(func.name==='browserAgentWebPrepare')return [{result:true}];if(func.name==='browserAgentWebSend'){control.webSent=true;return [{result:{sent:true}}];}if(func.name==='geminiWebRead')return [{result:control.webAnswer}];if(control.failInspection)throw Error('offline');if(func.name==='browserAgentReadTab'){control.readTabCalls++;if(args?.[3]){control.filterSignature='';return [{result:{ok:true}}];}const result=control.readTabResults.shift()??{ok:true,opened:false,links:[]};if(result.held)control.filterSignature=control.heldFilter;return [{result}];}if(func.name==='browserAgentInspect'&&args?.[1]){const links=control.menuLinks[control.menuPasses++]??[];if(links.length)control.menuOpened++;return [{result:{blocked:false,links,navigationLinks:links,opened:links.length?1:0,openedKey:links.length?'menu-'+control.menuPasses:null,shape:[['MAIN','',2]],controls:{menus:2,buttons:3,fields:4,filters:1}}}];}return [{result:{blocked:false,links:control.links,navigationLinks:control.navigationLinks,shape:[['MAIN','',2]],controls:{menus:2,buttons:3,fields:4,filters:1}}}];}}},
   callHttp:async()=>{control.apiCalls++;return {ok:true,result:{ok:true,category:control.apiAnswer}};},
   callService:async(method:string,p:any)=>{if(method==='account.list')return {ok:true,result:[{id:'store-a',is_active:1,verified_by_user:1}]};if(p.ownerId&&p.ownerId!==control.owner)return {ok:false};events.push(p.event);return {ok:true,result:{ok:true,ownerId:control.owner}};},
-  waitForTabComplete:async()=>{},marketplaceOf:()=>control.marketplace,AUTHORIZED_AREA_KINDS:new Set(['seller_dashboard']),readCapturePageInfo:async(id:number)=>({ok:true,accountId:control.account,pageKind:'seller_dashboard',url:tabs.get(id).url,filterSignature:''}),
-  captureTab:async()=>{control.captureCount++;if(control.failCapture)throw Error('uncertain');return {ok:true};},
+  waitForTabComplete:async()=>{},marketplaceOf:()=>control.marketplace,AUTHORIZED_AREA_KINDS:new Set(['seller_dashboard']),readCapturePageInfo:async(id:number)=>({ok:true,accountId:control.account,pageKind:'seller_dashboard',url:tabs.get(id).url,filterSignature:control.filterSignature}),
+  captureTab:async(_id:number,expected:any)=>{control.captureCount++;control.captureScopes.push(expected.filterSignature);if(control.failCapture)throw Error('uncertain');return control.queuedCapture?{ok:false,queued:true}:{ok:true};},
   api:{} as Record<string,(...args:any[])=>any>};
  runInNewContext(code+'\nObject.assign(api,{browserAgentUrl,browserAgentPlan,browserAgentCommand,browserAgentTick,browserAgentParsePlan,browserAgentControls,browserAgentPrompt});',ctx);
  return {storage,tabs,events,control,api:ctx.api};
@@ -81,5 +81,131 @@ describe('4.0.9 guided planning',()=>{
  it('requires explicit consent before enabling external planning',async()=>{
   const f=fixture();await f.api.browserAgentCommand!('siteAdd',{origin,confirmed:true});
   await expect(f.api.browserAgentCommand!('start',{goal:'ALL',seeds:[root],maxPages:1,confirmed:true,aiApi:true,maxAi:1})).rejects.toThrow('confirme o planejamento externo');
+ });
+});
+
+describe('expanded read navigation',()=>{
+ it('allows bounded report filters and hash routes while rejecting sensitive parameters and paths',()=>{
+  const {api}=fixture();
+  for(const path of ['/sales?page=2&start_date=2026-11-01','/home#/analytics?period=30d','/sales?sort=price&order=desc'])expect(api.browserAgentUrl!(origin+path,[origin])).toBe(origin+path);
+  for(const path of ['/sales?token=x','/sales?next=checkout','/sales?page=1&page=2','/sales?status=delete','/home#/checkout','/home#//other.com/sales','/sales?accountId=2','/sales?period=%2Fcheckout','/alterar','/sales#/excluir'])expect(api.browserAgentUrl!(origin+path,[origin],true)).toBeNull();
+ });
+ it('learns previously unknown menu routes only with discovery enabled and rejects forbidden and foreign links',async()=>{
+  const f=fixture(),unknown=origin+'/insights-center';
+  f.control.links=[unknown,origin+'/arbitrary',origin+'/checkout'];
+  f.control.navigationLinks=[unknown,origin+'/checkout','https://other.com/insights-center'];
+  await f.api.browserAgentCommand!('siteAdd',{origin,confirmed:true});
+  await f.api.browserAgentCommand!('start',{goal:'ALL',seeds:[root],maxPages:2,confirmed:true,explore:true});
+  await f.api.browserAgentTick!();
+  let s=await f.api.browserAgentCommand!('status');expect(s.job.queue).toEqual([unknown]);
+  await f.api.browserAgentTick!();s=await f.api.browserAgentCommand!('status');
+  expect(s.job.seen).toEqual([root,unknown]);
+ });
+ it('keeps legacy strict discovery unless explicitly enabled',async()=>{
+  const f=fixture();f.control.links=[origin+'/insights-center'];f.control.navigationLinks=[origin+'/insights-center'];
+  await start(f);await f.api.browserAgentTick!();expect((await f.api.browserAgentCommand!('status')).job.queue).toEqual([]);
+ });
+});
+
+it('expands multiple menus within the configured limit and preserves discovered links',async()=>{
+ const f=fixture();f.control.links=[];f.control.menuLinks=[[origin+'/insights-center'],[origin+'/metrics-center'],[origin+'/third-center']];
+ await f.api.browserAgentCommand!('siteAdd',{origin,confirmed:true});
+ await f.api.browserAgentCommand!('start',{goal:'ALL',seeds:[root],maxPages:4,confirmed:true,explore:true,menus:true,maxMenus:2});
+ await f.api.browserAgentTick!();
+ expect(f.control.menuPasses).toBe(2);expect(f.control.menuOpened).toBe(2);
+ expect((await f.api.browserAgentCommand!('status')).job.queue).toEqual([origin+'/insights-center',origin+'/metrics-center']);
+ expect(f.events.filter(e=>e==='DISCLOSURE')).toHaveLength(2);
+});
+
+describe('reversible analytical tab exploration',()=>{
+ async function setupTab(f:ReturnType<typeof fixture>,accountId?:string){
+  f.control.marketplace='mercado_livre';f.control.links=[];
+  await f.api.browserAgentCommand!('siteAdd',{origin,confirmed:true});
+  await f.api.browserAgentCommand!('start',{goal:'ALL',seeds:[root],maxPages:3,confirmed:true,explore:true,readTabs:true,readRoutes:true,accountId});
+ }
+ it('discovers destinations from a restored analytical tab and then captures original context',async()=>{
+  const f=fixture();await setupTab(f,'store-a');
+  f.control.readTabResults=[{ok:true,opened:true,key:'report',links:[origin+'/insights-center',origin+'/checkout','https://other.com/insights']}];
+  await f.api.browserAgentTick!();
+  expect(f.control.readTabCalls).toBe(2);expect(f.control.captureCount).toBe(1);
+  expect((await f.api.browserAgentCommand!('status')).job.queue).toEqual([origin+'/insights-center']);
+ });
+ it('does not capture when restoring the original analytical tab fails',async()=>{
+  const f=fixture();await setupTab(f,'store-a');
+  f.control.readTabResults=[{ok:false,reason:'TAB_RESTORE_FAILED'}];
+  await f.api.browserAgentTick!();
+  expect(f.control.captureCount).toBe(0);
+  expect((await f.api.browserAgentCommand!('status')).job.status).toBe('PAUSED');
+ });
+ it('does not click same-document tabs without a verified store',async()=>{
+  const f=fixture();await setupTab(f);
+  await f.api.browserAgentTick!();expect(f.control.readTabCalls).toBe(0);
+ });
+});
+
+describe('read-only route inspection in isolated DOM',()=>{
+ function element(attrs:Record<string,string>={},overrides:Record<string,any>={}):any{
+  return {tagName:'BUTTON',textContent:'Relatórios',type:'button',children:[],disabled:false,form:null,
+   getBoundingClientRect:()=>({width:100,height:30}),getClientRects:()=>[{}],
+   getAttribute:(k:string)=>attrs[k]??null,hasAttribute:(k:string)=>k in attrs,
+   matches:(selector:string)=>selector.includes('button'),closest:(selector:string)=>selector.includes('nav,aside')?{}:null,
+   querySelector:()=>null,querySelectorAll:()=>[],...overrides};
+ }
+ function inspect(nodes:any[],forms:any[]){
+  const context={URL,location:new URL(origin+'/sales'),innerWidth:1200,innerHeight:800,getComputedStyle:()=>({visibility:'visible',display:'block'}),
+   document:{querySelector:()=>null,querySelectorAll:(selector:string)=>selector==='[data-href],[data-url],[data-route]'?nodes:selector==='form[method="get" i]'?forms:[]}};
+  return runInNewContext(code+'\nbrowserAgentInspect(false,false,0,[],false,true)',context);
+ }
+ it('reads observed button targets without clicking or admitting foreign or action-labelled targets',()=>{
+  const forbid=()=>{throw Error('no click expected');};
+  const result=inspect([
+   element({'data-route':'#/analytics'},{click:forbid}),
+   element({'data-href':'/insights-center'},{click:forbid}),
+   element({'data-url':'https://other.com/sales'},{click:forbid}),
+   element({'data-url':'/reports'},{textContent:'Excluir',click:forbid}),
+   element({'data-url':'/reports','data-route':'/sales'},{click:forbid})
+  ],[]);
+  expect(result.navigationLinks).toEqual([origin+'/sales#/analytics',origin+'/insights-center']);
+ });
+ it('builds bounded GET report filter variants without submitting the form or reading unsupported fields',()=>{
+  const select=element({}, {name:'period',value:'7d',type:'select-one',matches:(s:string)=>s.includes('select:not([multiple])'),options:[{value:'7d',textContent:'7 dias'},{value:'30d',textContent:'30 dias'},{value:'delete',textContent:'Excluir'}]});
+  const form=element({action:'/sales'},{elements:[select],submit:()=>{throw Error('no submit expected');}});
+  const unsupported=element({action:'/sales'},{elements:[element({}, {name:'token',value:'secret',type:'text'})]});
+  expect(inspect([], [form,unsupported]).navigationLinks).toEqual([origin+'/sales?period=7d',origin+'/sales?period=30d']);
+ });
+ it('explores and restores an explicitly linked ARIA tab',async()=>{
+  let selected='a';const clicked:string[]=[];
+  const aPanel=element({'aria-labelledby':'a'},{matches:(s:string)=>s==='[role="tabpanel"]',getClientRects:()=>selected==='a'?[{}]:[]});
+  const bPanel=element({'aria-labelledby':'b'},{matches:(s:string)=>s==='[role="tabpanel"]',getClientRects:()=>selected==='b'?[{}]:[],querySelectorAll:()=>[element({}, {href:origin+'/reports'})]});
+  const group=element();
+  function tab(id:string,panelId:string){return element({}, {id,getAttribute:(k:string)=>k==='aria-controls'?panelId:k==='aria-selected'?String(selected===id):null,closest:(s:string)=>s==='[role="tablist"]'?group:null,matches:(s:string)=>s==='button',click:()=>{selected=id;clicked.push(id);}});}
+  const a=tab('a','pa'),b=tab('b','pb');group.querySelectorAll=()=>[a,b];
+  const context={URL,location:new URL(root),getComputedStyle:()=>({visibility:'visible'}),setTimeout:(f:()=>void)=>f(),document:{querySelector:()=>null,querySelectorAll:()=>[group],getElementById:(id:string)=>id==='pa'?aPanel:bPanel}};
+  const result=await runInNewContext(code+'\nbrowserAgentReadTab('+JSON.stringify(root)+',[])',context);
+  expect(result).toMatchObject({ok:true,opened:true,key:'b',links:[origin+'/reports']});expect(clicked).toEqual(['b','a']);expect(selected).toBe('a');
+ });
+});
+
+describe('independent analytical captures',()=>{
+ async function setup(f:ReturnType<typeof fixture>){
+  f.control.marketplace='mercado_livre';f.control.links=[];
+  f.control.readTabResults=[{ok:true,opened:true,held:true,key:'report',original:'overview',links:[]}];
+  await f.api.browserAgentCommand!('siteAdd',{origin,confirmed:true});
+  await f.api.browserAgentCommand!('start',{goal:'ALL',seeds:[root],maxPages:2,confirmed:true,explore:true,readTabs:true,collectTabs:true,accountId:'store-a'});
+ }
+ it('collects a distinct filter scope and the restored original separately',async()=>{
+  const f=fixture();await setup(f);await f.api.browserAgentTick!();
+  expect(f.control.captureScopes).toEqual(['period=30d','']);
+  const s=await f.api.browserAgentCommand!('status');expect(s.job.results[0].tabCaptures).toEqual([{state:'CAPTURED',pageKind:'seller_dashboard',filterSignature:'period=30d'}]);
+ });
+ it('does not ingest another tab if its scope cannot be distinguished',async()=>{
+  const f=fixture();await setup(f);f.control.heldFilter='';await f.api.browserAgentTick!();
+  expect(f.control.captureScopes).toEqual(['']);expect((await f.api.browserAgentCommand!('status')).job.results[0].tabCaptures).toEqual([{state:'SCOPE_NOT_DISTINCT'}]);
+ });
+ it('pauses without duplicating an uncertain independent capture',async()=>{
+  const f=fixture();await setup(f);f.control.queuedCapture=true;await f.api.browserAgentTick!();
+  expect(f.control.captureCount).toBe(1);expect((await f.api.browserAgentCommand!('status')).job.status).toBe('PAUSED');
+  await expect(f.api.browserAgentCommand!('resume')).rejects.toThrow('captura incerta');
+  await f.api.browserAgentTick!();expect(f.control.captureCount).toBe(1);
  });
 });
