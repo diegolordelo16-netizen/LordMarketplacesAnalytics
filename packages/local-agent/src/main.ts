@@ -361,7 +361,8 @@ export async function start(options: BootstrapOptions = {}): Promise<StartedApp>
         handler: ({ body }) => {
           const info = heartbeatSchema.parse(body ?? {});
           noteExtensionAlive({version:info.version,marketplace:info.marketplace,tabTitle:info.tabTitle,diagnosis:info.diagnosis});
-          return { ok: true, receivedAt: new Date().toISOString() };
+          // Echo the actual stored heartbeat timestamp so the extension can confirm readback.
+          return { ok: true, receivedAt: extensionStatus().lastSeenAt };
         },
       },
       {
