@@ -19,3 +19,13 @@ describe('Lord Vision OCR recovery evidence',()=>{
   expect(localOcrOutput.safeParse({...result(['Preço']),command:'click'}).success).toBe(false);
  });
 });
+
+describe('multimodal region schema',()=>{
+ it('accepts normalized regions and rejects reversed geometry and arbitrary actions',()=>{
+  const region={box:[0.1,0.1,0.2,0.2],confidence:0.9,textMatches:1};
+  const base={...result(['Preço']),detectorStatus:'OK'};
+  expect(localOcrOutput.safeParse({...base,regions:[region]}).success).toBe(true);
+  expect(localOcrOutput.safeParse({...base,regions:[{...region,box:[0.3,0.1,0.2,0.2]}]}).success).toBe(false);
+  expect(localOcrOutput.safeParse({...base,regions:[{...region,action:'click'}]}).success).toBe(false);
+ });
+});
