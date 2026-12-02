@@ -2754,7 +2754,7 @@ function opportunityClassification(row){
 }
 function opportunityClassificationMarkup(r){
   const c=opportunityClassification(r);
-  return `<details><summary>Classificação pessoal</summary><p class="muted small">Avaliação manual por usuário. Ausência de classificação não significa risco baixo. Categoria do agente: ${esc(r.agent_key||'—')}</p><div class="form-grid" data-opp-classification="${esc(r.id)}">${Object.entries(OPPORTUNITY_DIMENSIONS).map(([key,label])=>`<label>${esc(label)}<select data-opp-field="${key}"><option value="">Não avaliada</option>${Object.entries(OPPORTUNITY_LEVELS).map(([value,name])=>`<option value="${value}" ${c[key]===value?'selected':''}>${name}</option>`).join('')}</select></label>`).join('')}<label>Categoria<input maxlength="80" data-opp-field="category" value="${esc(c.category||'')}"></label><button type="button" class="btn" data-act="opportunity-classify" data-id="${esc(r.id)}" data-account="${esc(r.account_id||'')}">Salvar classificação</button></div></details>`;
+  return `<details><summary>Classificação pessoal</summary><p class="muted small">Avaliação manual por usuário. Ausência de classificação não significa risco baixo. Categoria do agente: ${esc(r.agent_key||'—')}</p><div class="form-grid" data-opp-classification="${esc(r.id)}">${Object.entries(OPPORTUNITY_DIMENSIONS).map(([key,label])=>`<label>${esc(label)}<select data-opp-field="${key}"><option value="">Não avaliada</option>${Object.entries(OPPORTUNITY_LEVELS).map(([value,name])=>`<option value="${value}" ${c[key]===value?'selected':''}>${name}</option>`).join('')}</select></label>`).join('')}<label>Categoria<input maxlength="80" data-opp-field="category" value="${esc(c.category||'')}"></label><button type="button" class="btn" data-act="opportunity-classify" data-id="${esc(r.id)}" data-account="${esc(r.account_id||'')}">Salvar classificação</button><button type="button" class="btn secondary" data-opp-discard>Descartar alterações</button></div></details>`;
 }
 function filterOpportunities(rows,order,status,query,minConfidence) {
   const confidence=r=>typeof r.confidence==='number'&&Number.isFinite(r.confidence)&&r.confidence>=0&&r.confidence<=1?r.confidence:null;
@@ -2786,8 +2786,30 @@ function mountOpportunityPreview(panel, result) {
   const values=rows?[...new Set(rows.map(r=>r.status).filter(s=>typeof s==='string'&&s))].sort():[];
   status.replaceChildren(...[['all','Todos os estados'],...values.filter(s=>s!=='all').map(s=>[s,s])].map(([v,label])=>{const option=document.createElement('option');option.value=v;option.textContent=label;return option;}));
   if(values.includes(current))status.value=current;
-  function render(){output.innerHTML=result.error?'<p class="muted" role="status">'+esc(result.error)+'</p>':renderOpportunityPreview(rows,order.value,status.value,query.value,Number(confidence.value),Number(limit.value));applyAgentActionPermissions(output);}
-  order.onchange=render;status.onchange=render;query.oninput=render;confidence.onchange=render;limit.onchange=render;output.oninput=event=>{if(event.target.closest('[data-opp-classification]'))output.dataset.dirty='true';};render();
+  const drafts=output._classificationDrafts||new Map();
+  output._classificationDrafts=drafts;
+  const readForm=form=>Object.fromEntries([...form.querySelectorAll('[data-opp-field]')].map(el=>[el.dataset.oppField,el.value]));
+  const syncDirty=()=>{if(drafts.size)output.dataset.dirty='true';else delete output.dataset.dirty;};
+  function render(){
+    output.innerHTML=result.error?'<p class="muted" role="status">'+esc(result.error)+'</p>':renderOpportunityPreview(rows,order.value,status.value,query.value,Number(confidence.value),Number(limit.value));
+    for(const form of output.querySelectorAll('[data-opp-classification]')){
+      const draft=drafts.get(form.dataset.oppClassification);
+      if(draft){for(const el of form.querySelectorAll('[data-opp-field]'))el.value=draft[el.dataset.oppField]||'';form.closest('details').open=true;}
+    }
+    if(drafts.size){const note=document.createElement('p');note.className='muted small';note.setAttribute('role','status');note.textContent=drafts.size+' classificação(ões) com alterações não salvas nesta tela.';output.prepend(note);}
+    syncDirty();applyAgentActionPermissions(output);
+  }
+  output._classificationSaved=(id,classification)=>{
+    const row=rows?.find(r=>String(r.id)===String(id));
+    if(row)row.classification_json=JSON.stringify(classification);
+    const draft=drafts.get(String(id));
+    if(!draft||Object.keys(classification).every(k=>(draft[k]?.trim()||null)===classification[k]))drafts.delete(String(id));
+    render();
+  };
+  order.onchange=render;status.onchange=render;query.oninput=render;confidence.onchange=render;limit.onchange=render;
+  output.oninput=event=>{const form=event.target.closest('[data-opp-classification]');if(form){drafts.set(form.dataset.oppClassification,readForm(form));syncDirty();}};
+  output.onclick=event=>{const discard=event.target.closest('[data-opp-discard]');if(discard){const form=discard.closest('[data-opp-classification]');if(form){drafts.delete(form.dataset.oppClassification);render();}}};
+  render();
 }
 
 function executivePulseMarkup() {
@@ -2795,7 +2817,7 @@ function executivePulseMarkup() {
 }
 async function refreshExecutivePulse(host) {
   const panel = host?.querySelector('.lord-pulse');
-  if (!panel || panel.dataset.loading === 'true' || !panel.isConnected || panel.querySelector('[data-opp-classification]:focus-within') || panel.querySelector('[data-opp-results][data-dirty=true]')) return;
+  if (!panel || panel.dataset.loading === 'true' || !panel.isConnected) return;
   const accountId = state.accountId;
   const sessionAtStart = state.token;
   const scope = accountId ? {accountId} : {};
@@ -2822,7 +2844,7 @@ async function refreshExecutivePulse(host) {
       ['Rotas aprendidas',Array.isArray(nav.value?.routes) ? num(nav.value.routes.length) : '—',nav.error || 'Até 100 rotas registradas da loja','browserSync'],
     ];
     grid.innerHTML = items.map(([label,value,detail,view]) => `<button type="button" class="kpi kpi-drill lord-pulse-item" data-act="nav" data-view="${view}"><span class="l">${esc(label)}</span><span class="v">${esc(value)}</span><span class="muted small">${esc(detail)}</span><span class="kpi-hint">Abrir detalhes →</span></button>`).join('');
-    mountOpportunityPreview(panel,recs);
+    if(!panel.querySelector('[data-opp-classification]:focus-within'))mountOpportunityPreview(panel,recs);
     caption.textContent = 'Consultado em '+new Date().toLocaleTimeString('pt-BR')+' · '+(accountId ? 'Escopo da loja ativa (saúde e conexão são locais).' : 'Todas as lojas (saúde e conexão são locais).');
   } catch (error) {
     if (panel.isConnected) caption.textContent = 'Falha na atualização: '+error.message;
@@ -3892,7 +3914,7 @@ const ACTIONS = {
     if(!form||(state.accountId&&state.accountId!==d.account))throw Error('Escopo mudou; atualize a consulta.');
     const classification=Object.fromEntries([...form.querySelectorAll('[data-opp-field]')].map(el=>[el.dataset.oppField,el.value.trim()||null]));
     await api('agent.opportunity.classify',{recommendationId:d.id,accountId:d.account||null,classification});
-    toast('Classificação pessoal salva.');const output=form.closest('[data-opp-results]');if(output)delete output.dataset.dirty;document.activeElement?.blur();await refreshExecutivePulse(document);
+    toast('Classificação pessoal salva.');const output=form.closest('[data-opp-results]');if(output?.isConnected)output._classificationSaved?.(d.id,classification);await refreshExecutivePulse(document);
   },
   'agent-feedback': async (d) => {
     const reason = window.prompt('Motivo ou observação (opcional):','');
