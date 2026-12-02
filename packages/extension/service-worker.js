@@ -1585,12 +1585,17 @@ async function syncAllOpenSellerTabs(batchId, requestedMaxPages = 6) {
     let openedTab=null;
     if(!matched&&!advanced&&!resumeOrigin&&Object.hasOwn(SELLER_PORTALS,account.marketplace)){
       try{
-        const portal=SELLER_PORTALS[account.marketplace];
+        const portal=account.marketplace==='mercado_livre'?'https://vendedores.mercadolivre.com.br/resumo':SELLER_PORTALS[account.marketplace];
         openedTab=await chrome.tabs.create({url:portal,active:false});
         if(openedTab?.id){
-          const info=await readCapturePageInfo(openedTab.id);
-          const current=await chrome.tabs.get(openedTab.id);
-          if(info?.ok&&info.accountId===account.account_id&&!info.loginRequired&&!info.challenge&&AUTHORIZED_AREA_KINDS.has(info.pageKind)&&sellerPageType(current.url,account.marketplace)==='SELLER_PORTAL')matched={tab:current,info};
+          for(let attempt=0;attempt<20;attempt++){
+            const current=await chrome.tabs.get(openedTab.id);
+            const info=await chrome.tabs.sendMessage(openedTab.id,{type:'MI_CAPTURE_PAGE_INFO'}).catch(()=>null);
+            if(info?.challenge||info?.loginRequired)break;
+            if(info?.ok&&info.accountId===account.account_id&&AUTHORIZED_AREA_KINDS.has(info.pageKind)&&sellerPageType(current.url,account.marketplace)==='SELLER_PORTAL'&&info.url===current.url){matched={tab:current,info};break;}
+            if(info?.accountId&&info.accountId!==account.account_id)break;
+            await new Promise(resolve=>setTimeout(resolve,500));
+          }
         }
       }catch{/* no authenticated matching portal; preserve the account guard */}
       if(!matched&&openedTab?.id){await chrome.tabs.remove(openedTab.id).catch(()=>{});openedTab=null;}
