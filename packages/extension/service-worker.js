@@ -2109,7 +2109,7 @@ function browserAgentParsePlan(value,categories){
 }
 // Inspect only semantic roles, coarse geometry, safe disclosure labels and links.
 // No raw text, form values, screenshots, HTML or arbitrary selectors leave the tab.
-function browserAgentInspect(allowScroll,allowMenus=false,limit=0,visited=[],nativeOnly=false){
+function browserAgentInspect(allowScroll,allowMenus=false,limit=0,visited=[],nativeOnly=false,readRoutes=false){
  const visible=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>0&&r.height>0&&s.visibility!=='hidden'&&s.display!=='none'&&!e.closest('[hidden],[aria-hidden="true"]');};
  const actionLabel=/(?:^|[^a-z])(?:edit|editar|alterar|salvar|save|delete|excluir|remove|remover|cancel|cancelar|publish|publicar|create|criar|buy|comprar|checkout|pagar|payment|submit|enviar|confirm|confirmar|approve|aprovar|transfer|transferir|logout|sair|download|export|exportar|update|atualizar|configurar|settings|senha|password)(?:[^a-z]|$)/i;
  const navigation='nav,aside,[role="navigation"],[role="menu"],[role="menubar"],[role="tablist"]';
@@ -2143,7 +2143,60 @@ function browserAgentInspect(allowScroll,allowMenus=false,limit=0,visited=[],nat
  const anchors=[...document.querySelectorAll('a[href]')].filter(e=>visible(e)&&!e.hasAttribute('download')&&!e.closest('form')&&!actionLabel.test((e.getAttribute('aria-label')||e.textContent||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'')));
  const links=anchors.slice(0,300).map(e=>e.href);
  const navigationLinks=anchors.filter(e=>e.closest(navigation)||e.matches('[role="menuitem"],[role="tab"]')).slice(0,300).map(e=>e.href);
- return {blocked:false,links,navigationLinks,shape,controls,opened,openedKey};
+ const routeLinks=[];
+ if(readRoutes){
+  // Read explicitly declared destinations; never execute inline handlers or infer URLs from labels.
+  const route=value=>{try{if(typeof value!=='string'||!value||value.length>600||!/^(?:https:\/\/|\/|#\/|\?)/i.test(value))return null;const u=new URL(value,location.href);return u.origin===location.origin&&!u.username&&!u.password&&!u.port?u.href:null;}catch{return null;}};
+  for(const e of [...document.querySelectorAll('[data-href],[data-url],[data-route]')].filter(visible).slice(0,300)){
+   const label=(e.getAttribute('aria-label')||e.textContent||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+   if(e.closest('form,[contenteditable="true"]')||e.disabled||e.getAttribute('aria-disabled')==='true'||actionLabel.test(label)||!e.matches('button,[role="button"],[role="link"],[role="menuitem"],[role="tab"]')||(!e.closest(navigation)&&!e.matches('[role="link"],[role="tab"]')))continue;
+   const targets=[...new Set(['data-href','data-url','data-route'].map(k=>e.getAttribute(k)).filter(Boolean))];
+   if(targets.length===1){const u=route(targets[0]);if(u)routeLinks.push(u);}
+  }
+  // Native GET report filters: construct only observed, bounded filter variants, never submit a form.
+  const key=/^(?:page|page_number|pageNumber|p|offset|limit|sort|order|start_date|end_date|date_from|date_to|from|to|period|status|startDate|endDate|dateFrom|dateTo|range|interval|granularity|tab|view)$/i;
+  const safeValue=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,80}$/.test(v)&&!actionLabel.test(v);
+  for(const form of [...document.querySelectorAll('form[method="get" i]')].filter(visible).slice(0,20)){
+   if(form.hasAttribute('target')||form.querySelector('input[type="password"],input[type="file"],textarea,[contenteditable="true"],button[formaction],input[formaction]'))continue;
+   const action=route(form.getAttribute('action')||location.pathname);
+   if(!action||!(/\/(?:[^/?#]*\/)*(?:reports?|analytics|dashboard|metrics|metricas|vendas|sales|orders|pedidos|inventory|estoque|ads|publicidade|performance)(?:\/|$)/i.test(new URL(action).pathname)))continue;
+   const controls=[...form.elements].filter(e=>!e.disabled&&!['button','submit','reset'].includes(e.type));
+   if(!controls.length||controls.length>12||new Set(controls.map(e=>e.name.toLowerCase())).size!==controls.length||controls.some(e=>!key.test(e.name)||!visible(e)||!safeValue(e.value)||(!e.matches('select:not([multiple]),input[type="date"],input[type="number"],input[type="text"],input[type="search"]'))))continue;
+   const add=(changed=null,value=null)=>{const u=new URL(action);u.search='';for(const e of controls)u.searchParams.set(e.name,e===changed?value:e.value);routeLinks.push(u.href);};
+   add();
+   for(const e of controls.filter(e=>e.matches('select:not([multiple])'))){for(const o of [...e.options].filter(o=>!o.disabled&&safeValue(o.value)&&!actionLabel.test((o.textContent||'').normalize('NFD').replace(/[\u0300-\u036f]/g,''))).slice(0,8)){if(o.value!==e.value)add(e,o.value);if(routeLinks.length>=100)break;}if(routeLinks.length>=100)break;}
+   if(routeLinks.length>=100)break;
+  }
+ }
+ return {blocked:false,links,navigationLinks:[...navigationLinks,...routeLinks.slice(0,100)],shape,controls,opened,openedKey};
+}
+// Explore same-document ARIA tabs only where both the selected and target panels are explicitly linked.
+// No forms, arbitrary selectors, values or commercial actions. Restore the original tab before capture.
+async function browserAgentReadTab(expectedUrl,visited=[]){
+ const visible=e=>!!e&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&!e.closest('[hidden],[aria-hidden="true"]');
+ const action=/(?:^|[^a-z])(?:edit|editar|alterar|salvar|save|delete|excluir|remove|remover|cancel|cancelar|publish|publicar|create|criar|buy|comprar|checkout|pagar|payment|submit|enviar|confirm|confirmar|approve|aprovar|transfer|transferir|logout|sair|download|export|exportar|update|atualizar|configurar|settings|senha|password)(?:[^a-z]|$)/i;
+ const safe=e=>visible(e)&&e.id&&!e.disabled&&!e.form&&!e.closest('form,[contenteditable="true"]')&&!e.matches('a,[href],[data-href],[data-url],[data-route]')&&(!e.matches('button')||e.type==='button')&&e.getAttribute('aria-disabled')!=='true'&&!action.test((e.getAttribute('aria-label')||e.textContent||'').normalize('NFD').replace(/[\u0300-\u036f]/g,''));
+ const panel=e=>{const p=document.getElementById(e.getAttribute('aria-controls'));return p?.matches('[role="tabpanel"]')&&p.getAttribute('aria-labelledby')===e.id?p:null;};
+ if(location.href!==expectedUrl||document.querySelector('input[type="password"],iframe[src*="captcha" i],iframe[src*="challenge" i]'))return {ok:false,reason:'CONTEXT_CHANGED'};
+ for(const group of [...document.querySelectorAll('[role="tablist"]')].filter(visible).slice(0,30)){
+  const tabs=[...group.querySelectorAll('[role="tab"][aria-controls][aria-selected]')].filter(e=>e.closest('[role="tablist"]')===group);
+  const selected=tabs.filter(e=>e.getAttribute('aria-selected')==='true');
+  if(selected.length!==1||!safe(selected[0])||!visible(panel(selected[0])))continue;
+  const original=selected[0],target=tabs.find(e=>e.getAttribute('aria-selected')==='false'&&safe(e)&&panel(e)&&!visited.includes(e.id)&&panel(e)!==panel(original));
+  if(!target)continue;
+  let links=[],ok=false;
+  try{
+   target.click();await new Promise(r=>setTimeout(r,350));
+   if(location.href!==expectedUrl||target.getAttribute('aria-selected')!=='true'||!visible(panel(target)))return {ok:false,reason:'TAB_CHANGED'};
+   links=[...panel(target).querySelectorAll('a[href]')].filter(e=>visible(e)&&!e.hasAttribute('download')&&!e.closest('form')&&!action.test((e.getAttribute('aria-label')||e.textContent||'').normalize('NFD').replace(/[\u0300-\u036f]/g,''))).slice(0,100).map(e=>e.href);
+   ok=true;
+  }finally{
+   if(location.href===expectedUrl&&target.getAttribute('aria-selected')==='true'&&safe(original)){original.click();await new Promise(r=>setTimeout(r,350));}
+  }
+  if(!ok||location.href!==expectedUrl||original.getAttribute('aria-selected')!=='true'||!visible(panel(original)))return {ok:false,reason:'TAB_RESTORE_FAILED'};
+  return {ok:true,opened:true,key:target.id,links};
+ }
+ return {ok:true,opened:false,links:[]};
 }
 // The model receives only a fixed goal category and observed category/count data.
 // The free-form objective and all URLs remain on this device.
@@ -2266,7 +2319,7 @@ async function browserAgentCommand(action,input={}){
    if(input.goal==='CUSTOM'&&!browserAgentWords(custom).length)throw Error('descreva o objetivo personalizado');
    const maxAi=Number.isInteger(input.maxAi)&&input.maxAi>=0&&input.maxAi<=5?input.maxAi:0;
    if(maxAi&&(input.aiWeb===true||input.aiApi===true)&&input.confirmedExternal!==true)throw Error('confirme o planejamento externo');
-   const job={id:crypto.randomUUID(),ownerId:s.ownerId,status:'RUNNING',goal:input.goal,custom,aiWeb:input.aiWeb===true,aiApi:input.aiApi===true,maxAi,aiUsed:0,menus:input.menus===true,explore:input.explore===true,maxMenus:Number.isInteger(input.maxMenus)&&input.maxMenus>=1&&input.maxMenus<=20?input.maxMenus:6,discovered:[],accountId,maxPages:input.maxPages,scroll:input.scroll===true,queue:[...new Set(seeds)],seeds:[...new Set(seeds)],seen:[],results:[],current:null,tabId:null,attempts:0,startedAt:Date.now()};
+   const job={id:crypto.randomUUID(),ownerId:s.ownerId,status:'RUNNING',goal:input.goal,custom,aiWeb:input.aiWeb===true,aiApi:input.aiApi===true,maxAi,aiUsed:0,menus:input.menus===true,explore:input.explore===true,readRoutes:input.readRoutes===true,readTabs:input.readTabs===true,maxMenus:Number.isInteger(input.maxMenus)&&input.maxMenus>=1&&input.maxMenus<=20?input.maxMenus:6,discovered:[],accountId,maxPages:input.maxPages,scroll:input.scroll===true,queue:[...new Set(seeds)],seeds:[...new Set(seeds)],seen:[],results:[],current:null,tabId:null,attempts:0,startedAt:Date.now()};
    await browserAgentEvent(job,'START',undefined,job.queue.length);s.job=job;browserAgentLog(s,'START');await browserAgentSave(s);return s;
   }
   if(!s.job)throw Error('nenhum trabalho');
@@ -2301,7 +2354,7 @@ async function browserAgentTick(){
    await waitForTabComplete(tab.id,url,15000);
    const before=await chrome.tabs.get(tab.id);if(before.active||before.url!==url){await finish('PAUSED','TAB_CHANGED');return;}
    await browserAgentEvent(j,'INSPECT',origin);
-   let inspected=(await chrome.scripting.executeScript({target:{tabId:tab.id},func:browserAgentInspect,args:[j.scroll,false,0]}))[0]?.result;
+   let inspected=(await chrome.scripting.executeScript({target:{tabId:tab.id},func:browserAgentInspect,args:[j.scroll,false,0,[],false,j.readRoutes===true]}))[0]?.result;
    const mergeInspection=(before,next)=>({...next,links:[...(before?.links??[]),...(next.links??[])],navigationLinks:[...(before?.navigationLinks??[]),...(next.navigationLinks??[])]});
    if((j.menus||j.scroll)&&!inspected?.blocked){
     const visited=[];
@@ -2310,7 +2363,7 @@ async function browserAgentTick(){
      if(current.active||current.url!==url||!await browserAgentPermission(origin)){await finish('PAUSED','CONTEXT_CHANGED');return;}
      if(j.accountId&&marketplaceOf(url)){const identity=await readCapturePageInfo(tab.id);if(identity?.loginRequired||identity?.challenge||identity?.accountId!==j.accountId){await finish('PAUSED','ACCOUNT_UNVERIFIED');return;}}
      await browserAgentEvent(j,'DISCLOSURE',origin);
-     const expanded=(await chrome.scripting.executeScript({target:{tabId:tab.id},func:browserAgentInspect,args:[false,true,1,visited,!j.menus]}))[0]?.result;
+     const expanded=(await chrome.scripting.executeScript({target:{tabId:tab.id},func:browserAgentInspect,args:[false,true,1,visited,!j.menus,j.readRoutes===true]}))[0]?.result;
      if(!expanded)break;
      if(expanded.blocked){inspected=expanded;break;}
      inspected=mergeInspection(inspected,expanded);
@@ -2319,7 +2372,23 @@ async function browserAgentTick(){
      await new Promise(r=>setTimeout(r,400));
     }
    }
-   if((j.scroll||j.menus)&&!inspected?.blocked){await new Promise(r=>setTimeout(r,500));const second=(await chrome.scripting.executeScript({target:{tabId:tab.id},func:browserAgentInspect,args:[false]}))[0]?.result;if(second?.blocked)inspected=second;else if(second)inspected=mergeInspection(inspected,second);}
+   if((j.scroll||j.menus)&&!inspected?.blocked){await new Promise(r=>setTimeout(r,500));const second=(await chrome.scripting.executeScript({target:{tabId:tab.id},func:browserAgentInspect,args:[false,false,0,[],false,j.readRoutes===true]}))[0]?.result;if(second?.blocked)inspected=second;else if(second)inspected=mergeInspection(inspected,second);}
+   if(j.readTabs===true&&j.accountId&&marketplaceOf(url)&&!inspected?.blocked){
+    const visited=[];
+    for(let pass=0;pass<Math.min(j.maxMenus??6,10);pass++){
+     const current=await chrome.tabs.get(tab.id),identity=await readCapturePageInfo(tab.id);
+     if(current.active||current.url!==url||!await browserAgentPermission(origin)||!identity?.ok||identity.accountId!==j.accountId||!AUTHORIZED_AREA_KINDS.has(identity.pageKind)||identity.coverageWarnings?.includes('FILTRO_NAO_RECONHECIDO'))break;
+     await browserAgentEvent(j,'DISCLOSURE',origin);
+     const result=(await chrome.scripting.executeScript({target:{tabId:tab.id},func:browserAgentReadTab,args:[url,visited]}))[0]?.result;
+     if(!result?.ok){await finish('PAUSED',result?.reason??'TAB_INSPECTION_FAILED');return;}
+     if(!result.opened)break;
+     visited.push(result.key);
+     inspected.links=[...(inspected.links??[]),...(result.links??[])];
+     inspected.navigationLinks=[...(inspected.navigationLinks??[]),...(result.links??[])];
+     const restored=await readCapturePageInfo(tab.id);
+     if(!restored?.ok||restored.accountId!==identity.accountId||restored.pageKind!==identity.pageKind||restored.filterSignature!==identity.filterSignature||restored.url!==identity.url){await finish('PAUSED','TAB_RESTORE_FAILED');return;}
+    }
+   }
    const after=await chrome.tabs.get(tab.id);
    if(!inspected||after.active||after.url!==url||!await browserAgentPermission(origin)){await finish('PAUSED','CONTEXT_CHANGED');return;}
    if(inspected.blocked){await browserAgentEvent(j,'BLOCKED',origin);await finish('PAUSED','LOGIN_OR_CHALLENGE');return;}
