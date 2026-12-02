@@ -37,6 +37,7 @@ import { firstOccurrence, nextOccurrence, retryDecision, type ScheduleCadence } 
 import { SecretStore, hashPassword, sha256, verifyPassword } from './security/secrets';
 import { DEFAULT_BUDGET, type GeminiClient } from './ai/gemini-client';
 import {renderVisionImage,visionLayoutSchema,validateVisionScreenshot} from './ai/vision-image';
+import {localOcrAvailable,recognizeLocalPng,classifyLocalOcr} from './ai/local-ocr';
 import {validateEvidence,evidencePrompt,compactSnapshots,feedbackSchema,type EvidenceSnapshot} from './ai/evidence-review';
 import {scoringSchema,benchmarkSchema,benchmarkQuality,syntheticCases,evidenceQuality,detailSchema,verifiedCorrection,comparisonAgreement} from './ai/reliability';
 import {adaptiveOpsSchema,evidenceConsensus,commercialLearning} from './ai/adaptive-operations';
@@ -202,6 +203,7 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'capture.vision.get': 'execute_task',
   'capture.vision.set': 'manage_accounts',
   'capture.vision.lookup': 'execute_task',
+  'capture.vision.local': 'execute_task',
   'capture.vision.remember': 'execute_task',
   'capture.vision.api': 'use_gemini_workspace',
   'capture.vision.learn': 'execute_task',
@@ -1625,6 +1627,8 @@ export class LocalService {
     const visionContext=navigationContext.extend({layoutHash:z.string().regex(/^[a-f0-9]{64}$/),pageKind:z.enum(['seller_dashboard','seller_listings','seller_ads','seller_inventory','seller_orders','seller_questions','seller_reputation','seller_returns','seller_complaints'])});
     const visionDiagnosis=z.enum(['TABLE_LAYOUT_CHANGED','LABELS_CHANGED','CHART_ONLY','EMPTY_OR_LOADING','UNSUPPORTED_LAYOUT']);
     const visionMemoryKey=(i:{accountId:string;origin:string;layoutHash:string;pageKind:string})=>'lord_control:vision_memory:'+JSON.stringify([i.accountId,i.origin,i.pageKind,i.layoutHash]);
+    const localHints=new Map<string,{revision:string;at:number;diagnosis:'TABLE_LAYOUT_CHANGED'}>();
+    const localHint=(i:z.infer<typeof visionContext>)=>{const value=localHints.get(visionMemoryKey(i));return value&&Date.now()-value.at<120000&&value.revision===visionPolicy(i.accountId).revision?value:null;};
     const visionPrefix=(accountId:string)=>'lord_control:vision_memory:'+JSON.stringify([accountId]).slice(0,-1)+',';
     this.register('capture.vision.get',payload=>{const i=navigationContext.strict().parse(payload);navigationAccount(i);return visionPolicy(i.accountId);});
     this.register('capture.vision.set',(payload,auth)=>db.transaction(()=>{
@@ -1648,7 +1652,7 @@ export class LocalService {
       const policy=visionPolicy(i.accountId),allowed=effectiveAiLimits(db,i.accountId).enabled;
       const fresh=row&&Date.now()-Date.parse(row.updated_at)<=30*86400000;
       const rule=db.row<{value_json:string;updated_at:string}>('SELECT value_json,updated_at FROM settings WHERE key=?','lord_control:vision_rule:'+visionMemoryKey(i));
-      return {enabled:true,revision:policy.revision,screenshotAutomatic:policy.screenshotAutomatic&&allowed,automatic:policy.automatic&&allowed,apiFallback:policy.apiFallback&&allowed,diagnosis:fresh?visionDiagnosis.parse(JSON.parse(row.value_json)):null,rule:fresh&&rule&&Date.now()-Date.parse(rule.updated_at)<=30*86400000?z.enum(['EXPLICIT_LISTING_TABLE','RETRY_DOM','SEMANTIC_TABLE','SEMANTIC_GRID']).parse(JSON.parse(rule.value_json)):null};
+      return {enabled:true,revision:policy.revision,...(localOcrAvailable()?{localOcr:true}:{}),screenshotAutomatic:policy.screenshotAutomatic&&allowed,automatic:policy.automatic&&allowed,apiFallback:policy.apiFallback&&allowed,diagnosis:fresh?visionDiagnosis.parse(JSON.parse(row.value_json)):localHint(i)?.diagnosis??null,rule:fresh&&rule&&Date.now()-Date.parse(rule.updated_at)<=30*86400000?z.enum(['EXPLICIT_LISTING_TABLE','RETRY_DOM','SEMANTIC_TABLE','SEMANTIC_GRID']).parse(JSON.parse(rule.value_json)):null};
     });
     const rememberVisionDiagnosis=(i:z.infer<typeof visionContext>&{diagnosis:z.infer<typeof visionDiagnosis>;source:string},auth:AuthContext)=>{
       const key=visionMemoryKey(i),prefix=visionPrefix(i.accountId);
@@ -1672,6 +1676,25 @@ export class LocalService {
       if(i.screenshot&&(!policy.screenshotAutomatic||i.expectedRevision!==policy.revision||i.source!=='GEMINI_WEB'))throw Error('screenshot não autorizado');
       return rememberVisionDiagnosis({...i,source:i.screenshot?'GEMINI_WEB_SCREENSHOT':i.source},auth);
     }));
+    this.register('capture.vision.local',async(payload,auth)=>{
+      if(!auth)throw Error('usuário autenticado necessário');
+      const i=visionContext.extend({screenshotPng:z.string().max(1_400_000),expectedRevision:z.string().uuid()}).strict().parse(payload);
+      navigationAccount(i);
+      const allowed=()=>{const p=visionPolicy(i.accountId);return p.enabled&&p.revision===i.expectedRevision&&!this.readEmergency().paused&&this.permitted(auth,'execute_task');};
+      if(!allowed())throw Error('OCR local não autorizado');
+      if(!localOcrAvailable())return {ok:false,error:'LOCAL_OCR_UNAVAILABLE'};
+      const recognized=await recognizeLocalPng(i.screenshotPng);
+      navigationAccount(i);
+      if(!allowed())throw Error('autorização revogada durante OCR');
+      const summary=classifyLocalOcr(recognized);
+      // Raw images/text are not persisted or sent externally. Only a bounded provisional hint.
+      if(summary.candidate&&i.pageKind==='seller_listings'){
+        if(localHints.size>=64){const oldest=localHints.keys().next().value;if(oldest!==undefined)localHints.delete(oldest);}
+        localHints.set(visionMemoryKey(i),{revision:i.expectedRevision,at:Date.now(),diagnosis:summary.candidate});
+      }
+      this.audit(auth,'CAPTURE_LOCAL_OCR','account',i.accountId,'OK');
+      return {ok:true,engine:recognized.engine,elapsedMs:recognized.elapsedMs,lineCount:summary.lineCount,diagnosis:i.pageKind==='seller_listings'?summary.candidate:null};
+    });
     this.register('capture.vision.api',async(payload,auth)=>{
       if(!auth)throw Error('usuário autenticado necessário');
       const i=visionContext.extend({layout:visionLayoutSchema,screenshotPng:z.string().max(1_400_000).optional(),expectedRevision:z.string().uuid().optional()}).strict().parse(payload);navigationAccount(i);
@@ -1704,14 +1727,17 @@ export class LocalService {
       const i=visionContext.extend({rule:z.enum(['EXPLICIT_LISTING_TABLE','RETRY_DOM','SEMANTIC_TABLE','SEMANTIC_GRID']),captureId:z.string().min(1).max(200)}).strict().parse(payload);navigationAccount(i);
       if(!visionPolicy(i.accountId).enabled||this.readEmergency().paused)throw Error('aprendizado desativado');
       const prior=db.row<{value_json:string;updated_at:string}>('SELECT value_json,updated_at FROM settings WHERE key=?',visionMemoryKey(i));
-      if(!prior||Date.now()-Date.parse(prior.updated_at)>30*86400000)throw Error('diagnóstico ausente ou expirado');
+      const fresh=prior&&Date.now()-Date.parse(prior.updated_at)<=30*86400000;
+      const hint=localHint(i);
+      if(!fresh&&!hint)throw Error('diagnóstico ausente ou expirado');
       if(['EXPLICIT_LISTING_TABLE','SEMANTIC_TABLE','SEMANTIC_GRID'].includes(i.rule)&&i.pageKind!=='seller_listings')throw Error('regra incompatível');
-      if(i.rule!=='RETRY_DOM'&&!['TABLE_LAYOUT_CHANGED','LABELS_CHANGED'].includes(JSON.parse(prior.value_json)))throw Error('diagnóstico incompatível com regra de tabela');
+      if(i.rule!=='RETRY_DOM'&&!['TABLE_LAYOUT_CHANGED','LABELS_CHANGED'].includes(fresh&&prior?JSON.parse(prior.value_json):hint?.diagnosis))throw Error('diagnóstico incompatível com regra de tabela');
       const key='lord_control:vision_rule:'+visionMemoryKey(i);
       // The capture receipt is checked below against persisted source evidence.
       const receipt=db.row<{account_id:string;method:string;records_written:number;data_source_id:string}>('SELECT account_id,method,records_written,data_source_id FROM data_source_runs WHERE id=? AND status=?',i.captureId,'OK');
       const account=navigationAccount(i);
       if(!receipt||receipt.account_id!==i.accountId||receipt.data_source_id!=='ui:'+account.marketplace||receipt.records_written<1||receipt.method!==['vision',i.rule,i.layoutHash].join(':'))throw Error('captura local não comprovada');
+      if(!fresh&&hint){rememberVisionDiagnosis({...i,diagnosis:hint.diagnosis,source:'LOCAL_OCR_VALIDATED'},auth);localHints.delete(visionMemoryKey(i));}
       saveControlSetting(key,i.rule,auth.userId);
       controlRevision(auth,'CAPTURE_VISION_RULE_LEARNED','account',i.accountId,null,{rule:i.rule,layoutHash:i.layoutHash,captureId:i.captureId},i.accountId);
       return {ok:true,rule:i.rule};
