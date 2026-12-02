@@ -54,8 +54,8 @@ try{
   await favorite.locator('.lord-star').click();
   assert.equal(await favorite.locator('.lord-star').getAttribute('aria-pressed'),'true');
   await page.locator('[data-custom=layout-name]').fill('Financeiro semanal');
-  await page.locator('[data-custom=layout-store]').click();
   await page.locator('[data-custom=accent]').selectOption('teal');
+  await page.locator('[data-custom=layout-store]').click();
   const response=page.waitForResponse(res=>res.url().endsWith('/api/ipc')&&res.request().postDataJSON()?.method==='ui.preferences.set');
   await page.locator('[data-custom=save]').click();
   assert.equal((await (await response).json()).ok,true);
@@ -70,7 +70,11 @@ try{
   await page.getByRole('button',{name:'Personalizar',exact:true}).click();
   await page.locator('[data-custom=layout-choice]').selectOption('Financeiro semanal');
   await page.locator('[data-custom=preset]').selectOption('marketing');
+  await page.locator('[data-custom=theme]').selectOption('light');
+  await page.locator('[data-custom=accent]').selectOption('blue');
   await page.locator('[data-custom=layout-load]').click();
+  assert.equal(await page.locator('html').getAttribute('data-lord-theme'),'dark');
+  assert.equal(await page.locator('html').getAttribute('data-lord-accent'),'teal');
   assert.equal(await page.locator('.lord-widget').first().getAttribute('data-widget'),'extra');
   await page.getByRole('button',{name:'Personalizar',exact:true}).click();
   await page.screenshot({path:join(output,'dashboard-dark.png'),fullPage:true});

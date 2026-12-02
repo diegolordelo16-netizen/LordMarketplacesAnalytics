@@ -1721,5 +1721,5 @@
   }
 ,
   "ui.preferences.get": "(sem parâmetros; preferências do usuário autenticado)",
-  "ui.preferences.set": {"theme":"light | dark | auto","order":"identificadores de widgets sem duplicatas","hidden":"identificadores ocultos","compact":"identificadores compactos","favorites":"identificadores opcionais de telas favoritas","layouts":"até 12 layouts nomeados por usuário","accent":"indigo | teal | violet | blue"}
+  "ui.preferences.set": {"theme":"light | dark | auto","order":"identificadores de widgets sem duplicatas","hidden":"identificadores ocultos","compact":"identificadores compactos","favorites":"identificadores opcionais de telas favoritas","layouts":"até 12 layouts nomeados por usuário; ordem, visibilidade, compactação e tema/cor opcionais por layout","accent":"indigo | teal | violet | blue"}
 }

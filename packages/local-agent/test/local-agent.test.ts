@@ -4577,12 +4577,13 @@ describe('UI read-only history and rollback preview',()=>{
 
 describe('Named workspace layouts',()=>{
   it('persists multiple named layouts and rejects duplicates and invalid fields',async()=>{
-    const a={name:'Financeiro',order:['financial'],hidden:['history'],compact:[]};
-    const b={name:'Marketing',order:['history'],hidden:[],compact:['history']};
+    const a={name:'Financeiro',order:['financial'],hidden:['history'],compact:[],theme:'dark',accent:'teal'};
+    const b={name:'Marketing',order:['history'],hidden:[],compact:['history'],theme:'light',accent:'blue'};
     const prefs={theme:'dark',accent:'teal',order:['history'],hidden:[],compact:[],layouts:[a,b]};
     expect((await call('ui.preferences.set',prefs)).ok).toBe(true);
     service=build();
     expect((await call('ui.preferences.get',{})).result).toEqual(prefs);
+    expect((await call('ui.preferences.set',{...prefs,layouts:[{...a,accent:'invalid'}]})).ok).toBe(false);
     expect((await call('ui.preferences.set',{...prefs,layouts:[a,{...b,name:'financeiro'}]})).ok).toBe(false);
     expect((await call('ui.preferences.set',{...prefs,layouts:[{...a,order:['unknown']}]})).ok).toBe(false);
     expect((await call('ui.preferences.get',{})).result).toEqual(prefs);

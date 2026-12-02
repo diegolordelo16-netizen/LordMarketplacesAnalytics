@@ -773,6 +773,7 @@ test('named layouts keep independent widget lists and reject duplicate names',()
 test('history zoom is based on calendar days, preserving gaps',()=>{
   const ctx=vm.createContext({});vm.runInContext(dashboard.slice(dashboard.indexOf('function sliceHistoryPoints('),dashboard.indexOf('function renderHistoryChart(')),ctx);
   assert.equal(vm.runInContext('sliceHistoryPoints([{date:"2026-11-01"},{date:"2026-11-20"},{date:"2026-11-25"}],7).length',ctx),2);
+  assert.equal(vm.runInContext('sliceHistoryPoints([{date:"2026-02-25"},{date:"2026-02-30"},{date:"2026-03-01"}],7).map(p=>p.date).join(",")',ctx),'2026-02-25,2026-03-01');
 });
 test('opportunity ranking does not treat unknown impact as zero and filters by observed confidence',()=>{
   const ctx=vm.createContext({});

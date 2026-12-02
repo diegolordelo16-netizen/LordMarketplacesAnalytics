@@ -100,16 +100,17 @@ function historyMetricConfig(){
   };
 }
 function validHistoryPoints(points, metric) {
-  return (Array.isArray(points) ? points : []).filter(p => p && typeof p.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(p.date) && Number.isFinite(Date.parse(p.date+'T00:00:00Z')) && typeof p[metric] === 'number' && Number.isFinite(p[metric])).sort((a,b)=>a.date.localeCompare(b.date));
+  return (Array.isArray(points) ? points : []).filter(p => p && typeof p.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(p.date) && Number.isFinite(Date.parse(p.date+'T00:00:00Z')) && new Date(p.date+'T00:00:00Z').toISOString().slice(0,10)===p.date && typeof p[metric] === 'number' && Number.isFinite(p[metric])).sort((a,b)=>a.date.localeCompare(b.date));
 }
 function sliceHistoryPoints(points, days) {
   if(!Array.isArray(points))return [];
   const n=Number(days);
   if(![7,14,30].includes(n))return points;
-  const dates=points.map(p=>Date.parse(p?.date+'T00:00:00Z')).filter(Number.isFinite);
+  const dateValue=p=>{const s=p?.date;if(typeof s!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(s))return NaN;const ms=Date.parse(s+'T00:00:00Z');return Number.isFinite(ms)&&new Date(ms).toISOString().slice(0,10)===s?ms:NaN;};
+  const dates=points.map(dateValue).filter(Number.isFinite);
   if(!dates.length)return [];
-  const from=Math.max(...dates)-(n-1)*86400000;
-  return points.filter(p=>Date.parse(p?.date+'T00:00:00Z')>=from);
+  const from=dates.reduce((max,date)=>Math.max(max,date),-Infinity)-(n-1)*86400000;
+  return points.filter(p=>dateValue(p)>=from);
 }
 function renderHistoryChart(points, metric = 'gmvCents', mode = 'line', days = 'all') {
   const config=historyMetricConfig();
@@ -2482,7 +2483,7 @@ function normalizeSavedLayouts(raw) {
     const name=typeof layout?.name==='string'?layout.name.trim().slice(0,60):'';
     if(!name||names.has(name.toLocaleLowerCase('pt-BR')))continue;
     const order=list(layout.order);
-    result.push({name,order:[...order,...known.filter(key=>!order.includes(key))],hidden:list(layout.hidden),compact:list(layout.compact)});
+    result.push({name,order:[...order,...known.filter(key=>!order.includes(key))],hidden:list(layout.hidden),compact:list(layout.compact),...(['light','dark','auto'].includes(layout.theme)?{theme:layout.theme}:{}),...(['indigo','teal','violet','blue'].includes(layout.accent)?{accent:layout.accent}:{})});
     names.add(name.toLocaleLowerCase('pt-BR'));
     if(result.length===12)break;
   }
@@ -2593,12 +2594,14 @@ function mountDashboardWorkspace(host) {
     const previous=dashboardPrefs.layouts.find(l=>l.name.toLocaleLowerCase('pt-BR')===name.toLocaleLowerCase('pt-BR'));
     if(previous&&!confirm('Substituir o layout '+previous.name+'?'))return;
     if(!previous&&dashboardPrefs.layouts.length>=12){toast('Limite de 12 layouts atingido.','bad');return;}
-    dashboardPrefs.layouts=normalizeSavedLayouts([...dashboardPrefs.layouts.filter(l=>l!==previous),{name,order:dashboardPrefs.order,hidden:dashboardPrefs.hidden,compact:dashboardPrefs.compact}]);
+    dashboardPrefs.layouts=normalizeSavedLayouts([...dashboardPrefs.layouts.filter(l=>l!==previous),{name,order:dashboardPrefs.order,hidden:dashboardPrefs.hidden,compact:dashboardPrefs.compact,theme:dashboardPrefs.theme,accent:dashboardPrefs.accent}]);
     changed(false);layoutChoice.value=name;find('layout-load').disabled=find('layout-delete').disabled=false;layoutName.value='';
   });
   find('layout-load').addEventListener('click',()=>{
     const selected=dashboardPrefs.layouts.find(l=>l.name===layoutChoice.value);if(!selected)return;
     for(const key of ['order','hidden','compact'])dashboardPrefs[key]=[...selected[key]];
+    if(selected.theme)dashboardPrefs.theme=selected.theme;
+    if(selected.accent)dashboardPrefs.accent=selected.accent;
     changed();
   });
   find('layout-delete').addEventListener('click',()=>{
