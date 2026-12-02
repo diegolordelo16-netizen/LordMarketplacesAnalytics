@@ -49,12 +49,14 @@ function deriveExtensionId(manifestPath) {
   return id;
 }
 
-for (const required of ['dist/local-agent/main.js', 'dist/native-host/native-host.js', 'dist/native-host/native-host.bat', 'dist/native-host/register.js', 'dist/extension/manifest.json']) {
+for (const required of ['dist/local-agent/main.js', 'dist/native-host/native-host.js', 'dist/native-host/native-host.bat', 'dist/native-host/register.js', 'dist/extension/manifest.json', 'dist/local-agent/vision/lord-ocr/lord-ocr.exe', 'dist/local-agent/vision/lord-ocr/models/omni-detector.onnx', 'dist/local-agent/vision/lord-ocr/omni-runtime.json']) {
   if (!existsSync(join(root, required))) {
-    console.error(`ERRO: artefato ausente: ${required}. Rode npm run agent:build host:build ext:build antes.`);
+    console.error(`ERRO: artefato ausente: ${required}. Execute os builds do serviço, host, extensão e runtime Lord Vision antes.`);
     process.exit(1);
   }
 }
+
+if (JSON.parse(readFileSync(join(root, 'dist/extension/manifest.json'), 'utf8')).version !== pkg.version) throw Error('Versão da extensão diverge do instalador');
 
 // O ID da extensão é fixo: vem da chave pública gravada no manifest. Assim o
 // host nativo pode ser registrado antes de o usuário carregar a extensão.

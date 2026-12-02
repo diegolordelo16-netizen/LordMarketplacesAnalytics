@@ -61,5 +61,19 @@ export function classifyLocalOcr(result:LocalOcrResult){
   const groups=[/\b(?:sku|codigo|anuncio|produto|listing|product)\b/,/\b(?:preco|price)\b/,/\b(?:estoque|stock|quantidade|quantity)\b/,/\b(?:vendas|sales|pedidos|orders)\b/];
   const labels=groups.filter(re=>lines.some(t=>re.test(t))).length;
   const currency=lines.some(t=>/r\$\s*\d[\d.]*,\d{2}/.test(t));
-  return {lineCount:result.lines.length,highConfidenceLines:lines.length,labels,candidate:labels>=3&&currency?'TABLE_LAYOUT_CHANGED' as const:null};
+  // A label change may leave fewer known headings. Require independent visual regions
+  // corroborating the OCR geometry before proposing the more tolerant DOM readers.
+  const regions=result.detectorStatus==='OK'?(result.regions??[]).filter(r=>r.confidence>=.75):[];
+  const matched=new Set<number>();
+  const grounded=result.lines.filter(line=>{
+    if(line.confidence<.85)return false;
+    const x=line.box.reduce((n,p)=>n+p[0],0)/4,y=line.box.reduce((n,p)=>n+p[1],0)/4;
+    const hits=regions.flatMap((r,i)=>x>=r.box[0]&&x<=r.box[2]&&y>=r.box[1]&&y<=r.box[3]?[i]:[]);
+    if(hits.length!==1)return false;
+    matched.add(hits[0]!);return true;
+  }).map(l=>l.text.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase());
+  const groundedLabels=groups.filter(re=>grounded.some(t=>re.test(t))).length;
+  const multimodal=matched.size>=3&&groundedLabels>=2&&grounded.some(t=>/r\$\s*\d[\d.]*,\d{2}/.test(t));
+  return {lineCount:result.lines.length,highConfidenceLines:lines.length,labels,corroboratedRegions:matched.size,
+    candidate:labels>=3&&currency?'TABLE_LAYOUT_CHANGED' as const:multimodal?'LABELS_CHANGED' as const:null};
 }

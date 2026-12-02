@@ -1,3 +1,4 @@
+import { captureIdentity } from './capture/receipt';
 /**
  * Serviço local: registro de métodos IPC, autenticação/perfis, auditoria e ciclo de vida.
  * Exposto por Named Pipe no Windows (host nativo) e por HTTP local no painel do desktop.
@@ -210,6 +211,8 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'capture.vision.remember': 'execute_task',
   'capture.vision.api': 'use_gemini_workspace',
   'capture.vision.learn': 'execute_task',
+  'navigation.experience.get': 'execute_task',
+  'navigation.experience.record': 'execute_task',
   'navigation.observe': 'execute_task',
   'browser.agent.event': 'execute_task',
   'browser.agent.status': 'view_reports',
@@ -865,7 +868,7 @@ export class LocalService {
       if (source.protocol !== 'https:' || source.username || source.password) throw new Error('URL do recibo inválida');
       source.hash = ''; source.searchParams.sort();
       // Keep receipts with no filter compatible with the previous protocol; a different visible filter must never be acknowledged as the same capture.
-      const identity = createHash('sha256').update(parsed.capturePageIdentity ? JSON.stringify([source.href,parsed.filterSignature??'',parsed.capturePageIdentity]) : parsed.filterSignature ? JSON.stringify([source.href,parsed.filterSignature]) : source.href).digest('hex');
+      const identity = captureIdentity(source.href,parsed.filterSignature,parsed.capturePageIdentity);
       let rejected: T | undefined;
       const abort = new Error('captura não confirmada');
       try {
@@ -1647,22 +1650,54 @@ export class LocalService {
       if(!account?.is_active||!account.verified_by_user||url.protocol!=='https:'||url.origin!==i.origin||!hosts[account.marketplace]?.test(url.hostname)||url.port)throw new Error('conta ou origem de aprendizado não autorizada');
       return account;
     };
-    // Read-only confirmation for the autonomous outbox. Never expose captured values.
+    const receiptContext=navigationContext.extend({url:z.string().url().max(2048),filterSignature:z.string().max(512),captureKey:z.string().regex(/^[a-f0-9]{64}$/),capturePageIdentity:z.string().regex(/^[a-f0-9]{64}$/).optional(),methods:z.array(z.enum(['capture.ingest','voc.ingestBatch'])).min(1).max(2).refine(v=>new Set(v).size===v.length)});
+    const receiptStatus=(i:z.infer<typeof receiptContext>)=>{
+      navigationAccount(i);
+      if(new URL(i.url).origin!==i.origin)throw Error('contexto de recibo inválido');
+      const identity=captureIdentity(i.url,i.filterSignature,i.capturePageIdentity);
+      return i.methods.map(method=>{
+        const row=db.row<{identity_hash:string;created_at:string}>('SELECT identity_hash,created_at FROM capture_receipts WHERE account_id=? AND method=? AND capture_key=?',i.accountId,method,i.captureKey);
+        if(row&&row.identity_hash!==identity)throw Error('recibo pertence a outro contexto');
+        return {method,confirmed:!!row,at:row?.created_at??null};
+      });
+    };
+    // Read-only confirmation; shared identity calculation includes SPA fingerprints.
     this.register('capture.receipt.status',(payload,auth)=>{
       if(!auth||auth.technicalExecutor||this.readEmergency().paused)throw Error('sessão de usuário autorizada necessária');
-      const i=navigationContext.extend({url:z.string().url().max(2048),filterSignature:z.string().max(512),captureKey:z.string().regex(/^[a-f0-9]{64}$/),methods:z.array(z.enum(['capture.ingest','voc.ingestBatch'])).min(1).max(2)}).strict().parse(payload);
-      navigationAccount(i);
-      const source=new URL(i.url);
-      if(source.origin!==i.origin||source.username||source.password||new Set(i.methods).size!==i.methods.length)throw Error('contexto de recibo inválido');
-      source.hash='';source.searchParams.sort();
-      const identity=createHash('sha256').update(i.filterSignature?JSON.stringify([source.href,i.filterSignature]):source.href).digest('hex');
-      const statuses=i.methods.map(method=>{
-        const row=db.row<{identity_hash:string}>('SELECT identity_hash FROM capture_receipts WHERE account_id=? AND method=? AND capture_key=?',i.accountId,method,i.captureKey);
-        if(row&&row.identity_hash!==identity)throw Error('recibo pertence a outro contexto');
-        return {method,confirmed:!!row};
-      });
+      const statuses=receiptStatus(receiptContext.strict().parse(payload)).map(({method,confirmed})=>({method,confirmed}));
       return {ok:true,complete:statuses.every(s=>s.confirmed),statuses};
     });
+    const experienceGoal=z.enum(['ALL','CUSTOM','SALES','LISTINGS','ADS','STOCK','SERVICE','RESEARCH']);
+    const experienceContext=navigationContext.extend({goal:experienceGoal});
+    const experienceKey=(accountId:string,userId:string)=>'lord_control:navigation_experience:'+JSON.stringify([userId,accountId]);
+    const experienceSchema=z.object({url:z.string(),accountId:z.string(),goal:experienceGoal,filterSignature:z.string(),hash:z.string(),successes:z.number().int().min(1).max(100),captured:z.literal(true),lastAt:z.number(),receiptAt:z.string(),captureKey:z.string()}).strict();
+    const experiences=(accountId:string,userId:string)=>{
+      const row=db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?',experienceKey(accountId,userId));
+      const now=Date.now();
+      return z.array(experienceSchema).max(200).parse(row?JSON.parse(row.value_json):[]).filter(m=>m.lastAt<=now&&now-m.lastAt<=30*86400000);
+    };
+    this.register('navigation.experience.get',(payload,auth)=>{
+      if(!auth||auth.technicalExecutor)throw Error('sessão de usuário necessária');
+      const i=experienceContext.strict().parse(payload);navigationAccount(i);
+      return experiences(i.accountId,auth.userId).filter(m=>new URL(m.url).origin===i.origin&&m.goal===i.goal).map(({captureKey,receiptAt,...m})=>m);
+    });
+    this.register('navigation.experience.record',(payload,auth)=>db.transaction(()=>{
+      if(!auth||auth.technicalExecutor||this.readEmergency().paused)throw Error('sessão de usuário autorizada necessária');
+      const i=receiptContext.extend({goal:experienceGoal,hash:z.string().regex(/^[a-f0-9]{64}$/)}).strict().parse(payload);
+      const receipts=receiptStatus(i);
+      if(receipts.some(r=>!r.confirmed))throw Error('aprendizado exige todos os recibos confirmados');
+      const receiptAt=receipts.map(r=>r.at!).sort().at(-1)!;
+      if(Date.now()-Date.parse(receiptAt)>30*86400000||Date.parse(receiptAt)>Date.now())throw Error('recibo expirado');
+      const memory=experiences(i.accountId,auth.userId);
+      const same=(m:z.infer<typeof experienceSchema>)=>m.url===i.url&&m.goal===i.goal&&m.filterSignature===i.filterSignature;
+      const previous=memory.find(same);
+      // A repeated or older receipt cannot inflate confidence or restore an obsolete layout.
+      if(previous&&(previous.captureKey===i.captureKey||receiptAt<=previous.receiptAt))return {ok:true,duplicate:true};
+      const record={url:i.url,accountId:i.accountId,goal:i.goal,filterSignature:i.filterSignature,hash:i.hash,successes:Math.min(100,(previous?.hash===i.hash?previous.successes:0)+1),captured:true as const,lastAt:Date.now(),receiptAt,captureKey:i.captureKey};
+      saveControlSetting(experienceKey(i.accountId,auth.userId),[...memory.filter(m=>!same(m)),record].slice(-200),auth.userId);
+      this.audit(auth,'NAVIGATION_EXPERIENCE','account',i.accountId,'OK');
+      return {ok:true,duplicate:false};
+    }));
     const visionPolicyKey=(accountId:string)=>'lord_control:vision_web:'+JSON.stringify(accountId);
     const visionPolicy=(accountId:string)=>{
       const row=db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?',visionPolicyKey(accountId));
@@ -1671,7 +1706,7 @@ export class LocalService {
     const visionContext=navigationContext.extend({layoutHash:z.string().regex(/^[a-f0-9]{64}$/),pageKind:z.enum(['seller_dashboard','seller_listings','seller_ads','seller_inventory','seller_orders','seller_questions','seller_reputation','seller_returns','seller_complaints'])});
     const visionDiagnosis=z.enum(['TABLE_LAYOUT_CHANGED','LABELS_CHANGED','CHART_ONLY','EMPTY_OR_LOADING','UNSUPPORTED_LAYOUT']);
     const visionMemoryKey=(i:{accountId:string;origin:string;layoutHash:string;pageKind:string})=>'lord_control:vision_memory:'+JSON.stringify([i.accountId,i.origin,i.pageKind,i.layoutHash]);
-    const localHints=new Map<string,{revision:string;at:number;diagnosis:'TABLE_LAYOUT_CHANGED'}>();
+    const localHints=new Map<string,{revision:string;at:number;diagnosis:'TABLE_LAYOUT_CHANGED'|'LABELS_CHANGED'}>();
     const localHint=(i:z.infer<typeof visionContext>)=>{const value=localHints.get(visionMemoryKey(i));return value&&Date.now()-value.at<120000&&value.revision===visionPolicy(i.accountId).revision?value:null;};
     const visionPrefix=(accountId:string)=>'lord_control:vision_memory:'+JSON.stringify([accountId]).slice(0,-1)+',';
     this.register('capture.vision.get',payload=>{const i=navigationContext.strict().parse(payload);navigationAccount(i);return visionPolicy(i.accountId);});

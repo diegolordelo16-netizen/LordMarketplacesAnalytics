@@ -4527,7 +4527,7 @@ it('reconcilia recibos reais do SQLite somente quando todos os métodos e o cont
  expect((await call('capture.receipt.status',q,false)).ok).toBe(false);
  expect((await call('voc.ingestBatch',{accountId:q.accountId,sourceUrl:url,captureKey,filterSignature,items:[{kind:'QUESTION',text:'Disponível?'}]})).ok).toBe(true);
  expect((await call('capture.receipt.status',q)).result).toMatchObject({ok:true,complete:true,statuses:[{confirmed:true},{confirmed:true}]});
- service=build();
+ db.close();db=new LocalDatabase({file:join(dir,'test.db')});db.migrate();service=build();
  expect((await call('capture.receipt.status',q)).result).toMatchObject({complete:true});
  expect(db.row<{total:number}>('SELECT COUNT(*) total FROM account_snapshots WHERE account_id=?',q.accountId)?.total).toBe(1);
  expect(db.row<{total:number}>('SELECT COUNT(*) total FROM customer_voice_items WHERE account_id=?',q.accountId)?.total).toBe(1);
@@ -4693,4 +4693,41 @@ describe('Registered IPC role boundary — every forbidden method',()=>{
       }
     }
   });
+});
+
+
+describe('4.2.2 durable autonomous evidence',()=>{
+ it('matches SPA identity and persists scoped learning across actual SQLite reopen without counting a receipt twice',async()=>{
+  seedImportAccount('durable-a');seedImportAccount('durable-b');
+  const origin='https://vendedores.mercadolivre.com.br',url=origin+'/resumo',at=new Date().toISOString();
+  const q={accountId:'durable-a',origin,url,captureKey:'a'.repeat(64),capturePageIdentity:'b'.repeat(64),filterSignature:'period=7d',methods:['capture.ingest','voc.ingestBatch']};
+  const experience={...q,goal:'SALES',hash:'c'.repeat(64)};
+  const payload={marketplace:'mercado_livre',accountId:q.accountId,pageKind:'seller_dashboard',url,captureKey:q.captureKey,capturePageIdentity:q.capturePageIdentity,filterSignature:q.filterSignature,sourceClass:'A_PRIMARY_UI',referenceAt:at,collectedAt:at,method:'content_script_dom',listings:[],accountMetrics:{orders:12,gmv:200}};
+  expect((await call('navigation.experience.record',experience)).ok).toBe(false);
+  expect((await call('capture.ingest',payload)).result).toMatchObject({ok:true});
+  expect((await call('capture.receipt.status',q)).result).toMatchObject({complete:false,statuses:[{confirmed:true},{confirmed:false}]});
+  expect((await call('capture.receipt.status',{...q,capturePageIdentity:undefined})).ok).toBe(false);
+  expect((await call('capture.receipt.status',{...q,capturePageIdentity:'d'.repeat(64)})).ok).toBe(false);
+  expect((await call('navigation.experience.record',experience)).ok).toBe(false);
+  expect((await call('voc.ingestBatch',{accountId:q.accountId,sourceUrl:url,captureKey:q.captureKey,capturePageIdentity:q.capturePageIdentity,filterSignature:q.filterSignature,items:[{kind:'QUESTION',text:'Disponível?'}]})).ok).toBe(true);
+  expect((await call('navigation.experience.record',experience,false)).ok).toBe(false);
+  expect((await call('navigation.experience.record',{...experience,filterSignature:'period=30d'})).ok).toBe(false);
+  expect((await call('navigation.experience.record',{...experience,accountId:'durable-b'})).ok).toBe(false);
+  expect((await call('navigation.experience.record',experience)).result).toMatchObject({ok:true,duplicate:false});
+  expect((await call('navigation.experience.record',experience)).result).toMatchObject({ok:true,duplicate:true});
+  db.close();db=new LocalDatabase({file:join(dir,'test.db')});db.migrate();service=build();
+  expect((await call('capture.receipt.status',q)).result).toMatchObject({complete:true});
+  expect((await call('capture.ingest',payload)).result).toMatchObject({ok:true});
+  expect(db.row<{n:number}>('SELECT COUNT(*) n FROM account_snapshots WHERE account_id=?',q.accountId)?.n).toBe(1);
+  const scope={accountId:q.accountId,origin,goal:'SALES'};
+  expect((await call('navigation.experience.get',scope)).result).toEqual([expect.objectContaining({hash:experience.hash,successes:1,filterSignature:q.filterSignature})]);
+  expect((await call('navigation.experience.get',{...scope,goal:'ADS'})).result).toEqual([]);
+  expect((await call('navigation.experience.get',{...scope,accountId:'durable-b'})).result).toEqual([]);
+  expect((await call('navigation.experience.get',{...scope,ownerId:'another'})).ok).toBe(false);
+  expect((await call('navigation.experience.get',scope,false)).ok).toBe(false);
+  expect((await call('settings.set',{key:'lord_control:navigation_experience:test',value:[]})).ok).toBe(false);
+  const pause=await call('control.emergency.get',{});
+  expect((await call('control.emergency.set',{paused:true,expectedRevision:(pause.result as any).revision,confirmed:true})).ok).toBe(true);
+  expect((await call('navigation.experience.record',experience)).ok).toBe(false);
+ });
 });

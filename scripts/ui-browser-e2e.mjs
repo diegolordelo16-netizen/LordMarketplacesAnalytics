@@ -83,6 +83,8 @@ try{
   assert.equal(await page.locator('html').getAttribute('data-lord-accent'),'teal');
   assert.equal(await page.locator('.lord-widget').first().getAttribute('data-widget'),'extra');
   await page.getByRole('button',{name:'Personalizar',exact:true}).click();
+  await page.getByRole('heading',{name:'Diagnósticos automáticos — 30 dias completos',exact:true}).waitFor();
+  await page.evaluate(()=>window.scrollTo(0,0));
   await page.screenshot({path:join(output,'dashboard-dark.png'),fullPage:true});
   await page.getByRole('button',{name:'Modo foco',exact:true}).click();
   assert.equal(await page.locator('.sidebar').isVisible(),false);

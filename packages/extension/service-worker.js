@@ -602,10 +602,12 @@ async function captureTabCore(tabId, expected = {}, recovery=null) {
   if (payload.listings.length || payload.accountMetrics || payload.details.length || payload.chartPoints.length) pending.push({ method: 'capture.ingest', payload, account, queuedAt: now });
   if (customerVoice.length) pending.push({
     method: 'voc.ingestBatch',
-    payload: { accountId: payload.accountId, sourceClass: 'A_PRIMARY_UI', items: customerVoice, captureKey, sourceUrl: payload.url, filterSignature:payload.filterSignature, ...(expected.spaFingerprint?{capturePageIdentity:expected.spaFingerprint}:{}) },
+    payload: { accountId: payload.accountId, sourceClass: 'A_PRIMARY_UI', items: customerVoice, captureKey, sourceUrl: payload.url, filterSignature:payload.filterSignature, ...(payload.capturePageIdentity?{capturePageIdentity:payload.capturePageIdentity}:{}) },
     account, queuedAt: now,
   });
   const receiptMethods=pending.map(item=>item.method);
+  // Checkpoint the exact method set before enqueue/IPC, so worker loss can be reconciled.
+  if(expected.onPrepared)await expected.onPrepared({captureKey,receiptMethods});
   // Persist before any IPC write: a terminated MV3 worker leaves a recoverable outbox.
   try{await enqueue(pending);}catch(error){return {ok:false,error:error.message,snapshot};}
   try {
@@ -618,7 +620,7 @@ async function captureTabCore(tabId, expected = {}, recovery=null) {
     }
     let voiceResult = null;
     if (customerVoice.length) {
-      voiceResult = await callService('voc.ingestBatch', { accountId: payload.accountId, sourceClass: 'A_PRIMARY_UI', items: customerVoice, captureKey, sourceUrl: payload.url, filterSignature:payload.filterSignature, ...(expected.spaFingerprint?{capturePageIdentity:expected.spaFingerprint}:{}) });
+      voiceResult = await callService('voc.ingestBatch', { accountId: payload.accountId, sourceClass: 'A_PRIMARY_UI', items: customerVoice, captureKey, sourceUrl: payload.url, filterSignature:payload.filterSignature, ...(payload.capturePageIdentity?{capturePageIdentity:payload.capturePageIdentity}:{}) });
       if (!captureAccepted(voiceResult)) return { ok: false, queued:true,captureKey,receiptMethods,error: voiceResult.error?.message ?? 'falha ao registrar avaliações/reclamações', res: voiceResult };
       await acknowledgeCapture(pending.shift());
     }
@@ -627,7 +629,7 @@ async function captureTabCore(tabId, expected = {}, recovery=null) {
       const learned=await callService('capture.vision.learn',{accountId:ctx.accountId,origin:ctx.origin,pageKind:ctx.pageKind,layoutHash:ctx.layoutHash,rule:recovery.rule,captureId:captureResult.result.runId}).catch(()=>null);
       response.visual={...(response.visual??ctx),automaticResult:learned?.ok&&learned.result?.ok?'Captura recuperada; leitor validado e aprendido para esta loja e estrutura.':'Captura recuperada; memória não confirmada.'};
     }
-    return { ok: true, res: captureResult, voice: voiceResult, snapshot,...(response.visual?{visual:response.visual}:{}) };
+    return { ok: true, captureKey,receiptMethods, res: captureResult, voice: voiceResult, snapshot,...(response.visual?{visual:response.visual}:{}) };
   } catch (err) {
     return { ok: false, queued: true, captureKey,receiptMethods,error: err.message, snapshot };
   }
@@ -1751,7 +1753,7 @@ function matchLocalVisualRoutes(expectedUrl,regions){
  const iou=(a,b)=>{const x=Math.max(0,Math.min(a[2],b[2])-Math.max(a[0],b[0])),y=Math.max(0,Math.min(a[3],b[3])-Math.max(a[1],b[1]));const i=x*y,u=(a[2]-a[0])*(a[3]-a[1])+(b[2]-b[0])*(b[3]-b[1])-i;return u>0?i/u:0;};
  const found=[];
  for(const r of regions){
-  if(!Array.isArray(r.box)||r.box.length!==4||!r.box.every(v=>Number.isFinite(v)&&v>=0&&v<=1)||r.confidence<.5)continue;
+  if(!Array.isArray(r.box)||r.box.length!==4||!r.box.every(v=>Number.isFinite(v)&&v>=0&&v<=1)||!Number.isFinite(r.confidence)||r.confidence<.5||r.confidence>1||r.box[2]<=r.box[0]||r.box[3]<=r.box[1])continue;
   const matches=links.filter(l=>iou(l.box,r.box)>=.45);
   if(matches.length===1){try{const u=new URL(matches[0].url);if(u.origin===location.origin&&u.protocol==='https:'&&!u.username&&!u.password)found.push(u.href);}catch{}}
  }
@@ -1783,8 +1785,8 @@ async function automaticVisualDiagnosis(ctx){
       const observation=(await chrome.scripting.executeScript({target:{tabId:ctx.tabId},func:matchLocalVisualRoutes,args:[ctx.url,regions]}))[0]?.result;
       if(await sourceUnchanged()&&Array.isArray(observation))visualRoutes=observation.filter(u=>browserAgentUrl(u,[ctx.origin],true)).slice(0,50);
      }
-     if(local?.ok&&result?.ok&&result.diagnosis==='TABLE_LAYOUT_CHANGED')return {...ctx,diagnosis:result.diagnosis,visualRoutes,detectorStatus:result.detectorStatus,automaticResult:'OCR local PaddleOCR/RapidOCR: leitores locais serão verificados.'};
-     if(!ctx.automatic&&!ctx.apiFallback)return {...ctx,automaticResult:local?.ok&&result?.ok?'OCR local concluído sem estratégia validável.':'OCR local indisponível.'};
+     if(local?.ok&&result?.ok&&['TABLE_LAYOUT_CHANGED','LABELS_CHANGED'].includes(result.diagnosis))return {...ctx,diagnosis:result.diagnosis,visualRoutes,detectorStatus:result.detectorStatus,automaticResult:'OCR local PaddleOCR/RapidOCR: leitores locais serão verificados.'};
+     if(!ctx.automatic&&!ctx.apiFallback)return {...ctx,visualRoutes,detectorStatus:result?.detectorStatus,automaticResult:local?.ok&&result?.ok?'OCR local concluído sem estratégia validável.':'OCR local indisponível.'};
     }
    }catch{if(!ctx.automatic&&!ctx.apiFallback)return {...ctx,automaticResult:'OCR local indisponível.'};}
    if(!ctx.automatic&&!ctx.apiFallback)return {...ctx,automaticResult:'Imagem local indisponível.'};
@@ -2320,6 +2322,27 @@ async function browserAgentExternalPlan(j,categories,controls){
   visionRunning=false;
  }
 }
+function browserAgentReceipt(result,captureKey){
+ return result?.captureKey===captureKey&&Array.isArray(result.receiptMethods)&&result.receiptMethods.length>=1&&result.receiptMethods.length<=2&&new Set(result.receiptMethods).size===result.receiptMethods.length&&result.receiptMethods.every(m=>['capture.ingest','voc.ingestBatch'].includes(m));
+}
+async function browserAgentCaptureKey(j,url,info){
+ return [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([j.id,j.accountId,url,info.pageKind,info.filterSignature??'']))))].map(v=>v.toString(16).padStart(2,'0')).join('');
+}
+function browserAgentMemory(s,j){
+ return s.memory.filter(m=>m.accountId===j.accountId&&(!m.goal||m.goal===j.goal)&&Number.isFinite(m.lastAt)&&m.lastAt<=Date.now()&&Date.now()-m.lastAt<=30*86400000);
+}
+async function browserAgentRemember(s,j,p){
+ if(typeof p.hash!=='string'||!(/^[a-f0-9]{64}$/).test(p.hash))return;
+ const previous=browserAgentMemory(s,j).find(m=>m.url===p.url&&m.filterSignature===p.filterSignature);
+ const same=previous?.hash===p.hash;
+ s.memory=[...s.memory.filter(m=>m.url!==p.url||m.accountId!==j.accountId||m.goal!==j.goal||m.filterSignature!==p.filterSignature),{url:p.url,accountId:j.accountId,goal:j.goal,filterSignature:p.filterSignature,hash:p.hash,observations:Math.min(1000000,(previous?.observations??0)+1),changes:(previous?.changes??0)+Number(!!previous&&!same),captured:true,successes:Math.min(100,(same?previous?.successes??0:0)+1),failures:same?previous?.failures??0:0,controls:browserAgentControls(p.controls),...(same&&previous.validatedCategory?{validatedCategory:previous.validatedCategory,validatedAt:previous.validatedAt}:{}),lastAt:Date.now()}].slice(-200);
+ if(j.accountId&&browserAgentReceipt({captureKey:p.captureKey,receiptMethods:p.methods},p.captureKey)){
+  try{
+   const saved=await callService('navigation.experience.record',{accountId:j.accountId,origin:new URL(p.url).origin,url:p.url,goal:j.goal,filterSignature:p.filterSignature,hash:p.hash,captureKey:p.captureKey,methods:p.methods});
+   if(!saved?.ok||saved.result?.ok!==true)browserAgentLog(s,'MEMORY_SYNC_PENDING',new URL(p.url).origin);
+  }catch{browserAgentLog(s,'MEMORY_SYNC_PENDING',new URL(p.url).origin);}
+ }
+}
 async function browserAgentLoad(){
  const v=(await chrome.storage.local.get(BROWSER_AGENT_KEY))[BROWSER_AGENT_KEY];
  return v&&v.version===1?v:{version:1,ownerId:null,sites:[],job:null,memory:[],log:[]};
@@ -2372,7 +2395,16 @@ async function browserAgentCommand(action,input={}){
    const maxAi=Number.isInteger(input.maxAi)&&input.maxAi>=0&&input.maxAi<=5?input.maxAi:0;
    if(maxAi&&(input.aiWeb===true||input.aiApi===true)&&input.confirmedExternal!==true)throw Error('confirme o planejamento externo');
    const job={id:crypto.randomUUID(),ownerId:s.ownerId,status:'RUNNING',goal:input.goal,custom,aiWeb:input.aiWeb===true,aiApi:input.aiApi===true,maxAi,aiUsed:0,menus:input.menus===true,explore:input.explore===true,readRoutes:input.readRoutes===true,readTabs:input.readTabs===true,collectTabs:input.collectTabs===true,autoRecover:input.autoRecover===true,maxRetries:Number.isInteger(input.maxRetries)&&input.maxRetries>=1&&input.maxRetries<=5?input.maxRetries:3,maxMenus:Number.isInteger(input.maxMenus)&&input.maxMenus>=1&&input.maxMenus<=20?input.maxMenus:6,discovered:[],accountId,maxPages:input.maxPages,scroll:input.scroll===true,queue:[...new Set(seeds)],seeds:[...new Set(seeds)],seen:[],results:[],current:null,tabId:null,attempts:0,startedAt:Date.now()};
-   await browserAgentEvent(job,'START',undefined,job.queue.length);s.job=job;browserAgentLog(s,'START');await browserAgentSave(s);return s;
+   await browserAgentEvent(job,'START',undefined,job.queue.length);
+   if(accountId)for(const origin of new Set(seeds.map(u=>new URL(u).origin))){
+    try{const saved=await callService('navigation.experience.get',{accountId,origin,goal:job.goal});
+     if(saved?.ok&&Array.isArray(saved.result))for(const m of saved.result){
+      if(m.accountId!==accountId||m.goal!==job.goal||!browserAgentUrl(m.url,s.sites,true))continue;
+      if(!s.memory.some(v=>v.url===m.url&&v.accountId===accountId&&v.goal===job.goal&&v.filterSignature===m.filterSignature&&v.lastAt>=m.lastAt))s.memory=[...s.memory.filter(v=>v.url!==m.url||v.accountId!==accountId||v.goal!==job.goal||v.filterSignature!==m.filterSignature),m].slice(-200);
+     }
+    }catch{/* Offline memory sync must not prevent authorized local navigation. */}
+   }
+   s.job=job;browserAgentLog(s,'START');await browserAgentSave(s);return s;
   }
   if(!s.job)throw Error('nenhum trabalho');
   const job=s.job;
@@ -2388,7 +2420,7 @@ async function browserAgentTick(){
   const s=await browserAgentLoad(),j=s.job;if(!j||j.status!=='RUNNING')return;
   const finish=async(status,event)=>{j.status=status;await browserAgentClose(j);browserAgentLog(s,event);await browserAgentSave(s);};
   if(Date.now()-j.startedAt>86400000){await finish('PAUSED','EXPIRED');return;}
-  if(j.seen.length>=j.maxPages||(!j.current&&!j.queue.length)){try{await browserAgentEvent(j,'COMPLETE',undefined,j.seen.length);}catch{await finish('PAUSED','SESSION_BLOCKED');return;}await finish('COMPLETE','COMPLETE');return;}
+  if(!j.pendingReceipt&&(j.seen.length>=j.maxPages||(!j.current&&!j.queue.length))){try{await browserAgentEvent(j,'COMPLETE',undefined,j.seen.length);}catch{await finish('PAUSED','SESSION_BLOCKED');return;}await finish('COMPLETE','COMPLETE');return;}
   if(!j.current){j.current=j.queue.shift();j.attempts=0;await browserAgentSave(s);}
   const url=j.current,origin=new URL(url).origin;
   const interruptedPlan=j.planPending===url;
@@ -2402,14 +2434,35 @@ async function browserAgentTick(){
     const receipt=await callService('capture.receipt.status',{accountId:j.accountId,origin,url,filterSignature:p.filterSignature,captureKey:p.captureKey,methods:p.methods});
     if(!receipt?.ok||receipt.result?.ok!==true||receipt.result.complete!==true)return;
     await browserAgentEvent(j,'CAPTURE',origin);
-    const record=j.results.find(r=>r.url===url&&r.state==='CAPTURE_PENDING');
-    if(record)record.state='CAPTURED';else j.results.push({url,state:'CAPTURED'});
-    // Learn only from the now-confirmed receipt; no re-reading and no speculative strategy.
-    if(typeof p.hash==='string'&&/^[a-f0-9]{64}$/.test(p.hash)){
-     const previous=s.memory.find(m=>m.url===url&&m.accountId===j.accountId);
-     const same=previous?.hash===p.hash;
-     s.memory=[...s.memory.filter(m=>m.url!==url||m.accountId!==j.accountId),{url,accountId:j.accountId,hash:p.hash,observations:Math.min(1000000,(previous?.observations??0)+1),changes:(previous?.changes??0)+Number(!!previous&&!same),captured:true,successes:Math.min(100,(same?previous?.successes??0:0)+1),failures:same?previous?.failures??0:0,controls:browserAgentControls(p.controls),lastAt:Date.now()}].slice(-200);
+    if(p.kind==='TAB'){
+     // A confirmed write can be reconciled across worker restarts; restoration is revalidated.
+     const tab=j.tabId?await chrome.tabs.get(j.tabId).catch(()=>null):null;
+     const info=tab?await readCapturePageInfo(tab.id):null;
+     const valid=info?.ok&&info.accountId===j.accountId&&info.url===url&&!info.loginRequired&&!info.challenge&&!info.coverageWarnings?.includes('FILTRO_NAO_RECONHECIDO');
+     const scope=info=>JSON.stringify([info.pageKind,info.filterSignature]);
+     if(!tab||tab.active||tab.url!==url||!valid){await finish('PAUSED','TAB_RESTORE_FAILED');return;}
+     if(scope(info)!==p.originalScope){
+      if(scope(info)!==p.targetScope){await finish('PAUSED','TAB_CONTEXT_UNVERIFIED');return;}
+      await browserAgentEvent(j,'DISCLOSURE',origin);
+      const restored=(await chrome.scripting.executeScript({target:{tabId:tab.id},func:browserAgentReadTab,args:[url,[],false,{key:p.key,original:p.original}]}))[0]?.result;
+      const after=await readCapturePageInfo(tab.id),current=await chrome.tabs.get(tab.id);
+      if(!restored?.ok||current.active||current.url!==url||!await browserAgentPermission(origin)||!after?.ok||after.accountId!==j.accountId||after.url!==url||after.loginRequired||after.challenge||scope(after)!==p.originalScope){await finish('PAUSED','TAB_RESTORE_FAILED');return;}
+     }
+     const progress=j.tabProgress;
+     if(!progress||progress.url!==url){await finish('PAUSED','TAB_CONTEXT_UNVERIFIED');return;}
+     const record=progress.results.find(r=>r.filterSignature===p.filterSignature&&r.pageKind===p.pageKind);
+     if(record)record.state='CAPTURED';else progress.results.push({state:'CAPTURED',pageKind:p.pageKind,filterSignature:p.filterSignature});
+     if(!progress.scopes.includes(p.targetScope))progress.scopes.push(p.targetScope);
+     if(!progress.visited.includes(p.key))progress.visited.push(p.key);
+     j.pendingReceipt=null;j.captureStarted=null;j.attempts=0;
+     browserAgentLog(s,'TAB_CAPTURE_RECONCILED',origin);await browserAgentSave(s);return;
     }
+    const record=j.results.find(r=>r.url===url&&r.state==='CAPTURE_PENDING');
+    if(record)record.state='CAPTURED';else j.results.push({url,state:'CAPTURED',tabCaptures:j.tabProgress?.results??[]});
+    // Reconciliation validates the same incoming strategy as a synchronous receipt.
+    const incoming=j.strategy;
+    if(incoming?.target===url){const entry=s.memory.find(m=>m.url===incoming.from&&m.accountId===j.accountId&&m.hash===incoming.hash);if(entry){entry.validatedCategory=incoming.category;entry.validatedAt=Date.now();}}
+    await browserAgentRemember(s,j,p);
     j.seen.push(url);
     j.pendingReceipt=null;j.captureStarted=null;j.current=null;j.tabProgress=null;j.strategy=null;j.attempts=0;
     browserAgentLog(s,'CAPTURE_RECONCILED',origin);await browserAgentSave(s);return;
@@ -2484,11 +2537,21 @@ async function browserAgentTick(){
        const verified=await readCapturePageInfo(tab.id),checked=await chrome.tabs.get(tab.id);
        if(!eligible(verified)||scope(verified)!==targetScope||checked.active||checked.url!==url||!await browserAgentPermission(origin)){await finish('PAUSED','TAB_CONTEXT_UNVERIFIED');return;}
        j.captureStarted=url;await browserAgentSave(s);
-       const capture=await captureTab(tab.id,{accountId:j.accountId,url:verified.url,pageKind:verified.pageKind,filterSignature:verified.filterSignature});
+       const captureKey=await browserAgentCaptureKey(j,url,verified);
+       const checkpoint=async metadata=>{
+        if(!browserAgentReceipt(metadata,captureKey))throw Error('metadados de recibo inválidos');
+        j.pendingReceipt={kind:'TAB',url,accountId:j.accountId,pageKind:verified.pageKind,filterSignature:verified.filterSignature,captureKey,methods:metadata.receiptMethods,key:result.key,original:result.original,targetScope,originalScope:scope(identity),at:Date.now()};await browserAgentSave(s);
+       };
+       const capture=await captureTab(tab.id,{accountId:j.accountId,url:verified.url,pageKind:verified.pageKind,filterSignature:verified.filterSignature,captureKey,onPrepared:checkpoint});
        outcome={state:capture.ok?'CAPTURED':capture.queued?'CAPTURE_PENDING':'NO_DATA',pageKind:verified.pageKind,filterSignature:verified.filterSignature};
        await browserAgentEvent(j,capture.ok?'CAPTURE':capture.queued?'CAPTURE_PENDING':'UNKNOWN',origin);
-       if(capture.queued){progress.results.push(outcome);await finish('PAUSED','CAPTURE_UNCERTAIN');return;}
-       progress.scopes.push(targetScope);progress.results.push(outcome);visited.push(result.key);j.captureStarted=null;await browserAgentSave(s);
+       if(capture.ok&&browserAgentReceipt(capture,captureKey)){progress.results.push(outcome);await checkpoint(capture);browserAgentLog(s,'WAITING_TAB_RECEIPT',origin);await browserAgentSave(s);return;}
+       if(capture.queued){
+        progress.results.push(outcome);
+        if(!browserAgentReceipt(capture,captureKey)){await finish('PAUSED','CAPTURE_UNCERTAIN');return;}
+        await checkpoint(capture);browserAgentLog(s,'WAITING_TAB_RECEIPT',origin);await browserAgentSave(s);return;
+       }
+       progress.scopes.push(targetScope);progress.results.push(outcome);visited.push(result.key);j.captureStarted=null;j.pendingReceipt=null;await browserAgentSave(s);
       }
       await browserAgentEvent(j,'DISCLOSURE',origin);
       const restoreCheck=await chrome.tabs.get(tab.id);
@@ -2505,7 +2568,7 @@ async function browserAgentTick(){
    if(!inspected||after.active||after.url!==url||!await browserAgentPermission(origin)){await finish('PAUSED','CONTEXT_CHANGED');return;}
    if(inspected.blocked){await browserAgentEvent(j,'BLOCKED',origin);await finish('PAUSED','LOGIN_OR_CHALLENGE');return;}
    const digest=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(inspected.shape))))].map(v=>v.toString(16).padStart(2,'0')).join('');
-   let state='STRUCTURE_ONLY',visualRoutes=[];
+   let state='STRUCTURE_ONLY',visualRoutes=[],confirmedReceipt=null;
    if(j.accountId&&marketplaceOf(url)){
     const info=await readCapturePageInfo(tab.id);
     if(info?.loginRequired||info?.challenge){await finish('PAUSED','LOGIN_OR_CHALLENGE');return;}
@@ -2517,30 +2580,39 @@ async function browserAgentTick(){
      // Persist uncertain-write marker; never re-run an ambiguous capture after worker death.
      if(j.captureStarted===url){await finish('PAUSED','CAPTURE_UNCERTAIN');return;}
      j.captureStarted=url;await browserAgentSave(s);
-     const captureKey=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([j.id,j.accountId,url,info.pageKind,info.filterSignature??'']))))].map(v=>v.toString(16).padStart(2,'0')).join('');
-     const result=await captureTab(tab.id,{accountId:j.accountId,url:info.url,pageKind:info.pageKind,filterSignature:info.filterSignature,captureKey});
+     const captureKey=await browserAgentCaptureKey(j,url,info);
+     const checkpoint=async metadata=>{
+      if(!browserAgentReceipt(metadata,captureKey)||typeof info.filterSignature!=='string')throw Error('metadados de recibo inválidos');
+      j.pendingReceipt={url,accountId:j.accountId,filterSignature:info.filterSignature,captureKey,methods:metadata.receiptMethods,hash:digest,controls:browserAgentControls(inspected.controls),at:Date.now()};
+      if(j.explore===true)j.discovered=[...new Set([...(j.discovered??[]),...(inspected.navigationLinks??[]).map(u=>browserAgentUrl(u,s.sites,true)).filter(Boolean)])].slice(0,2000);
+      j.queue=browserAgentPlan([...j.queue,...inspected.links,...(inspected.navigationLinks??[])],s.sites,[...j.seen,url],j.goal,browserAgentMemory(s,j),j.custom,null,j.explore===true?j.discovered:[]);
+      for(const seed of j.seeds)if(seed!==url&&!j.seen.includes(seed)&&!j.queue.includes(seed))j.queue.unshift(seed);
+      await browserAgentSave(s);
+     };
+     const result=await captureTab(tab.id,{accountId:j.accountId,url:info.url,pageKind:info.pageKind,filterSignature:info.filterSignature,captureKey,onPrepared:checkpoint});
+     if(result.ok&&browserAgentReceipt(result,captureKey))confirmedReceipt={url,filterSignature:info.filterSignature,captureKey,methods:result.receiptMethods,hash:digest,controls:browserAgentControls(inspected.controls)};
      state=result.ok?'CAPTURED':result.queued?'CAPTURE_PENDING':'NO_DATA';
      if(result.ok&&Array.isArray(result.visual?.visualRoutes))visualRoutes=result.visual.visualRoutes.filter(u=>browserAgentUrl(u,s.sites,true)).slice(0,50);
      await browserAgentEvent(j,result.ok?'CAPTURE':result.queued?'CAPTURE_PENDING':'UNKNOWN',origin);
      if(result.queued){
       j.results.push({url,state:'CAPTURE_PENDING',tabCaptures:progress.results});
-      if(result.captureKey!==captureKey||typeof info.filterSignature!=='string'||!Array.isArray(result.receiptMethods)||result.receiptMethods.length<1||result.receiptMethods.length>2||new Set(result.receiptMethods).size!==result.receiptMethods.length||result.receiptMethods.some(m=>!['capture.ingest','voc.ingestBatch'].includes(m))){await finish('PAUSED','CAPTURE_UNCERTAIN');return;}
-      j.pendingReceipt={url,accountId:j.accountId,filterSignature:info.filterSignature,captureKey,methods:result.receiptMethods,hash:digest,controls:browserAgentControls(inspected.controls),at:Date.now()};
+      if(!browserAgentReceipt(result,captureKey)||typeof info.filterSignature!=='string'){await finish('PAUSED','CAPTURE_UNCERTAIN');return;}
+      await checkpoint(result);
       if(j.explore===true)j.discovered=[...new Set([...(j.discovered??[]),...(inspected.navigationLinks??[]).map(u=>browserAgentUrl(u,s.sites,true)).filter(Boolean)])].slice(0,2000);
-      j.queue=browserAgentPlan([...j.queue,...inspected.links,...(inspected.navigationLinks??[])],s.sites,[...j.seen,url],j.goal,s.memory.filter(m=>m.accountId===j.accountId),j.custom,null,j.explore===true?j.discovered:[]);
+      j.queue=browserAgentPlan([...j.queue,...inspected.links,...(inspected.navigationLinks??[])],s.sites,[...j.seen,url],j.goal,browserAgentMemory(s,j),j.custom,null,j.explore===true?j.discovered:[]);
       for(const seed of j.seeds)if(seed!==url&&!j.seen.includes(seed)&&!j.queue.includes(seed))j.queue.unshift(seed);
       await browserAgentClose(j);browserAgentLog(s,'WAITING_RECEIPT',origin);await browserAgentSave(s);return;
      }
     }else{state='UNKNOWN';await browserAgentEvent(j,'UNKNOWN',origin);}
    }
-   const previous=s.memory.find(m=>m.url===url&&m.accountId===j.accountId);
+   const previous=browserAgentMemory(s,j).find(m=>m.url===url&&m.filterSignature===(confirmedReceipt?.filterSignature??''));
    const controls=browserAgentControls(inspected.controls);
    if(j.explore===true)j.discovered=[...new Set([...(j.discovered??[]),...(inspected.navigationLinks??[]).map(u=>browserAgentUrl(u,s.sites,true)).filter(Boolean)])].slice(0,2000);
    const discovered=j.explore===true?(j.discovered??[]):[];
-   const choices=browserAgentPlan([...j.queue,...inspected.links,...(inspected.navigationLinks??[])],s.sites,[...j.seen,url],j.goal,s.memory.filter(m=>m.accountId===j.accountId),j.custom,null,discovered);
+   const choices=browserAgentPlan([...j.queue,...inspected.links,...(inspected.navigationLinks??[])],s.sites,[...j.seen,url],j.goal,browserAgentMemory(s,j),j.custom,null,discovered);
    const categories=BROWSER_PLAN_CATEGORIES.filter(cat=>choices.some(u=>browserAgentPriority(u,cat)>0));
    let plan={source:'LOCAL',category:null};
-   const learned=previous?.hash===digest&&previous?.validatedCategory&&categories.includes(previous.validatedCategory)?previous.validatedCategory:null;
+   const learned=previous?.goal===j.goal&&previous?.hash===digest&&previous?.validatedAt<=Date.now()&&Date.now()-previous.validatedAt<=30*86400000&&previous?.validatedCategory&&categories.includes(previous.validatedCategory)?previous.validatedCategory:null;
    if(learned)plan={source:'MEMORY',category:learned};
    else if(!interruptedPlan&&categories.length>=2&&(j.aiWeb||j.aiApi)&&(j.aiUsed??0)<(j.maxAi??0)){
     // Reserve before asynchronous submission; never retry this attempt on restart.
@@ -2555,15 +2627,17 @@ async function browserAgentTick(){
     if(entry){entry.validatedCategory=incoming.category;entry.validatedAt=Date.now();}
    }
    j.strategy=null;
-   s.memory=[...s.memory.filter(m=>m.url!==url||m.accountId!==j.accountId),{url,accountId:j.accountId,hash:digest,observations:Math.min(1000000,(previous?.observations??0)+1),changes:(previous?.changes??0)+Number(!!previous&&previous.hash!==digest),captured:state==='CAPTURED',successes:Math.min(100,(previous?.hash===digest?previous.successes??0:0)+Number(state==='CAPTURED')),failures:Math.min(100,(previous?.hash===digest?previous.failures??0:0)+Number(state==='NO_DATA')),controls,...(learned?{validatedCategory:learned,validatedAt:previous.validatedAt}:{}),lastAt:Date.now()}].slice(-200);
+   if(confirmedReceipt)await browserAgentRemember(s,j,confirmedReceipt);
+   else s.memory=[...s.memory.filter(m=>m.url!==url||m.accountId!==j.accountId||m.goal!==j.goal),{url,accountId:j.accountId,goal:j.goal,filterSignature:'',hash:digest,observations:Math.min(1000000,(previous?.observations??0)+1),changes:(previous?.changes??0)+Number(!!previous&&previous.hash!==digest),captured:state==='CAPTURED',successes:Math.min(100,(previous?.hash===digest?previous.successes??0:0)+Number(state==='CAPTURED')),failures:Math.min(100,(previous?.hash===digest?previous.failures??0:0)+Number(state==='NO_DATA')),controls,...(learned?{validatedCategory:learned,validatedAt:previous.validatedAt}:{}),lastAt:Date.now()}].slice(-200);
    j.results.push({url,state,controls,tabCaptures:progress.results,planSource:plan.source,category:plan.category,layoutChanged:!!previous&&previous.hash!==digest});j.seen.push(url);
-   j.queue=browserAgentPlan([...j.queue,...inspected.links,...(inspected.navigationLinks??[])],s.sites,j.seen,j.goal,s.memory.filter(m=>m.accountId===j.accountId),j.custom,plan.category,discovered,visualRoutes);
+   j.queue=browserAgentPlan([...j.queue,...inspected.links,...(inspected.navigationLinks??[])],s.sites,j.seen,j.goal,browserAgentMemory(s,j),j.custom,plan.category,discovered,visualRoutes);
    if(plan.category&&j.queue[0]&&browserAgentPriority(j.queue[0],plan.category)>0)j.strategy={from:url,hash:digest,target:j.queue[0],category:plan.category};
    // Preserve explicitly approved seeds even if the URL is not a recognized read route.
    for(const seed of j.seeds)if(!j.seen.includes(seed)&&!j.queue.includes(seed))j.queue.unshift(seed);
-   await browserAgentClose(j);j.current=null;j.captureStarted=null;j.tabProgress=null;j.attempts=0;browserAgentLog(s,state,origin);await browserAgentSave(s);
+   await browserAgentClose(j);j.current=null;j.captureStarted=null;j.pendingReceipt=null;j.tabProgress=null;j.attempts=0;browserAgentLog(s,state,origin);await browserAgentSave(s);
   }catch(e){
    j.attempts++;
+   if(j.pendingReceipt){browserAgentLog(s,'WAITING_RECEIPT',origin);await browserAgentSave(s);return;}
    if(j.captureStarted===url){await finish('PAUSED','CAPTURE_UNCERTAIN');return;}
    if(j.attempts>=(j.maxRetries??3)){
     // Only a failure during initial read-only load/inspection can be isolated. Never skip
