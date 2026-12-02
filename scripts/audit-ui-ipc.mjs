@@ -3,6 +3,11 @@ import assert from 'node:assert/strict';
 const read=path=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
 const service=read('packages/local-agent/src/service.ts');
 const methods=[...new Set([...service.matchAll(/this\.register\(\s*['"]([^'"]+)['"]/g)].map(m=>m[1]))].sort();
+const contractSource=read('packages/shared/src/types/contracts.ts');
+const declaration=contractSource.slice(contractSource.indexOf('export const IPC_METHODS'),contractSource.indexOf('as const',contractSource.indexOf('export const IPC_METHODS')));
+const declared=[...declaration.matchAll(/'([^']+)'/g)].map(m=>m[1]);
+assert.equal(declared.length,new Set(declared).size,'Duplicate IPC contract');
+assert.deepEqual([...declared].sort(),methods,'IPC schema and service registry must match exactly');
 const surfaces=['packages/local-agent/panel/src/app.js','packages/extension/panel/panel.js','packages/extension/service-worker.js','packages/local-agent/panel/src/prestart.js','packages/local-agent/src/server/panel-server.ts'];
 const sources=surfaces.map(read);
 const exceptions={

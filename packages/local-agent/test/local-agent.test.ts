@@ -4601,7 +4601,8 @@ describe('Opportunity triage',()=>{
     const classification={priority:'HIGH',urgency:'MEDIUM',complexity:null,risk:'LOW',effort:null,category:'SEO'};
     expect((await call('agent.opportunity.classify',{recommendationId:'opp-id',accountId:'other',classification})).ok).toBe(false);
     expect((await call('agent.opportunity.classify',{recommendationId:'opp-id',accountId:'opp-defer',classification:{...classification,risk:'INVALID'}})).ok).toBe(false);
-    expect((await call('agent.opportunity.classify',{recommendationId:'opp-id',accountId:'opp-defer',classification})).ok).toBe(true);
+    const classified=await call('agent.opportunity.classify',{recommendationId:'opp-id',accountId:'opp-defer',classification});
+    expect(classified.ok,JSON.stringify(classified.error)).toBe(true);
     service=build();
     const recommendations=(await call('agent.recommendations',{accountId:'opp-defer'})).result as {classification_json:string}[];
     expect(recommendations).toHaveLength(1);

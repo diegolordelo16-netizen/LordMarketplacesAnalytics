@@ -129,7 +129,8 @@ try{
   assert.equal(await opportunity.locator('[data-opp-field=category]').inputValue(),'SEO CI');
   const classificationResponse=page.waitForResponse(res=>res.url().endsWith('/api/ipc')&&res.request().postDataJSON()?.method==='agent.opportunity.classify');
   await opportunity.getByRole('button',{name:'Salvar classificação',exact:true}).click();
-  assert.equal((await (await classificationResponse).json()).ok,true);
+  const classified=await (await classificationResponse).json();
+  assert.equal(classified.ok,true,JSON.stringify(classified.error??classified));
   await page.locator('.lord-pulse-grid[aria-busy=false]').waitFor();
   await page.reload();
   await page.locator('#view[data-render-view=exec][data-render-state=ready]').waitFor();
