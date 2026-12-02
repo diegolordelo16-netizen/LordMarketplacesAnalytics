@@ -239,3 +239,14 @@ describe('bounded autonomous read recovery',()=>{
   expect((await f.api.browserAgentCommand!('status')).job.status).toBe('PAUSED');expect(f.control.captureCount).toBe(0);
  });
 });
+
+it('pauses on a queued main capture without proceeding to another route or learning success',async()=>{
+ const f=fixture();f.control.marketplace='mercado_livre';f.control.queuedCapture=true;
+ await f.api.browserAgentCommand!('siteAdd',{origin,confirmed:true});
+ await f.api.browserAgentCommand!('start',{goal:'ALL',seeds:[root,sales],maxPages:2,confirmed:true,accountId:'store-a',autoRecover:true});
+ await f.api.browserAgentTick!();
+ const s=await f.api.browserAgentCommand!('status');
+ expect(s.job.status).toBe('PAUSED');expect(s.job.results[0].state).toBe('CAPTURE_PENDING');expect(s.job.queue).toEqual([sales]);expect(s.memory).toHaveLength(0);
+ await expect(f.api.browserAgentCommand!('resume')).rejects.toThrow('captura incerta');
+ await f.api.browserAgentTick!();expect(f.control.captureCount).toBe(1);
+});
