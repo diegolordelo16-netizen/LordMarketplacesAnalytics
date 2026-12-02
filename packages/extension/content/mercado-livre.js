@@ -145,6 +145,29 @@
     return value === null ? null : { value, evidence: found.label };
   }
 
+  // Current seller summary card: the amount, comparison badge and period are
+  // separate descendants. Never treat the percentage badge as a money value.
+  function readGrossSalesSummary() {
+    const dom=window.MI_DOM, matches=[];
+    for(const label of document.querySelectorAll('h2,h3,h4,span,p,div,strong')){
+      if(!dom.isVisible(label)||dom.normalizeLabel(label.innerText??label.textContent??'')!=='vendas brutas')continue;
+      for(let card=label.parentElement,depth=0;card&&depth<3;card=card.parentElement,depth++){
+        if(!dom.isVisible(card))break;
+        const raw=String(card.innerText??'').replace(/\\u00a0/g,' ').trim();
+        if(raw.length>250)break;
+        const period=raw.match(/\\b(?:últimos|ultimos)\\s+(\\d{1,3})\\s+dias\\b/i);
+        const amounts=[...raw.matchAll(/R\\$\\s*([\\d.]+(?:,\\d{1,2})?)(?![\\d.,])/g)];
+        if(amounts.length>1)break;
+        if(!period||amounts.length!==1)continue;
+        const value=dom.parseNumberPtBr('R$ '+amounts[0][1]);
+        if(value!==null&&value>=0&&Number(period[1])>0)matches.push({value,period:period[0],raw:amounts[0][0]});
+        break;
+      }
+    }
+    const distinct=[...new Map(matches.map(m=>[JSON.stringify([m.value,m.period]),m])).values()];
+    return distinct.length===1?distinct[0]:null;
+  }
+
   function visibleFilterPeriodContext() {
     const selectors = 'select, input[type="date"], input[type="month"], input[type="week"], [role="tab"][aria-selected="true"], button[aria-pressed="true"]';
     const nodes = Array.from(document.querySelectorAll(selectors)).slice(0, 30);
@@ -269,6 +292,10 @@
       }
     }
 
+    if(currentKind==='seller_dashboard'&&accountMetrics.gmv===undefined){
+      const gross=readGrossSalesSummary();
+      if(gross){accountMetrics.gmv=gross.value;evidence.gmv='Vendas brutas: '+gross.raw+' · '+gross.period;}
+    }
     const extra=window.MI_DOM.observedExtraMetrics?.(document.body,!accountPage);
     if(extra){Object.assign(accountPage?accountMetrics:listing,extra.metrics);Object.assign(evidence,extra.evidence);}
     return {
