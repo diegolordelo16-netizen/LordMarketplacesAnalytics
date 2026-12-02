@@ -185,14 +185,14 @@ async function rememberVision(){
  if(ctx!==visionContextCurrent)return;
  if(!r?.ok){$('vision-status').textContent=r?.error?.message||'Falha ao memorizar.';return;}
  $('vision-status').textContent='Diagnóstico registrado. Testando novamente a captura com os leitores locais…';
- await capture();
+ await capture(ctx);
 }
-async function capture() {
+async function capture(expectedVisionContext=null) {
   const button = $('capture');
   button.disabled = true;
   button.textContent = 'Capturando…';
   clearVision();
-  const res = await call('capture.activeTab');
+  const res = await call('capture.activeTab',expectedVisionContext?{expectedVisionContext}:undefined);
   if(res?.visual)showVision(res.visual);
   if(res?.visual?.automaticResult)$('vision-status').textContent=res.visual.automaticResult;
   button.disabled = false;
@@ -788,7 +788,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('learning-list').addEventListener('click',()=>void learningAction('list'));
   $('learning-clear').addEventListener('click',()=>void learningAction('clear'));
   void refreshVisionSettings();
-  chrome.tabs.onActivated?.addListener(()=>{clearVision();void refreshVisionSettings();});
+  chrome.tabs.onActivated?.addListener(()=>void refreshVisionSettings());
   $('vision-enable').addEventListener('click',()=>void toggleVision());
   $('vision-auto').addEventListener('click',()=>void toggleAutoVision());
   $('vision-screenshot-auto').addEventListener('click',()=>void toggleScreenshotVision());

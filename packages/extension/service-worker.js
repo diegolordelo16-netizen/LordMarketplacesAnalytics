@@ -2481,6 +2481,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (message.method === 'capture.activeTab') {
         const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
         if (!tab?.id) throw new Error('nenhuma aba ativa');
+        if(message.payload?.expectedVisionContext){
+          const current=await visualContext(tab.id,true);
+          if(!sameVisionContext(message.payload.expectedVisionContext,current))throw Error('Volte à mesma página e conta do diagnóstico antes de recuperar.');
+        }
         const captured = await captureTab(tab.id);
         if (captured.ok) captured.learning = await learnCapturedRoute(tab.id, captured.snapshot);
         // Visual fallback is handled centrally by captureTab for all callers.

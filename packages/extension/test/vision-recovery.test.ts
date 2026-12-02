@@ -62,3 +62,12 @@ describe('recuperação visual automática',()=>{
   await expect(vm.runInContext('automaticDiagnosisImage({...ctx,screenshotAutomatic:true})',h.context)).rejects.toThrow('mudou durante');
  });
 });
+
+it('diagnóstico manual só recaptura a mesma aba, conta, página e estrutura',async()=>{
+ let captures=0;
+ const block=cut("      if (message.method === 'capture.activeTab')", "      if (message.method === 'capture.scanAuthorizedAreas')");
+ const h=vm.createContext({message:{method:'capture.activeTab',payload:{expectedVisionContext:{...source}}},chrome:{tabs:{query:async()=>[{id:1}]}},visualContext:async()=>({...source,accountId:'different'}),captureTab:async()=>{captures++;return {ok:false};},sendResponse:()=>{}});
+ vm.runInContext(cut('function sameVisionContext(','async function untouchedGeminiTab(')+'async function run(){'+block+'}',h);
+ await expect(vm.runInContext('run()',h)).rejects.toThrow('mesma página e conta');expect(captures).toBe(0);
+ h.visualContext=async()=>source;await vm.runInContext('run()',h);expect(captures).toBe(1);
+});
