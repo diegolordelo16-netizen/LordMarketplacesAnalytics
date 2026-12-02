@@ -76,6 +76,29 @@ try{
   assert.equal(health.ok,true);
   assert.equal((await health.json()).version,version);
   assert.ok(!readFileSync(join(data,'panel-url.txt'),'utf8').includes('token='));
+  const base='http://127.0.0.1:'+port;
+  const session=await fetch(base+'/api/token',{headers:{'sec-fetch-site':'same-origin'},signal:AbortSignal.timeout(3000)});
+  assert.equal(session.ok,true);const token=(await session.json()).result.token;
+  assert.ok(token);
+  const ipc=async(method,payload)=>{
+    const response=await fetch(base+'/api/ipc',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({id:'ci-installed-ocr',protocolVersion:1,method,payload,token}),signal:AbortSignal.timeout(55000)});
+    return response.json();
+  };
+  const fixtureDb=new DatabaseSync(join(data,'marketplace-intelligence.db'));
+  const at=new Date().toISOString(),accountId='ci-installed-ocr';
+  try{
+    fixtureDb.prepare('INSERT INTO accounts(id,marketplace,external_ref,display_name,handle,detection_confidence,verified_by_user,is_active,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)').run(accountId,'mercado_livre','fixture-ocr','Fixture OCR','ci',1,1,1,at,at);
+  }finally{fixtureDb.close();}
+  const origin='https://vendedores.mercadolivre.com.br';
+  const policy=await ipc('capture.vision.set',{accountId,origin,expectedRevision:null,enabled:true,confirmed:true});
+  assert.equal(policy.ok,true,JSON.stringify(policy.error));
+  const fixture=join(work,'ocr-fixture.png');
+  run('python',['-c',"from PIL import Image,ImageDraw,ImageFont; import sys; im=Image.new('RGB',(1000,520),'white'); d=ImageDraw.Draw(im); f=ImageFont.truetype('C:/Windows/Fonts/arial.ttf',34); [d.text((40,30+i*76),v,font=f,fill='black') for i,v in enumerate(['Produto','Preço','Estoque','Vendas','R$ 1.234,56','Ação promocional'])]; im.save(sys.argv[1])",fixture]);
+  const ocr=await ipc('capture.vision.local',{accountId,origin,layoutHash:'a'.repeat(64),pageKind:'seller_listings',expectedRevision:policy.result.revision,screenshotPng:readFileSync(fixture).toString('base64')});
+  assert.equal(ocr.ok,true,JSON.stringify(ocr.error));assert.equal(ocr.result.ok,true,JSON.stringify(ocr.result));
+  assert.equal(ocr.result.engine,'rapidocr-paddle-v5-latin');assert.ok(ocr.result.lineCount>=5);assert.equal(ocr.result.detectorStatus,'OK');
+  assert.equal(ocr.result.diagnosis,'TABLE_LAYOUT_CHANGED');
+  console.log('INSTALLED_IPC_EVIDENCE capture.vision.local PASS (actual OCR and ONNX through authenticated installed service)');
   await windowsQuiesce(root);
   const db=new DatabaseSync(join(data,'marketplace-intelligence.db'));
   db.exec("CREATE TABLE ci_installer_probe (id INTEGER PRIMARY KEY); INSERT INTO ci_installer_probe VALUES(1)");db.close();

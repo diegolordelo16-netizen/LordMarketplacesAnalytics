@@ -25,12 +25,12 @@ let db: LocalDatabase;
 let service: LocalService;
 let token = '';
 
-function build(): LocalService {
+function build(fixtureAnswer = 'ok'): LocalService {
   const secrets = new SecretStore(db, join(dir, 'secrets'));
   const gemini = new GeminiClient(db, secrets, async () => ({
     ok: true,
     status: 200,
-    json: { candidates: [{ content: { parts: [{ text: 'ok' }] } }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 } },
+    json: { candidates: [{ content: { parts: [{ text: fixtureAnswer }] } }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 } },
   }));
   return new LocalService({
     db,
@@ -5003,5 +5003,42 @@ describe('4.2.2 — explicit IPC scenarios for remaining integration references'
       expect(volume.result).toMatchObject({scope:'GOOGLE_ADS_BR_PT',status:'OK',items:[{term:'capacete',volume:0}]});
       expect(db.row('SELECT status,mode FROM seo_external_runs WHERE account_id=?',accountId)).toMatchObject({status:'OK',mode:'googleVolume'});
     }finally{vi.unstubAllGlobals();vi.unstubAllEnvs();}
+  });
+});
+
+describe('4.2.2 final positive IPC evidence',()=>{
+  it('runs an authorized benchmark and persists its validated quality',async()=>{
+    service=build('42');
+    const created=await call('ai.providers.add',poolInput('audit-benchmark-fixture-123456'));
+    expect(created.ok).toBe(true);const id=(created.result as {id:string}).id;
+    const benchmark=await call('ai.providers.benchmark',{id,task:'arithmetic',repeats:1,confirmed:true});
+    expect(benchmark.ok,JSON.stringify(benchmark.error)).toBe(true);
+    expect(benchmark.result).toMatchObject({requested:1,completed:1,rows:[{ok:true,quality:'VALID'}]});
+    expect(db.row("SELECT quality FROM ai_provider_attempts WHERE credential_id=? AND task='benchmark.arithmetic'",id)).toMatchObject({quality:'VALID'});
+  });
+  it('creates a valid proposed patch without applying or pretending to roll back code',async()=>{
+    const diff='diff --git a/safe.ts b/safe.ts\n--- a/safe.ts\n+++ b/safe.ts\n@@ -1 +1 @@\n-a\n+b\n';
+    service=build(diff);
+    expect((await call('gemini.setKey',{apiKey:'audit-patch-fixture-key-123456'})).ok).toBe(true);
+    const result=await call('autoupgrade.propose',{module:'fixture',symptoms:'Falha de teste',currentCode:'a',confirmedExternal:true});
+    expect(result.ok,JSON.stringify(result.error)).toBe(true);
+    expect(result.result).toMatchObject({ok:true,proposalId:expect.any(String)});
+    const proposalId=(result.result as {proposalId:string}).proposalId;
+    expect((await call('autoupgrade.inspect',{proposalId})).result).toMatchObject({status:'PROPOSTO',diff:diff.trim(),syntaxValid:true,tests:[{passed:false}]});
+    expect((await call('autoupgrade.rollback',{proposalId})).result).toMatchObject({ok:false,message:expect.stringContaining('Nenhum arquivo foi alterado')});
+    expect(db.row('SELECT status FROM auto_upgrade_proposals WHERE id=?',proposalId)).toMatchObject({status:'PROPOSTO'});
+  });
+  it('creates one local rollback draft via audit IPC and requires subsequent verified publication',async()=>{
+    const accountId='audit-rollback-positive',listingId='audit-rollback-listing',at=new Date().toISOString();seedImportAccount(accountId);
+    db.db.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(listingId,accountId,'mercado_livre','MLB1234567','Novo','ACTIVE',at,at);
+    db.db.prepare("INSERT INTO tasks(id,name,kind,status,mode,typing_json,created_by,created_at,updated_at) VALUES('audit-rollback-task','Task','edit_title','COMPLETED','DRAFT','{}','ci',?,?)").run(at,at);
+    db.db.prepare("INSERT INTO change_sets(id,account_id,listing_id,field,before_text,after_text,applied_at,task_id,verified_after_save) VALUES('audit-rollback-change',?,?,'title','Original','Novo',?,'audit-rollback-task',1)").run(accountId,listingId,at);
+    const payload={changeSetId:'audit-rollback-change',accountId,confirmed:true};
+    const result=await call('audit.rollback',payload);expect(result.ok,JSON.stringify(result.error)).toBe(true);
+    expect(result.result).toMatchObject({ok:true,execution:'DRAFT_ONLY',changeSetId:payload.changeSetId});
+    const taskId=(result.result as {taskId:string}).taskId;
+    expect(db.row('SELECT title,status FROM task_items WHERE task_id=?',taskId)).toMatchObject({title:'Original',status:'PENDING'});
+    expect(db.row('SELECT rolled_back_at FROM change_sets WHERE id=?',payload.changeSetId)).toMatchObject({rolled_back_at:null});
+    expect((await call('audit.rollback',payload)).ok).toBe(false);
   });
 });
