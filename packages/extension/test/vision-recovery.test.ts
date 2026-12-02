@@ -30,11 +30,11 @@ describe('recuperação visual automática',()=>{
   expect(h.payloads).toContainEqual(expect.objectContaining({screenshot:true,expectedRevision:source.revision}));
   expect(JSON.stringify(h.store)).not.toContain('image-secret');expect(Object.keys(h.store).some(k=>k.startsWith('mi.vision.pending:'))).toBe(false);
  });
- it('usa a mesma imagem na API somente se Web não enviou',async()=>{
+ it('não repete a imagem na API se a transferência do anexo for incerta',async()=>{
   const h=setup('preflight-fail');vm.runInContext('automaticDiagnosisImage=async()=>({bytes:[42],base64:"image-secret"})',h.context);
-  expect(await h.run()).toMatchObject({diagnosis:'TABLE_LAYOUT_CHANGED'});
-  expect(h.calls).toContain('API');expect(h.calls).not.toContain('send');
-  expect(h.payloads).toContainEqual(expect.objectContaining({screenshotPng:'image-secret',expectedRevision:source.revision}));
+  expect((await h.run()).diagnosis).toBeUndefined();
+  expect(h.calls).not.toContain('API');expect(h.calls).not.toContain('send');
+  expect(Object.keys(h.store).some(k=>k.startsWith('mi.vision.pending:'))).toBe(true);
  });
  for(const mode of ['uncertain','send-throws'])it('não repete envio incerto após reinício: '+mode,async()=>{
   const h=setup(mode);expect((await h.run()).diagnosis).toBeUndefined();expect(h.calls).not.toContain('API');
