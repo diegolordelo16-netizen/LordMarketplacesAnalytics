@@ -557,6 +557,25 @@ async function captureTabCore(tabId, expected = {}, recovery=null) {
     }
   }
   if(!response)response=await chrome.tabs.sendMessage(tabId, { type: 'MI_CAPTURE_REQUEST', ...(expected.virtualized?{virtualized:true,accountId:expected.accountId,url:expected.url,filterSignature:expected.filterSignature,spaPage:expected.spaPage}:{}) }).catch(() => null);
+  // A loaded SPA may still be rendering its data. Retry only empty snapshots
+  // while the seller, route, filters and pagination remain unchanged.
+  const hasData=s=>Boolean(s&&(s.listings?.length||Object.keys(s.accountMetrics??{}).length||s.details?.length||s.chartPoints?.length||s.customerVoice?.length));
+  if(!recovery&&!expected.visionRecovery&&!expected.virtualized&&response?.ok&&!hasData(response.snapshot)){
+    const original=response.snapshot;
+    if(original?.accountId){
+      for(let attempt=0;attempt<6;attempt++){
+        await new Promise(resolve=>setTimeout(resolve,750));
+        const info=await readCapturePageInfo(tabId).catch(()=>null);
+        if(!info?.ok||info.loginRequired||info.challenge||info.accountId!==original.accountId||info.url!==original.url||info.pageKind!==original.pageKind||info.filterSignature!==original.filterSignature||info.spaPagination?.page!==original.spaPage)break;
+        const next=await chrome.tabs.sendMessage(tabId,{type:'MI_CAPTURE_REQUEST',accountId:info.accountId,url:info.url,filterSignature:info.filterSignature,spaPage:info.spaPagination?.page}).catch(()=>null);
+        if(!next?.ok)break;
+        const snapshot=next.snapshot;
+        if(snapshot?.accountId!==original.accountId||snapshot.url!==original.url||snapshot.pageKind!==original.pageKind||snapshot.filterSignature!==original.filterSignature||snapshot.spaPage!==original.spaPage)break;
+        response=next;
+        if(hasData(snapshot))break;
+      }
+    }
+  }
   if (!response || !response.ok) {
     return { ok: false, error: response?.error ?? 'página sem captura disponível' };
   }
@@ -1594,7 +1613,7 @@ async function syncAllOpenSellerTabs(batchId, requestedMaxPages = 6) {
     const result = await callService('sync.completeAccount', { batchId, accountId: account.account_id, leaseToken, status, pagesScanned: pages, pagesSucceeded: succeeded, ...(status === 'COMPLETED' ? {} : { error: scan.error ?? scan.stoppedReason }) });
     if (!captureAccepted(result)) throw new Error(result?.error?.message ?? 'resultado da coleta não confirmado');
     outcomes.push({ accountId: account.account_id, marketplace: account.marketplace, status, scan, result, message:scan.error??scan.stoppedReason });
-    notifyProgress({ current: outcomes.length, total: accounts.length, accountId: account.account_id, marketplace: account.marketplace, status, pagesScanned: pages, pagesSucceeded: succeeded, message: `Conta processada: ${status}.` });
+    notifyProgress({ current: outcomes.length, total: accounts.length, accountId: account.account_id, marketplace: account.marketplace, status, pagesScanned: pages, pagesSucceeded: succeeded, message: `Conta processada: ${status}. ${succeeded}/${pages} páginas gravadas. ${status==='COMPLETED'?'':(scan.pages?.filter(p=>!p.ok&&p.error).slice(0,3).map(p=>p.pageKind+': '+p.error).join(' | ')||scan.error||scan.stoppedReason||'Sem dados confirmados.').slice(0,400)}` });
   }
   const result = { ok: outcomes.some((outcome) => outcome.status === 'COMPLETED' || outcome.status === 'PARTIAL'), batchId, outcomes, accountSwitching: false, note: 'nenhuma sessão foi trocada; contas sem aba correspondente foram puladas' };
   notifyProgress({ current: outcomes.length, total: accounts.length, phase: 'FINISHED', message: `Lote finalizado: ${outcomes.length}/${accounts.length} conta(s) processada(s).` });
