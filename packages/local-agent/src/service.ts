@@ -196,6 +196,7 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'media.add': 'manage_accounts',
   'media.delete': 'manage_accounts',
   'capture.ingest': 'execute_task',
+  'capture.receipt.status': 'execute_task',
   'capture.snapshot': 'view_reports',
   'capture.accountSnapshots': 'view_reports',
   'capture.details':'view_reports',
@@ -1619,6 +1620,22 @@ export class LocalService {
       if(!account?.is_active||!account.verified_by_user||url.protocol!=='https:'||url.origin!==i.origin||!hosts[account.marketplace]?.test(url.hostname)||url.port)throw new Error('conta ou origem de aprendizado não autorizada');
       return account;
     };
+    // Read-only confirmation for the autonomous outbox. Never expose captured values.
+    this.register('capture.receipt.status',(payload,auth)=>{
+      if(!auth||auth.technicalExecutor||this.readEmergency().paused)throw Error('sessão de usuário autorizada necessária');
+      const i=navigationContext.extend({url:z.string().url().max(2048),filterSignature:z.string().max(512),captureKey:z.string().regex(/^[a-f0-9]{64}$/),methods:z.array(z.enum(['capture.ingest','voc.ingestBatch'])).min(1).max(2)}).strict().parse(payload);
+      navigationAccount(i);
+      const source=new URL(i.url);
+      if(source.origin!==i.origin||source.username||source.password||new Set(i.methods).size!==i.methods.length)throw Error('contexto de recibo inválido');
+      source.hash='';source.searchParams.sort();
+      const identity=createHash('sha256').update(i.filterSignature?JSON.stringify([source.href,i.filterSignature]):source.href).digest('hex');
+      const statuses=i.methods.map(method=>{
+        const row=db.row<{identity_hash:string}>('SELECT identity_hash FROM capture_receipts WHERE account_id=? AND method=? AND capture_key=?',i.accountId,method,i.captureKey);
+        if(row&&row.identity_hash!==identity)throw Error('recibo pertence a outro contexto');
+        return {method,confirmed:!!row};
+      });
+      return {ok:true,complete:statuses.every(s=>s.confirmed),statuses};
+    });
     const visionPolicyKey=(accountId:string)=>'lord_control:vision_web:'+JSON.stringify(accountId);
     const visionPolicy=(accountId:string)=>{
       const row=db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?',visionPolicyKey(accountId));

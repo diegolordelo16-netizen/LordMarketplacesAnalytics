@@ -130,6 +130,7 @@ export const IPC_METHODS = [
   'media.add',
   'media.delete',
   'capture.ingest',
+  'capture.receipt.status',
   'capture.snapshot',
   'capture.accountSnapshots',
   'capture.details',
