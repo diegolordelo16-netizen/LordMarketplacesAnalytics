@@ -4577,13 +4577,14 @@ describe('UI read-only history and rollback preview',()=>{
 
 describe('Named workspace layouts',()=>{
   it('persists multiple named layouts and rejects duplicates and invalid fields',async()=>{
-    const a={name:'Financeiro',order:['financial'],hidden:['history'],compact:[],theme:'dark',accent:'teal'};
+    const a={name:'Financeiro',order:['financial'],hidden:['history'],compact:[],theme:'dark',accent:'teal',accountId:null,filters:{marketplace:'',days:30,listingId:'',skuId:'',comparisonDays:30}};
     const b={name:'Marketing',order:['history'],hidden:[],compact:['history'],theme:'light',accent:'blue'};
     const prefs={theme:'dark',accent:'teal',order:['history'],hidden:[],compact:[],layouts:[a,b]};
     expect((await call('ui.preferences.set',prefs)).ok).toBe(true);
     service=build();
     expect((await call('ui.preferences.get',{})).result).toEqual(prefs);
     expect((await call('ui.preferences.set',{...prefs,layouts:[{...a,accent:'invalid'}]})).ok).toBe(false);
+    expect((await call('ui.preferences.set',{...prefs,layouts:[{...a,filters:{...a.filters,comparisonDays:8}}]})).ok).toBe(false);
     expect((await call('ui.preferences.set',{...prefs,layouts:[a,{...b,name:'financeiro'}]})).ok).toBe(false);
     expect((await call('ui.preferences.set',{...prefs,layouts:[{...a,order:['unknown']}]})).ok).toBe(false);
     expect((await call('ui.preferences.get',{})).result).toEqual(prefs);
@@ -4609,5 +4610,17 @@ describe('Opportunity triage',()=>{
     expect(result.result).toMatchObject({decision:'ADIADO',verificationStatus:'NOT_PROVIDED'});
     expect((await call('agent.recommendations',{accountId:'opp-defer',status:'ADIADO'})).result).toEqual([expect.objectContaining({id:'opp-id'})]);
     expect(db.row<{outcome_json:string|null}>("SELECT outcome_json FROM human_feedback WHERE recommendation_id='opp-id'")?.outcome_json).toBeNull();
+  });
+});
+
+describe('Exhaustive registered IPC authorization boundary',()=>{
+  it('denies every nonpublic handler without a session before executing it',async()=>{
+    const registered=[...(service as unknown as {handlers:Map<string,unknown>}).handlers.keys()];
+    const publicMethods=new Set(['ping','auth.bootstrap','auth.login','auth.session']);
+    expect(registered.length).toBeGreaterThanOrEqual(409);
+    for(const method of registered.filter(m=>!publicMethods.has(m))){
+      const result=await call(method,{},false);
+      expect(result.error?.code,method).toBe('UNAUTHORIZED');
+    }
   });
 });

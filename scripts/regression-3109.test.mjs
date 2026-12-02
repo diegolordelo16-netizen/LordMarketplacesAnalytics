@@ -787,3 +787,11 @@ test('opportunity ranking does not treat unknown impact as zero and filters by o
  assert.equal(vm.runInContext('filterOpportunities([{id:"unknown"},{id:"low",classification_json:{priority:"LOW"}},{id:"high",classification_json:{priority:"HIGH"}}],"priority","all","",0).map(x=>x.id).join(",")',ctx),'high,low,unknown');
  assert.equal(vm.runInContext('opportunityClassification({classification_json:"bad"}).risk',ctx),null);
  });
+
+test('layouts preserve validated filters and all ten named templates',()=>{
+  const ctx=vm.createContext({});vm.runInContext(dashboard.slice(dashboard.indexOf('const DASH_WIDGETS ='),dashboard.indexOf('function mountDashboardWorkspace(')),ctx);
+  const result=JSON.parse(vm.runInContext('JSON.stringify(normalizeSavedLayouts([{name:"Comercial",accountId:"a",filters:{days:90,comparisonDays:30,marketplace:"shopee",listingId:"x"}}]))',ctx));
+  assert.equal(result[0].filters.days,90);assert.equal(result[0].filters.comparisonDays,30);assert.equal(result[0].accountId,'a');
+  assert.equal(vm.runInContext('Object.keys(DASH_PRESETS).length',ctx),10);
+  assert.equal(vm.runInContext('Object.values(DASH_PRESETS).every(p=>p.length===8&&new Set(p).size===8)',ctx),true);
+});

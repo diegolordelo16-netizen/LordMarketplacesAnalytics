@@ -1251,7 +1251,8 @@ export class LocalService {
     // Preferences belong to the authenticated actor, never a user ID supplied by the client.
     const dashboardWidget = z.enum(['history','shortcuts','extra','missions','alerts','diagnostics','financial','forecast']);
     const widgetList = z.array(dashboardWidget).max(8).refine(items => new Set(items).size === items.length, 'widgets duplicados');
-    const layoutSchema=z.object({name:z.string().trim().min(1).max(60),order:widgetList,hidden:widgetList,compact:widgetList,theme:z.enum(['light','dark','auto']).optional(),accent:z.enum(['indigo','teal','violet','blue']).optional()}).strict();
+    const layoutFiltersSchema=z.object({marketplace:z.enum(['','mercado_livre','shopee','amazon']),days:z.union([z.literal(1),z.literal(7),z.literal(30),z.literal(90),z.literal(365)]),listingId:z.string().max(200),skuId:z.string().max(200),comparisonDays:z.union([z.literal(7),z.literal(30)])}).strict();
+    const layoutSchema=z.object({name:z.string().trim().min(1).max(60),order:widgetList,hidden:widgetList,compact:widgetList,theme:z.enum(['light','dark','auto']).optional(),accent:z.enum(['indigo','teal','violet','blue']).optional(),filters:layoutFiltersSchema.optional(),accountId:z.string().min(1).max(200).nullable().optional()}).strict();
     const uiPreferencesSchema = z.object({theme:z.enum(['light','dark','auto']),order:widgetList,hidden:widgetList,compact:widgetList,accent:z.enum(['indigo','teal','violet','blue']).optional(),layouts:z.array(layoutSchema).max(12).refine(items=>new Set(items.map(l=>l.name.toLocaleLowerCase('pt-BR'))).size===items.length,'nomes de layouts duplicados').optional(),favorites:z.array(z.string().regex(/^[A-Za-z][A-Za-z0-9]{0,63}$/)).max(57).refine(items=>new Set(items).size===items.length,'favoritos duplicados').optional()}).strict();
     this.register('ui.preferences.get', (payload, auth) => {
       z.object({}).strict().parse(payload ?? {});

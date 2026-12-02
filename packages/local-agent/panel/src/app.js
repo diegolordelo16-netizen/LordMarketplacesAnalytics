@@ -17,7 +17,7 @@ const state = {
   view: 'exec',
   relationsStatus: 'PENDENTE',
   historyPoints: [],
-  execFilters:{marketplace:'',days:30,listingId:'',skuId:''},
+  execFilters:{marketplace:'',days:30,listingId:'',skuId:'',comparisonDays:7},
 };
 
 if (state.token) {
@@ -176,7 +176,7 @@ async function api(method, payload = {}) {
       dashboardPrefs = normalizeDashboardPrefs(null);
       dashboardPrefsAvailable = false; dashboardPrefsDirty = false; recentViews = []; state.allowedMethods=null;
       applyDashboardTheme();
-      if (method === 'ui.preferences.set') throw Error('Sessão mudou. Recarregue o painel antes de salvar preferências.');
+      if (['ui.preferences.set','agent.opportunity.classify','agent.feedback'].includes(method)) throw Error('Sessão mudou. Recarregue o painel antes de repetir a ação.');
       res = await call(fresh);
     }
   }
@@ -310,7 +310,7 @@ async function viewExec() {
     skuId: filters.skuId || undefined,
   };
   const scope = { ...entityScope, days: filters.days };
-  const [primaryFrom, primaryTo, comparisonFrom, comparisonTo] = comparisonPreset('7');
+  const [primaryFrom, primaryTo, comparisonFrom, comparisonTo] = comparisonPreset(String(filters.comparisonDays||7));
   const diagnosticScope = { ...entityScope, primaryFrom, primaryTo, comparisonFrom, comparisonTo, groupBy: 'listing' };
   const showRealized = selectedAccount && !filters.listingId && !filters.skuId && !filters.marketplace;
   const read = (method, payload) => api(method, payload).catch(error => ({ error: error.message }));
@@ -346,7 +346,7 @@ async function viewExec() {
   ].filter(([, value]) => value?.error);
 
   const kpi = (label, value, { metric, icon, tone = 'blue', view, anchor } = {}) => {
-    const subtitle = metric ? 'Comparar 7 dias' : view || anchor ? 'Abrir detalhes' : '';
+    const subtitle = metric ? 'Comparar '+(filters.comparisonDays||7)+' dias' : view || anchor ? 'Abrir detalhes' : '';
     const content = `${icon ? `<span class="exec-metric-icon ${tone}" aria-hidden="true">${icon === '↗' ? '<span class="icon-trend">→</span>' : icon}</span>` : ''}
       <span class="l">${esc(label)}</span><span class="v">${esc(value)}</span>
       ${subtitle ? `<span class="kpi-hint">${subtitle} <span aria-hidden="true">→</span></span>` : ''}`;
@@ -394,11 +394,11 @@ async function viewExec() {
         <div class="exec-filter-fields">
           <label>Marketplace<select id="exec-market"><option value="">Todos</option>${Object.entries(marketNames).map(([key, label]) => `<option value="${key}" ${filters.marketplace === key ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
           <label>Última captura<select id="exec-days">${[1, 7, 30, 90, 365].map(days => `<option value="${days}" ${filters.days === days ? 'selected' : ''}>${days} ${days === 1 ? 'dia' : 'dias'}</option>`).join('')}</select></label>
-          <label>ID do anúncio<input id="exec-listing" maxlength="200" value="${esc(filters.listingId)}" placeholder="Todos os anúncios"></label>
+          <label>Comparação<select id="exec-compare-days">${[7,30].map(days=>`<option value="${days}" ${(filters.comparisonDays||7)===days?'selected':''}>${days} dias completos</option>`).join('')}</select></label><label>ID do anúncio<input id="exec-listing" maxlength="200" value="${esc(filters.listingId)}" placeholder="Todos os anúncios"></label>
           <label>ID do SKU<input id="exec-sku" maxlength="200" value="${esc(filters.skuId)}" placeholder="Todos os SKUs"></label>
           <div class="exec-filter-actions">
             <button type="button" class="btn primary" data-act="exec-filter">Aplicar filtros</button>
-            <button type="button" class="btn ghost" data-act="exec-reset" ${filters.marketplace || filters.days !== 30 || filters.listingId || filters.skuId ? '' : 'disabled'}>Limpar</button>
+            <button type="button" class="btn ghost" data-act="exec-reset" ${filters.marketplace || filters.days !== 30 || (filters.comparisonDays||7)!==7 || filters.listingId || filters.skuId ? '' : 'disabled'}>Limpar</button>
           </div>
         </div>
       </section>
@@ -2474,7 +2474,12 @@ const DASH_PRESETS = {
   stock: ['alerts','missions','extra','shortcuts','history','diagnostics','forecast','financial'],
   ai: ['diagnostics','missions','alerts','shortcuts','history','forecast','extra','financial'],
   technical: ['alerts','shortcuts','diagnostics','missions','history','extra','financial','forecast'],
+  commercial: ['history','forecast','diagnostics','financial','extra','alerts','missions','shortcuts'],
+  monitoring: ['alerts','diagnostics','missions','forecast','history','extra','shortcuts','financial'],
 };
+function normalizeLayoutFilters(raw){
+  return {marketplace:['mercado_livre','shopee','amazon'].includes(raw?.marketplace)?raw.marketplace:'',days:[1,7,30,90,365].includes(raw?.days)?raw.days:30,listingId:typeof raw?.listingId==='string'?raw.listingId.slice(0,200):'',skuId:typeof raw?.skuId==='string'?raw.skuId.slice(0,200):'',comparisonDays:raw?.comparisonDays===30?30:7};
+}
 function normalizeSavedLayouts(raw) {
   if(!Array.isArray(raw))return [];
   const result=[],names=new Set(),known=Object.keys(DASH_WIDGETS);
@@ -2483,7 +2488,7 @@ function normalizeSavedLayouts(raw) {
     const name=typeof layout?.name==='string'?layout.name.trim().slice(0,60):'';
     if(!name||names.has(name.toLocaleLowerCase('pt-BR')))continue;
     const order=list(layout.order);
-    result.push({name,order:[...order,...known.filter(key=>!order.includes(key))],hidden:list(layout.hidden),compact:list(layout.compact),...(['light','dark','auto'].includes(layout.theme)?{theme:layout.theme}:{}),...(['indigo','teal','violet','blue'].includes(layout.accent)?{accent:layout.accent}:{})});
+    result.push({name,order:[...order,...known.filter(key=>!order.includes(key))],hidden:list(layout.hidden),compact:list(layout.compact),...(['light','dark','auto'].includes(layout.theme)?{theme:layout.theme}:{}),...(['indigo','teal','violet','blue'].includes(layout.accent)?{accent:layout.accent}:{}),...(layout.filters&&typeof layout.filters==='object'?{filters:normalizeLayoutFilters(layout.filters)}:{}),...(layout.accountId===null||typeof layout.accountId==='string'&&layout.accountId.length>0&&layout.accountId.length<=200?{accountId:layout.accountId}:{})});
     names.add(name.toLocaleLowerCase('pt-BR'));
     if(result.length===12)break;
   }
@@ -2521,7 +2526,7 @@ function mountDashboardWorkspace(host) {
   const toolbar = document.createElement('section');
   toolbar.className = 'card lord-customizer';
   toolbar.innerHTML = `<header><div><h2>Seu painel</h2><p class="muted small">Organize os módulos sem perder acesso aos dados.</p></div><button type="button" class="btn" data-custom="open" aria-expanded="false">Personalizar</button></header>
-    <div class="lord-custom-body" hidden><div class="form-row"><label>Perfil<select data-custom="preset"><option value="">Escolher modelo</option><option value="executive">Executivo</option><option value="finance">Financeiro</option><option value="marketing">Marketing</option><option value="operation">Operacional</option><option value="marketplace">Marketplace</option><option value="stock">Estoque</option><option value="ai">Inteligência artificial</option><option value="technical">Técnico</option></select></label><label>Tema<select data-custom="theme"><option value="light">Claro</option><option value="dark">Escuro</option><option value="auto">Sistema</option></select></label><label>Cor de destaque<select data-custom="accent"><option value="indigo">Índigo</option><option value="teal">Verde petróleo</option><option value="violet">Violeta</option><option value="blue">Azul</option></select></label></div>
+    <div class="lord-custom-body" hidden><div class="form-row"><label>Perfil<select data-custom="preset"><option value="">Escolher modelo</option><option value="executive">Executivo</option><option value="finance">Financeiro</option><option value="marketing">Marketing</option><option value="operation">Operacional</option><option value="marketplace">Marketplace</option><option value="stock">Estoque</option><option value="ai">Inteligência artificial</option><option value="technical">Técnico</option><option value="commercial">Comercial</option><option value="monitoring">Monitoramento</option></select></label><label>Tema<select data-custom="theme"><option value="light">Claro</option><option value="dark">Escuro</option><option value="auto">Sistema</option></select></label><label>Cor de destaque<select data-custom="accent"><option value="indigo">Índigo</option><option value="teal">Verde petróleo</option><option value="violet">Violeta</option><option value="blue">Azul</option></select></label></div>
     <div class="lord-layout-library"><h3>Meus layouts</h3><div class="form-row"><label>Nome do layout<input maxlength="60" data-custom="layout-name" placeholder="Ex.: Revisão semanal"></label><button type="button" class="btn" data-custom="layout-store">Guardar layout atual</button></div><div class="form-row"><label>Layouts guardados<select data-custom="layout-choice"><option value="">Selecione</option></select></label><button type="button" class="btn" data-custom="layout-load">Aplicar</button><button type="button" class="btn ghost" data-custom="layout-delete">Excluir</button></div><p class="muted small">Até 12 layouts por usuário. Use Salvar preferências para persistir as alterações.</p></div>
     <div class="lord-custom-list"></div><div class="actions"><button type="button" class="btn primary" data-custom="save">Salvar preferências</button><button type="button" class="btn" data-custom="reset">Restaurar padrão</button></div><p class="muted small" data-custom="status" role="status"></p></div>`;
   executive.insertBefore(toolbar, executive.querySelector('.exec-columns') || directory);
@@ -2594,15 +2599,21 @@ function mountDashboardWorkspace(host) {
     const previous=dashboardPrefs.layouts.find(l=>l.name.toLocaleLowerCase('pt-BR')===name.toLocaleLowerCase('pt-BR'));
     if(previous&&!confirm('Substituir o layout '+previous.name+'?'))return;
     if(!previous&&dashboardPrefs.layouts.length>=12){toast('Limite de 12 layouts atingido.','bad');return;}
-    dashboardPrefs.layouts=normalizeSavedLayouts([...dashboardPrefs.layouts.filter(l=>l!==previous),{name,order:dashboardPrefs.order,hidden:dashboardPrefs.hidden,compact:dashboardPrefs.compact,theme:dashboardPrefs.theme,accent:dashboardPrefs.accent}]);
+    dashboardPrefs.layouts=normalizeSavedLayouts([...dashboardPrefs.layouts.filter(l=>l!==previous),{name,order:dashboardPrefs.order,hidden:dashboardPrefs.hidden,compact:dashboardPrefs.compact,theme:dashboardPrefs.theme,accent:dashboardPrefs.accent,filters:normalizeLayoutFilters(state.execFilters),accountId:state.accountId||null}]);
     changed(false);layoutChoice.value=name;find('layout-load').disabled=find('layout-delete').disabled=false;layoutName.value='';
   });
-  find('layout-load').addEventListener('click',()=>{
+  find('layout-load').addEventListener('click',async()=>{
     const selected=dashboardPrefs.layouts.find(l=>l.name===layoutChoice.value);if(!selected)return;
+    if(selected.accountId&&!(state.activeAccounts||[]).some(account=>account.id===selected.accountId)){toast('A loja deste layout não está ativa. Nenhum filtro foi alterado.','bad');return;}
+    const accountChanged=!!selected.accountId&&selected.accountId!==state.accountId;
+    const filterChanged=!!selected.filters&&JSON.stringify(normalizeLayoutFilters(state.execFilters))!==JSON.stringify(selected.filters);
     for(const key of ['order','hidden','compact'])dashboardPrefs[key]=[...selected[key]];
     if(selected.theme)dashboardPrefs.theme=selected.theme;
     if(selected.accent)dashboardPrefs.accent=selected.accent;
+    if(accountChanged){selectAccount(selected.accountId);const account=$('#account');if(account)account.value=selected.accountId;}
+    if(selected.filters)state.execFilters={...selected.filters};
     changed();
+    if(accountChanged||filterChanged){await renderView();const open=$('[data-custom="open"]');if(open?.getAttribute('aria-expanded')==='false')open.click();}
   });
   find('layout-delete').addEventListener('click',()=>{
     const name=layoutChoice.value;if(!name||!confirm('Excluir o layout '+name+'?'))return;
@@ -4172,9 +4183,9 @@ const ACTIONS = {
     if(generation!==viewRenderSequence||state.accountId!==accountId||host!==$('#rp-out')||!host)return;
     host.textContent='Lucro registrado: '+brl(result.realizedProfitCents)+' · fonte informada pelo usuário. Consulte o executivo para verificar conflitos.';
   },
-  'exec-filter': async()=>{state.execFilters={marketplace:$('#exec-market').value,days:Number($('#exec-days').value),listingId:$('#exec-listing').value.trim(),skuId:$('#exec-sku').value.trim()};await renderView();},
+  'exec-filter': async()=>{state.execFilters=normalizeLayoutFilters({marketplace:$('#exec-market').value,days:Number($('#exec-days').value),listingId:$('#exec-listing').value.trim(),skuId:$('#exec-sku').value.trim(),comparisonDays:Number($('#exec-compare-days').value)});await renderView();},
   'exec-reset': async () => {
-    state.execFilters = { marketplace: '', days: 30, listingId: '', skuId: '' };
+    state.execFilters = normalizeLayoutFilters(null);
     await renderView();
   },
   'kpi-drilldown': async (d) => {
@@ -4185,7 +4196,8 @@ const ACTIONS = {
     if (!supported.has(metric)) throw new Error('Detalhamento ainda não disponível para este indicador.');
     const request = Symbol(metric);
     host.kpiRequest = request;
-    const [primaryFrom,primaryTo,comparisonFrom,comparisonTo]=comparisonPreset('7');
+    const comparisonDays=state.execFilters.comparisonDays||7;
+    const [primaryFrom,primaryTo,comparisonFrom,comparisonTo]=comparisonPreset(String(comparisonDays));
     const result = await run(() => api('kpi.compare.detail', {
       primaryFrom, primaryTo, comparisonFrom, comparisonTo,
       groupBy: 'listing', ...(state.accountId ? { accountId: state.accountId } : {}),...(state.execFilters.marketplace?{marketplace:state.execFilters.marketplace}:{}),...(state.execFilters.listingId?{listingId:state.execFilters.listingId}:{}),...(state.execFilters.skuId?{skuId:state.execFilters.skuId}:{}),
@@ -4194,7 +4206,7 @@ const ACTIONS = {
     const metricLabel = { gmv:'Faturamento bruto', netRevenue:'Receita líquida', orders:'Pedidos', visits:'Visitas', cvr:'Conversão', aov:'Ticket médio', acos:'ACoS', roas:'ROAS', returnRate:'Taxa de devolução' }[metric] || metric;
     const format = (value) => value == null ? '—' : ['gmv','netRevenue','aov'].includes(metric) ? brl(Math.round(value * 100)) : ['cvr','acos','returnRate'].includes(metric) ? pct(value) : metric === 'roas' ? num(value, 2) : num(value);
     const rows = (result.rows || []).filter((row) => row.current?.metrics?.[metric] != null || row.previous?.metrics?.[metric] != null).slice(0, 100);
-    host.innerHTML = `<section class="card"><header><h2>Detalhamento: ${esc(metricLabel)}</h2></header><div class="card-body"><p class="muted small">Últimos 7 dias completos UTC (${esc(result.primary.start.slice(0,10))} a ${esc(result.primary.end.slice(0,10))}) versus os 7 dias anteriores (${esc(result.comparison.start.slice(0,10))} a ${esc(result.comparison.end.slice(0,10))}). Valores ausentes permanecem sem preenchimento.</p>${table(['Anúncio','Atual','Anterior','Variação observada','Variação com filtros compatíveis'], rows.map((row) => { const delta = row.deltaPct?.[metric]; return `<tr><td>${esc(row.label || row.id)}</td><td>${esc(format(row.current?.metrics?.[metric]))}</td><td>${esc(format(row.previous?.metrics?.[metric]))}</td><td>${delta == null ? '—' : `${num(delta,1)}%`}</td><td>${row.verifiedDeltaPct?.[metric] == null ? 'Não comprovada' : `${num(row.verifiedDeltaPct[metric],1)}%`}</td></tr>`; }), 'Sem snapshots suficientes para detalhar este KPI.')}</div></section>`;
+    host.innerHTML = `<section class="card"><header><h2>Detalhamento: ${esc(metricLabel)}</h2></header><div class="card-body"><p class="muted small">Últimos ${comparisonDays} dias completos UTC (${esc(result.primary.start.slice(0,10))} a ${esc(result.primary.end.slice(0,10))}) versus os ${comparisonDays} dias anteriores (${esc(result.comparison.start.slice(0,10))} a ${esc(result.comparison.end.slice(0,10))}). Valores ausentes permanecem sem preenchimento.</p>${table(['Anúncio','Atual','Anterior','Variação observada','Variação com filtros compatíveis'], rows.map((row) => { const delta = row.deltaPct?.[metric]; return `<tr><td>${esc(row.label || row.id)}</td><td>${esc(format(row.current?.metrics?.[metric]))}</td><td>${esc(format(row.previous?.metrics?.[metric]))}</td><td>${delta == null ? '—' : `${num(delta,1)}%`}</td><td>${row.verifiedDeltaPct?.[metric] == null ? 'Não comprovada' : `${num(row.verifiedDeltaPct[metric],1)}%`}</td></tr>`; }), 'Sem snapshots suficientes para detalhar este KPI.')}</div></section>`;
     initializeTables(host);
     host.scrollIntoView({ block: 'nearest' });
   },

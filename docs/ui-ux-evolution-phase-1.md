@@ -132,3 +132,7 @@ O diretório usa o mesmo registro e as mesmas ações de navegação. Não ampli
 
 ## Classificação de oportunidades
 - Avaliações pessoais persistidas por usuário e recomendação: prioridade, urgência, complexidade, risco, esforço e categoria. Ordenação explícita e busca por categoria; desconhecidos não recebem classificação inventada. A gravação valida escopo e permissão e registra auditoria. Requer CI.
+
+## Auditoria e layouts com filtros
+- A CI gera matriz IPC com referências e políticas; teste de integração verifica a negativa sem sessão de todos os métodos protegidos, sem executar ações externas. Acesso funcional autorizado continua exigindo casos de teste específicos.
+- Layouts nomeados guardam conta ativa, filtros e comparação de 7/30 dias; não aplicam filtros se a loja salva está inativa. Dez modelos, incluindo Comercial e Monitoramento. Testes de regressão e Chromium atualizados.

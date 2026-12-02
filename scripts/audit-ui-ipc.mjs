@@ -1,4 +1,4 @@
-import {readFileSync} from 'node:fs';
+import {readFileSync,mkdirSync,writeFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
 const read=path=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
 const service=read('packages/local-agent/src/service.ts');
@@ -18,7 +18,17 @@ const exceptions={
   "autoupgrade.apply": "intentionally blocked; validated installer",
   "autoupgrade.rollback": "intentionally blocked; validated installer"
 };
+const policySource=service.slice(service.indexOf('const METHOD_PERMISSION'),service.indexOf('const PUBLIC_METHODS'));
+const policies=new Map([...policySource.matchAll(/['"]([^'"]+)['"]\s*:\s*['"]([^'"]+)['"]/g)].map(m=>[m[1],m[2]]));
+const publicMethods=['ping','auth.bootstrap','auth.login','auth.session'];
+const sessionOnly=['auth.logout'];
+assert.deepEqual(methods.filter(m=>!policies.has(m)&&!publicMethods.includes(m)&&!sessionOnly.includes(m)),[],'IPC without declared permission');
+assert.deepEqual([...policies.keys()].filter(m=>!methods.includes(m)),[],'Permission without registered IPC');
 const missing=methods.filter(method=>!sources.some(s=>s.includes("'"+method+"'")||s.includes('"'+method+'"')));
 assert.deepEqual(missing.filter(method=>!Object.hasOwn(exceptions,method)),[],'IPC methods without reference or explicit classification');
 for(const method of Object.keys(exceptions))assert.ok(methods.includes(method),'stale exception '+method);
 console.log('IPC inventory: '+methods.length+' registered, '+(methods.length-missing.length)+' with literal references, '+missing.length+' classified without references; no unclassified methods. Static references do not prove runtime accessibility.');
+
+const matrix=methods.map(method=>({method,policy:policies.get(method)||(publicMethods.includes(method)?'PUBLIC':'SESSION'),references:surfaces.flatMap((file,i)=>sources[i].split('\n').flatMap((line,n)=>line.includes("'"+method+"'")||line.includes('"'+method+'"')?[{file,line:n+1}]:[])),classification:exceptions[method]||'literal reference; runtime functionality not implied'}));
+mkdirSync(new URL('../ui-audit-artifacts/',import.meta.url),{recursive:true});
+writeFileSync(new URL('../ui-audit-artifacts/ipc-matrix.json',import.meta.url),JSON.stringify(matrix,null,2)+'\n');

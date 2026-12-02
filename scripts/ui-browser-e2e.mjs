@@ -38,6 +38,9 @@ try{
   assert.equal(await page.locator('.workspace-module').count(),56);
   assert.equal(await page.locator('.lord-widget').count(),8);
   assert.ok(await page.locator('[data-opp-results]').isVisible());
+  await page.locator('#exec-compare-days').selectOption('30');
+  await page.locator('[data-act=exec-filter]').click();
+  await page.locator('.lord-widget').first().waitFor({state:'attached'});
   await page.getByRole('button',{name:'Personalizar',exact:true}).click();
   await page.locator('[data-custom=theme]').selectOption('dark');
   assert.equal(await page.locator('html').getAttribute('data-lord-theme'),'dark');
@@ -73,6 +76,8 @@ try{
   await page.locator('[data-custom=theme]').selectOption('light');
   await page.locator('[data-custom=accent]').selectOption('blue');
   await page.locator('[data-custom=layout-load]').click();
+  await page.locator('.lord-widget').first().waitFor({state:'attached'});
+  assert.equal(await page.locator('#exec-compare-days').inputValue(),'30');
   assert.equal(await page.locator('html').getAttribute('data-lord-theme'),'dark');
   assert.equal(await page.locator('html').getAttribute('data-lord-accent'),'teal');
   assert.equal(await page.locator('.lord-widget').first().getAttribute('data-widget'),'extra');

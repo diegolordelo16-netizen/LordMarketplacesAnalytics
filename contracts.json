@@ -1721,7 +1721,7 @@
   }
 ,
   "ui.preferences.get": "(sem parâmetros; preferências do usuário autenticado)",
-  "ui.preferences.set": {"theme":"light | dark | auto","order":"identificadores de widgets sem duplicatas","hidden":"identificadores ocultos","compact":"identificadores compactos","favorites":"identificadores opcionais de telas favoritas","layouts":"até 12 layouts nomeados por usuário; ordem, visibilidade, compactação e tema/cor opcionais por layout","accent":"indigo | teal | violet | blue"}
+  "ui.preferences.set": {"theme":"light | dark | auto","order":"identificadores de widgets sem duplicatas","hidden":"identificadores ocultos","compact":"identificadores compactos","favorites":"identificadores opcionais de telas favoritas","layouts":"até 12 layouts nomeados por usuário; ordem, visibilidade, compactação, tema/cor, filtros de consulta e conta opcionais por layout","accent":"indigo | teal | violet | blue"}
 ,
   "agent.opportunity.classify": {"recommendationId":"string","accountId":"string or null","classification":{"priority":"LOW | MEDIUM | HIGH | null","urgency":"LOW | MEDIUM | HIGH | null","complexity":"LOW | MEDIUM | HIGH | null","risk":"LOW | MEDIUM | HIGH | null","effort":"LOW | MEDIUM | HIGH | null","category":"string up to 80 or null"}}
 }
