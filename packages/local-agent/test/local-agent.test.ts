@@ -4532,3 +4532,165 @@ it('reconcilia recibos reais do SQLite somente quando todos os métodos e o cont
  expect(db.row<{total:number}>('SELECT COUNT(*) total FROM account_snapshots WHERE account_id=?',q.accountId)?.total).toBe(1);
  expect(db.row<{total:number}>('SELECT COUNT(*) total FROM customer_voice_items WHERE account_id=?',q.accountId)?.total).toBe(1);
 });
+
+describe('Dashboard preferences — isolated authenticated persistence',()=>{
+  it('persists across service reconstruction, rejects impersonation and generic settings writes',async()=>{
+    const prefs={theme:'dark',order:['alerts','history'],hidden:['forecast'],compact:['history']};
+    expect((await call('ui.preferences.get',{})).result).toBeNull();
+    expect((await call('ui.preferences.set',prefs,false)).ok).toBe(false);
+    expect((await call('ui.preferences.set',{...prefs,userId:'other'})).ok).toBe(false);
+    expect((await call('ui.preferences.set',{...prefs,order:['history','history']})).ok).toBe(false);
+    expect((await call('ui.preferences.set',prefs)).ok).toBe(true);
+    service=build();
+    expect((await call('ui.preferences.get',{})).result).toEqual(prefs);
+    const saved=db.row<{key:string}>("SELECT key FROM settings WHERE key GLOB 'lord_ui:*'");
+    expect(saved?.key).toBeTruthy();
+    expect((await call('settings.set',{key:saved!.key,value:{}})).ok).toBe(false);
+    expect(Object.keys((await call('settings.get')).result as object)).not.toContain(saved!.key);
+    expect((await call('ui.preferences.get',{userId:'other'})).ok).toBe(false);
+    expect((await call('user.upsert',{email:'viewer@local.test',displayName:'Viewer',role:'visualizador',password:'senha-viewer-123'})).ok).toBe(true);
+    const second=await call('auth.login',{email:'viewer@local.test',password:'senha-viewer-123'},false);
+    const secondToken=(second.result as {token:string}).token;
+    const secondCall=(method:string,payload:unknown)=>service.handle({id:'second',protocolVersion:1,method,payload,token:secondToken});
+    expect((await secondCall('ui.preferences.get',{})).result).toBeNull();
+    const different={...prefs,theme:'light',favorites:['agents']};
+    expect((await secondCall('ui.preferences.set',different)).ok).toBe(true);
+    expect((await secondCall('ui.preferences.get',{})).result).toEqual(different);
+    expect((await call('ui.preferences.get',{})).result).toEqual(prefs);
+    const session=await secondCall('auth.session',{token:secondToken,includePermissions:true});
+    expect(session.result).toMatchObject({ok:true,role:'visualizador',allowedMethods:expect.arrayContaining(['agent.runs','task.list'])});
+    expect((session.result as {allowedMethods:string[]}).allowedMethods).not.toContain('analysis.run');
+    expect((await secondCall('task.list',{summaryOnly:true})).result).toEqual([]);
+  });
+});
+
+
+describe('UI read-only history and rollback preview',()=>{
+  it('scopes competitor history to the selected account and validates active account',async()=>{
+    seedImportAccount('cmp-a');seedImportAccount('cmp-b');
+    const payload={accountId:'cmp-a',marketplace:'mercado_livre',name:'Marca testada',groupKind:'BRAND'};
+    expect((await call('competitor.upsert',{...payload,accountId:'absent'})).ok).toBe(false);
+    expect((await call('competitor.upsert',{...payload,name:' '})).ok).toBe(false);
+    const result=await call('competitor.upsert',payload);
+    expect(result.ok).toBe(true);
+    const id=(result.result as {id:string}).id;
+    expect((await call('competitor.list',{accountId:'cmp-a'})).result).toEqual([expect.objectContaining({id})]);
+    expect((await call('competitor.timeline',{competitorId:id,accountId:'cmp-b'})).ok).toBe(false);
+    expect((await call('competitor.timeline',{competitorId:id,accountId:'cmp-a'})).result).toEqual([]);
+  });
+  it('returns only changes for the selected account, never modifies a task',async()=>{
+    const at='2026-11-25T12:00:00.000Z';
+    seedImportAccount('rb-a');seedImportAccount('rb-b');
+    db.db.prepare("INSERT INTO tasks(id,name,kind,status,mode,typing_json,created_by,created_at,updated_at) VALUES('rb-task','Task','edit_title','COMPLETED','DRAFT','{}','ci',?,?)").run(at,at);
+    const item=db.db.prepare("INSERT INTO task_items(id,task_id,listing_id,marketplace,account_id,status) VALUES(?,'rb-task','same-listing','mercado_livre',?,'COMPLETED')");
+    item.run('item-a','rb-a');item.run('item-b','rb-b');
+    const change=db.db.prepare("INSERT INTO change_sets(id,account_id,listing_id,field,before_text,after_text,applied_at,task_id) VALUES(?,?,'same-listing','title',?, 'after',?,'rb-task')");
+    change.run('change-a','rb-a','A',at);change.run('change-b','rb-b','B',at);
+    const result=await call('task.rollbackPlan',{taskId:'rb-task',accountId:'rb-a'});
+    expect(result.ok).toBe(true);
+    expect(result.result).toMatchObject({execution:'PLAN_ONLY',requiresManualApproval:true,items:[{id:'item-a',change_set_id:'change-a',before_text:'A'}]});
+    expect((await call('task.rollbackPlan',{taskId:'rb-task',accountId:'rb-a',itemId:'item-b'})).ok).toBe(false);
+    expect(db.row<{n:number}>("SELECT COUNT(*) n FROM change_sets WHERE rolled_back_at IS NOT NULL")?.n).toBe(0);
+  });
+});
+
+
+describe('Named workspace layouts',()=>{
+  it('persists multiple named layouts and rejects duplicates and invalid fields',async()=>{
+    const a={name:'Financeiro',order:['financial'],hidden:['history'],compact:[],theme:'dark',accent:'teal',accountId:null,filters:{marketplace:'',days:30,listingId:'',skuId:'',comparisonDays:30}};
+    const b={name:'Marketing',order:['history'],hidden:[],compact:['history'],theme:'light',accent:'blue'};
+    const prefs={theme:'dark',accent:'teal',order:['history'],hidden:[],compact:[],layouts:[a,b]};
+    expect((await call('ui.preferences.set',prefs)).ok).toBe(true);
+    service=build();
+    expect((await call('ui.preferences.get',{})).result).toEqual(prefs);
+    expect((await call('ui.preferences.set',{...prefs,layouts:[{...a,accent:'invalid'}]})).ok).toBe(false);
+    expect((await call('ui.preferences.set',{...prefs,layouts:[{...a,filters:{...a.filters,comparisonDays:8}}]})).ok).toBe(false);
+    expect((await call('ui.preferences.set',{...prefs,layouts:[a,{...b,name:'financeiro'}]})).ok).toBe(false);
+    expect((await call('ui.preferences.set',{...prefs,layouts:[{...a,order:['unknown']}]})).ok).toBe(false);
+    expect((await call('ui.preferences.get',{})).result).toEqual(prefs);
+  });
+});
+
+
+describe('Opportunity triage',()=>{
+  it('records deferral without inventing a measured outcome',async()=>{
+    seedImportAccount('opp-defer');
+    const at=new Date().toISOString();
+    db.db.prepare('INSERT INTO agent_runs(id,agent_key,account_id,started_at,status) VALUES(?,?,?,?,?)').run('opp-run','seo_demand','opp-defer',at,'OK');
+    db.db.prepare('INSERT INTO agent_recommendations(id,agent_run_id,account_id,diagnosis,evidence_json,confidence,status,created_at) VALUES(?,?,?,?,?,?,?,?)').run('opp-id','opp-run','opp-defer','Review','[]',.8,'PROPOSTA',at);
+    const classification={priority:'HIGH',urgency:'MEDIUM',complexity:null,risk:'LOW',effort:null,category:'SEO'};
+    expect((await call('agent.opportunity.classify',{recommendationId:'opp-id',accountId:'other',classification})).ok).toBe(false);
+    expect((await call('agent.opportunity.classify',{recommendationId:'opp-id',accountId:'opp-defer',classification:{...classification,risk:'INVALID'}})).ok).toBe(false);
+    const classified=await call('agent.opportunity.classify',{recommendationId:'opp-id',accountId:'opp-defer',classification});
+    expect(classified.ok,JSON.stringify(classified.error)).toBe(true);
+    service=build();
+    const recommendations=(await call('agent.recommendations',{accountId:'opp-defer'})).result as {classification_json:string}[];
+    expect(recommendations).toHaveLength(1);
+    expect(JSON.parse(recommendations[0]!.classification_json)).toEqual(classification);
+    expect((await call('user.upsert',{email:'opportunity-viewer@local.test',displayName:'Viewer',role:'visualizador',password:'senha-viewer-123'})).ok).toBe(true);
+    const otherLogin=await call('auth.login',{email:'opportunity-viewer@local.test',password:'senha-viewer-123'},false);
+    const otherToken=(otherLogin.result as {token:string}).token;
+    const other=(method:string,payload:unknown)=>service.handle({id:'opp-other',protocolVersion:1,method,payload,token:otherToken});
+    expect((await other('agent.recommendations',{accountId:'opp-defer'})).result).toEqual([expect.objectContaining({id:'opp-id',classification_json:null})]);
+    expect((await other('agent.opportunity.classify',{recommendationId:'opp-id',accountId:'opp-defer',classification})).error?.code).toBe('FORBIDDEN');
+    const result=await call('agent.feedback',{recommendationId:'opp-id',decision:'ADIADO',reason:'Revisão na próxima janela'});
+    expect(result.ok).toBe(true);
+    expect(result.result).toMatchObject({decision:'ADIADO',verificationStatus:'NOT_PROVIDED'});
+    expect((await call('agent.recommendations',{accountId:'opp-defer',status:'ADIADO'})).result).toEqual([expect.objectContaining({id:'opp-id'})]);
+    expect(db.row<{outcome_json:string|null}>("SELECT outcome_json FROM human_feedback WHERE recommendation_id='opp-id'")?.outcome_json).toBeNull();
+  });
+});
+
+describe('Personal browser supervision',()=>{
+  it('returns authenticated actor events only and validates bounded requests',async()=>{
+    const jobId='123e4567-e89b-42d3-a456-426614174000';
+    expect((await call('browser.agent.event',{jobId,event:'START'})).ok).toBe(true);
+    expect((await call('browser.agent.event',{jobId,event:'CAPTURE',count:0})).ok).toBe(true);
+    expect((await call('browser.agent.status',{limit:0})).ok).toBe(false);
+    expect((await call('browser.agent.status',{limit:10})).result).toEqual([expect.objectContaining({jobId,action:'BROWSER_AGENT_CAPTURE',count:0}),expect.objectContaining({jobId,action:'BROWSER_AGENT_START'})]);
+    expect((await call('user.upsert',{email:'browser-viewer@local.test',displayName:'Viewer',role:'visualizador',password:'senha-viewer-123'})).ok).toBe(true);
+    const login=await call('auth.login',{email:'browser-viewer@local.test',password:'senha-viewer-123'},false);
+    const other=(login.result as {token:string}).token;
+    expect((await service.handle({id:'other-browser',protocolVersion:1,method:'browser.agent.status',payload:{},token:other})).result).toEqual([]);
+  });
+});
+describe('Exhaustive registered IPC authorization boundary',()=>{
+  it('denies every nonpublic handler without a session before executing it',async()=>{
+    const registered=[...(service as unknown as {handlers:Map<string,unknown>}).handlers.keys()];
+    const publicMethods=new Set(['ping','auth.bootstrap','auth.login','auth.session']);
+    expect(registered.length).toBeGreaterThanOrEqual(409);
+    for(const method of registered.filter(m=>!publicMethods.has(m))){
+      const result=await call(method,{},false);
+      expect(result.error?.code,method).toBe('UNAUTHORIZED');
+    }
+  });
+});
+
+describe('Registered IPC role boundary — every forbidden method',()=>{
+  it('rejects disallowed methods for both existing roles, before dispatch',async()=>{
+    const handlers=(service as unknown as {handlers:Map<string,unknown>}).handlers;
+    const registered=[...handlers.keys()];
+    const exempt=new Set(['ping','auth.bootstrap','auth.login','auth.session','auth.logout']);
+    for(const role of ['operador','visualizador'] as const){
+      const email=role+'-audit@local.test',password='senha-audit-role-123';
+      expect((await call('user.upsert',{email,displayName:role,role,password})).ok).toBe(true);
+      const login=await call('auth.login',{email,password},false);
+      expect(login.ok).toBe(true);
+      const roleToken=(login.result as {token:string}).token;
+      const send=(method:string,payload:unknown={})=>service.handle({id:'role-audit',protocolVersion:1,method,payload,token:roleToken});
+      const session=await send('auth.session',{token:roleToken,includePermissions:true});
+      const allowed=new Set((session.result as {allowedMethods:string[]}).allowedMethods);
+      const forbidden=registered.filter(m=>!exempt.has(m)&&!allowed.has(m));
+      expect(forbidden.length).toBeGreaterThan(0);
+      for(const method of forbidden){
+        const original=handlers.get(method);
+        const unreachable=vi.fn(()=>({ok:true}));
+        handlers.set(method,unreachable);
+        try{
+          expect((await send(method)).error?.code,method+' / '+role).toBe('FORBIDDEN');
+          expect(unreachable,method).not.toHaveBeenCalled();
+        }finally{handlers.set(method,original);}
+      }
+    }
+  });
+});

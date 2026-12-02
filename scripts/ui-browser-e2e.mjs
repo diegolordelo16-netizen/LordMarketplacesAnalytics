@@ -1,0 +1,185 @@
+
+/** Chromium end-to-end against the built local service, using an isolated temporary SQLite DB.
+ * No marketplace account, external API or production credential is used. */
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, existsSync, mkdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { spawn } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as sleep } from 'node:timers/promises';
+const playwrightPath=process.env.LORD_PLAYWRIGHT_MODULE;
+assert.ok(playwrightPath,'LORD_PLAYWRIGHT_MODULE is required');
+const {chromium}=await import(pathToFileURL(playwrightPath).href);
+const data=mkdtempSync(join(tmpdir(),'lord-browser-e2e-'));
+const output=resolve(process.env.LORD_UI_ARTIFACTS||'ui-browser-artifacts');
+mkdirSync(output,{recursive:true});
+const child=spawn(process.execPath,['dist/local-agent/main.js','--serve','--port=0','--data='+data],{
+  env:{...process.env,MI_ADMIN_PASSWORD:'Temporary-CI-password-12345'},stdio:['ignore','pipe','pipe']
+});
+let browser, page, processError;
+child.on('error',error=>{processError=error;});
+child.stdout.resume();child.stderr.resume();
+try{
+  const portFile=join(data,'port.txt');
+  for(let attempt=0;attempt<150&&!existsSync(portFile);attempt++){
+    if(processError)throw processError;
+    if(child.exitCode!==null)throw Error('Local service exited: '+child.exitCode);
+    await sleep(200);
+  }
+  assert.ok(existsSync(portFile),'Local service port was not written');
+  const origin='http://127.0.0.1:'+Number(readFileSync(portFile,'utf8'));
+  browser=await chromium.launch({headless:true});
+  page=await browser.newPage({viewport:{width:1440,height:1000},reducedMotion:'reduce'});
+  const errors=[];page.on('pageerror',err=>errors.push(err.message));
+  await page.goto(origin+'/app');
+  await page.locator('.workspace-directory').waitFor();
+  await page.locator('.lord-pulse-grid[aria-busy=false]').waitFor();
+  assert.equal(await page.locator('.workspace-module').count(),56);
+  assert.equal(await page.locator('.lord-widget').count(),8);
+  assert.ok(await page.locator('[data-opp-results]').isVisible());
+  await page.locator('#exec-compare-days').selectOption('30');
+  await page.locator('[data-act=exec-filter]').click();
+  await page.locator('.lord-widget').first().waitFor({state:'attached'});
+  await page.getByRole('button',{name:'Personalizar',exact:true}).click();
+  await page.locator('[data-custom=theme]').selectOption('dark');
+  assert.equal(await page.locator('html').getAttribute('data-lord-theme'),'dark');
+  await page.locator('[data-custom=preset]').selectOption('finance');
+  assert.equal(await page.locator('.lord-widget').first().getAttribute('data-widget'),'financial');
+  await page.locator('[data-widget-key=history] [data-pref=visible]').uncheck();
+  assert.equal(await page.locator('.lord-widget[data-widget=history]').isVisible(),false);
+  await page.locator('[data-widget-key=financial] [data-pref=compact]').check();
+  assert.ok(await page.locator('.lord-widget[data-widget=financial].compact').isVisible());
+  await page.locator('[data-widget-key=financial] [data-move=down]').click();
+  assert.equal(await page.locator('.lord-widget').first().getAttribute('data-widget'),'extra');
+  const favorite=page.locator('.workspace-module[data-view=agents]').locator('..');
+  await favorite.locator('xpath=ancestor::details[1]/summary').click();
+  await favorite.locator('.lord-star').click();
+  assert.equal(await favorite.locator('.lord-star').getAttribute('aria-pressed'),'true');
+  await page.locator('[data-custom=layout-name]').fill('Financeiro semanal');
+  await page.locator('[data-custom=accent]').selectOption('teal');
+  await page.locator('[data-custom=layout-store]').click();
+  const response=page.waitForResponse(res=>res.url().endsWith('/api/ipc')&&res.request().postDataJSON()?.method==='ui.preferences.set');
+  await page.locator('[data-custom=save]').click();
+  assert.equal((await (await response).json()).ok,true);
+  await page.getByText('Preferências carregadas.',{exact:true}).waitFor();
+  await page.reload();
+  await page.locator('.lord-widget').first().waitFor({state:'attached'});
+  assert.equal(await page.locator('html').getAttribute('data-lord-theme'),'dark');
+  assert.equal(await page.locator('.lord-widget[data-widget=history]').isVisible(),false);
+  assert.equal(await page.locator('.lord-widget').first().getAttribute('data-widget'),'extra');
+  assert.ok(await page.locator('.lord-quick [data-view=agents]').isVisible());
+  assert.equal(await page.locator('html').getAttribute('data-lord-accent'),'teal');
+  await page.getByRole('button',{name:'Personalizar',exact:true}).click();
+  await page.locator('[data-custom=layout-choice]').selectOption('Financeiro semanal');
+  await page.locator('[data-custom=preset]').selectOption('marketing');
+  await page.locator('[data-custom=theme]').selectOption('light');
+  await page.locator('[data-custom=accent]').selectOption('blue');
+  await page.locator('[data-custom=layout-load]').click();
+  await page.locator('.lord-widget').first().waitFor({state:'attached'});
+  assert.equal(await page.locator('#exec-compare-days').inputValue(),'30');
+  assert.equal(await page.locator('html').getAttribute('data-lord-theme'),'dark');
+  assert.equal(await page.locator('html').getAttribute('data-lord-accent'),'teal');
+  assert.equal(await page.locator('.lord-widget').first().getAttribute('data-widget'),'extra');
+  await page.getByRole('button',{name:'Personalizar',exact:true}).click();
+  await page.screenshot({path:join(output,'dashboard-dark.png'),fullPage:true});
+  await page.getByRole('button',{name:'Modo foco',exact:true}).click();
+  assert.equal(await page.locator('.sidebar').isVisible(),false);
+  await page.keyboard.press('Control+k');
+  assert.equal(await page.locator('#nav-search').evaluate(el=>el===document.activeElement),true);
+  await page.locator('#nav-search').fill('agentes de ia');
+  await page.locator('#nav-result-items [data-view=agents]').click();
+  await page.getByRole('heading',{name:'Central de inteligência artificial',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Supervisão operacional de tarefas',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Agente de navegação — eventos e decisões registrados',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Decisões de roteamento e fallback',exact:true}).waitFor();
+  await page.keyboard.press('Control+k');
+  await page.locator('#nav-search').fill('financeiro');
+  assert.ok(await page.locator('#nav-result-items [data-view=finance]').isVisible());
+  await page.locator('#nav-result-items [data-view=finance]').click();
+  await page.locator('#view-title').filter({hasText:'Financeiro'}).waitFor();
+  await page.keyboard.press('Control+k');
+  await page.locator('#nav-search').fill('visao executiva');
+  await page.locator('#nav-result-items [data-view=exec]').click();
+  await page.locator('.workspace-directory').waitFor();
+  await page.getByRole('button',{name:'Personalizar',exact:true}).click();
+  await page.locator('[data-custom=reset]').click();
+  await page.locator('[data-custom=save]').click();
+  await page.getByText('Preferências carregadas.',{exact:true}).waitFor();
+  // Seed only the isolated temporary database. All UI writes go through real IPC.
+  const fixture=new DatabaseSync(join(data,'marketplace-intelligence.db'));
+  try{
+    fixture.exec('PRAGMA busy_timeout=5000;');
+    const at=new Date().toISOString();
+    fixture.prepare('INSERT INTO accounts (id,marketplace,external_ref,display_name,handle,detection_confidence,verified_by_user,is_active,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)').run('premium-e2e','mercado_livre','seller-premium','Loja CI','ci',1,1,1,at,at);
+    fixture.prepare('INSERT INTO agent_runs(id,agent_key,account_id,started_at,status) VALUES(?,?,?,?,?)').run('premium-run','seo_demand','premium-e2e',at,'OK');
+    fixture.prepare('INSERT INTO agent_recommendations(id,agent_run_id,account_id,diagnosis,evidence_json,confidence,status,created_at) VALUES(?,?,?,?,?,?,?,?)').run('premium-opp','premium-run','premium-e2e','Oportunidade sintética CI','[]',.8,'PROPOSTA',at);
+  }finally{fixture.close();}
+  await page.reload();
+  await page.locator('#view[data-render-view=exec][data-render-state=ready]').waitFor();
+  await page.locator('.lord-pulse-grid[aria-busy=false]').waitFor();
+  const opportunity=page.locator('.lord-opportunity').filter({hasText:'Oportunidade sintética CI'});
+  await opportunity.getByText('Classificação pessoal',{exact:true}).click();
+  await opportunity.locator('[data-opp-field=priority]').selectOption('HIGH');
+  await opportunity.locator('[data-opp-field=category]').fill('SEO CI');
+  await page.locator('[data-opp-query]').fill('não corresponde');
+  await page.locator('[data-opp-query]').clear();
+  assert.equal(await opportunity.locator('[data-opp-field=priority]').inputValue(),'HIGH');
+  assert.equal(await opportunity.locator('[data-opp-field=category]').inputValue(),'SEO CI');
+  const classificationResponse=page.waitForResponse(res=>res.url().endsWith('/api/ipc')&&res.request().postDataJSON()?.method==='agent.opportunity.classify');
+  await opportunity.getByRole('button',{name:'Salvar classificação',exact:true}).click();
+  const classified=await (await classificationResponse).json();
+  assert.equal(classified.ok,true,JSON.stringify(classified.error??classified));
+  await page.locator('.lord-pulse-grid[aria-busy=false]').waitFor();
+  await page.reload();
+  await page.locator('#view[data-render-view=exec][data-render-state=ready]').waitFor();
+  await page.locator('.lord-pulse-grid[aria-busy=false]').waitFor();
+  await opportunity.getByText('Classificação pessoal',{exact:true}).click();
+  assert.equal(await opportunity.locator('[data-opp-field=priority]').inputValue(),'HIGH');
+  assert.equal(await opportunity.locator('[data-opp-field=category]').inputValue(),'SEO CI');
+  await opportunity.locator('[data-opp-field=category]').fill('descartar');
+  await opportunity.getByRole('button',{name:'Descartar alterações',exact:true}).click();
+  await opportunity.getByText('Classificação pessoal',{exact:true}).click();
+  assert.equal(await opportunity.locator('[data-opp-field=category]').inputValue(),'SEO CI');
+  for(const mode of ['line','area','bar','heatmap','sparkline','table']){
+    await page.locator('#history-chart-mode').selectOption(mode);
+    assert.ok(await page.locator('#history-chart').isVisible());
+  }
+  await page.locator('#history-chart-mode').selectOption('line');
+  // Exercise each registered navigation target and check actual render completion.
+  const targets=await page.locator('#nav-groups [data-view]').evaluateAll(els=>[...new Set(els.map(el=>el.dataset.view))]);
+  assert.equal(targets.length,57);
+  const results=[];
+  for(const key of targets.filter(k=>k!=='exec')){
+    await page.locator('#nav-groups [data-view="'+key+'"]').evaluate(el=>{el.closest('details')?.setAttribute('open','');el.click();});
+    const view=page.locator('#view[data-render-view="'+key+'"]');
+    await view.waitFor({state:'attached'});
+    await page.waitForFunction(k=>{const el=document.querySelector('#view');return el?.dataset.renderView===k&&['ready','error'].includes(el.dataset.renderState);},key);
+    const status=await view.getAttribute('data-render-state');
+    results.push({view:key,status,...(status==='error'?{error:await view.innerText()}:{} )});
+  }
+  const {writeFileSync}=await import('node:fs');
+  writeFileSync(join(output,'module-render-matrix.json'),JSON.stringify(results,null,2));
+  assert.deepEqual(results.filter(r=>r.status!=='ready'),[],'Every registered legacy screen must render against the real isolated service');
+  await page.locator('#nav-groups [data-view=exec]').evaluate(el=>el.click());
+  await page.locator('#view[data-render-view=exec][data-render-state=ready]').waitFor();
+  await page.setViewportSize({width:390,height:844});
+  await page.keyboard.press('Control+k');
+  assert.ok(await page.locator('#nav-search').isVisible());
+  await page.keyboard.press('Escape');
+  await page.evaluate(()=>window.scrollTo(0,0));
+  const heading=await page.locator('#view-title').boundingBox();
+  assert.ok(heading&&heading.width>=250&&heading.height<=60,'Mobile title must remain readable');
+  assert.ok(await page.locator('.topbar').evaluate(el=>el.getBoundingClientRect().height<160),'Mobile header must fit in two compact rows');
+  await page.screenshot({path:join(output,'dashboard-mobile.png'),fullPage:true});
+  assert.deepEqual(errors,[],'Uncaught browser JavaScript errors');
+  console.log('Chromium UI: real service, SQLite preferences, keyboard navigation, focus, favorites, responsive layout: passed');
+}catch(error){
+  if(page)await page.screenshot({path:join(output,'failure.png'),fullPage:true}).catch(()=>{});
+  throw error;
+}finally{
+  await browser?.close();
+  if(child.exitCode===null){child.kill();for(let i=0;i<30&&child.exitCode===null;i++)await sleep(100);if(child.exitCode===null)child.kill('SIGKILL');}
+  rmSync(data,{recursive:true,force:true});
+}

@@ -17,7 +17,7 @@ const state = {
   view: 'exec',
   relationsStatus: 'PENDENTE',
   historyPoints: [],
-  execFilters:{marketplace:'',days:30,listingId:'',skuId:''},
+  execFilters:{marketplace:'',days:30,listingId:'',skuId:'',comparisonDays:7},
 };
 
 if (state.token) {
@@ -99,11 +99,45 @@ function historyMetricConfig(){
     returnRatePct: { label: "Taxa de devolução observada", format: (v) => pct(v), color: '#5b8def' },
   };
 }
-function renderHistoryChart(points, metric = 'gmvCents') {
+function validHistoryPoints(points, metric) {
+  return (Array.isArray(points) ? points : []).filter(p => p && typeof p.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(p.date) && Number.isFinite(Date.parse(p.date+'T00:00:00Z')) && new Date(p.date+'T00:00:00Z').toISOString().slice(0,10)===p.date && typeof p[metric] === 'number' && Number.isFinite(p[metric])).sort((a,b)=>a.date.localeCompare(b.date));
+}
+function sliceHistoryPoints(points, days) {
+  if(!Array.isArray(points))return [];
+  const n=Number(days);
+  if(![7,14,30].includes(n))return points;
+  const dateValue=p=>{const s=p?.date;if(typeof s!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(s))return NaN;const ms=Date.parse(s+'T00:00:00Z');return Number.isFinite(ms)&&new Date(ms).toISOString().slice(0,10)===s?ms:NaN;};
+  const dates=points.map(dateValue).filter(Number.isFinite);
+  if(!dates.length)return [];
+  const from=dates.reduce((max,date)=>Math.max(max,date),-Infinity)-(n-1)*86400000;
+  return points.filter(p=>dateValue(p)>=from);
+}
+function renderHistoryHeatmap(valid,metric,meta){
+  const day=86400000,observed=new Map(valid.map(p=>[p.date,p[metric]]));
+  const start=Date.parse(valid[0].date+'T00:00:00Z'),end=Date.parse(valid.at(-1).date+'T00:00:00Z');
+  const from=Math.max(start,end-365*day),scale=valid.reduce((max,p)=>Math.max(max,Math.abs(p[metric])),1);
+  const cells=[];
+  for(let ms=from;ms<=end;ms+=day){const date=new Date(ms).toISOString().slice(0,10),v=observed.get(date);
+    const label=date+' · '+(v===undefined?'Sem observação':meta.format(v));
+    const level=v===undefined?0:Math.min(5,Math.ceil(Math.abs(v)/scale*5));
+    cells.push('<span tabindex="0" class="lord-heat-cell '+(v===undefined?'missing':v<0?'negative':'positive')+' level-'+level+'" aria-label="'+esc(label)+'" title="'+esc(label)+'">'+esc(date.slice(8,10))+'</span>');
+  }
+  return '<p class="muted small">Mapa diário de observações; intensidade relativa ao maior valor absoluto, negativos em vermelho, ausentes hachurados. Não agrega dias.</p><div class="lord-heatmap" role="group" aria-label="'+esc(meta.label)+'">'+cells.join('')+'</div><details><summary>Valores observados</summary><div class="table-wrap"><table><thead><tr><th>Data UTC</th><th>Valor</th></tr></thead><tbody>'+valid.map(p=>'<tr><td>'+esc(p.date)+'</td><td>'+esc(meta.format(p[metric]))+'</td></tr>').join('')+'</tbody></table></div></details>';
+}
+function renderHistorySparkline(valid,metric,meta){
+  const dates=valid.map(p=>Date.parse(p.date+'T00:00:00Z')),values=valid.map(p=>p[metric]),lo=Math.min(...values),hi=Math.max(...values),span=Math.max(1,hi-lo);
+  const x=i=>5+(dates[i]-dates[0])/Math.max(86400000,dates.at(-1)-dates[0])*230,y=v=>35-(v-lo)/span*30;
+  const path=valid.map((p,i)=>(i&&dates[i]-dates[i-1]===86400000?'L':'M')+' '+x(i)+' '+y(p[metric])).join(' ');
+  return '<div class="lord-spark"><strong>'+esc(meta.format(values.at(-1)))+'</strong><svg viewBox="0 0 240 42" role="img" aria-label="'+esc(meta.label+' de '+valid[0].date+' a '+valid.at(-1).date)+'"><path class="trend-path" stroke="currentColor" d="'+path+'"/>'+valid.map((p,i)=>'<circle cx="'+x(i)+'" cy="'+y(p[metric])+'" r="2" fill="currentColor"><title>'+esc(p.date+' · '+meta.format(p[metric]))+'</title></circle>').join('')+'</svg><p class="muted small">Última observação · '+esc(valid.at(-1).date)+' · '+valid.length+' datas observadas</p></div>';
+}
+function renderHistoryChart(points, metric = 'gmvCents', mode = 'line', days = 'all') {
   const config=historyMetricConfig();
-  const selected = config[metric] ? metric : 'gmvCents';
+  const selected = Object.hasOwn(config,metric) ? metric : 'gmvCents';
   const meta = config[selected];
-  const valid = (Array.isArray(points) ? points : []).filter((p) => typeof p[selected] === 'number' && Number.isFinite(p[selected]));
+  const valid = validHistoryPoints(sliceHistoryPoints(points,days),selected);
+  if(mode==='heatmap'&&valid.length)return renderHistoryHeatmap(valid,selected,meta);
+  if(mode==='sparkline'&&valid.length)return renderHistorySparkline(valid,selected,meta);
+  if (mode === 'table' && valid.length) return `<div class="table-wrap lord-history-table"><table><thead><tr><th>Data (UTC)</th><th>${esc(meta.label)}</th></tr></thead><tbody>${valid.map(p=>`<tr><td>${esc(p.date)}</td><td>${esc(meta.format(p[selected]))}</td></tr>`).join('')}</tbody></table></div>`;
   if (valid.length < 2) return `<div class="exec-history-empty"><span class="exec-metric-icon blue" aria-hidden="true"><span class="icon-trend">→</span></span>
     <strong>${valid.length ? esc(meta.format(valid[0][selected])) : 'Sem série para este recorte'}</strong>
     <p>${valid.length ? `Observação de ${esc(valid[0].date)}. O gráfico aparece a partir de duas datas.` : `Selecione outra métrica ou amplie a recência das capturas para consultar ${esc(meta.label.toLowerCase())}.`}</p>
@@ -126,12 +160,45 @@ function renderHistoryChart(points, metric = 'gmvCents') {
     return `<g><line class="trend-grid" x1="${left}" y1="${yy}" x2="${width-right}" y2="${yy}"/><text class="trend-axis" x="${left-10}" y="${yy+4}" text-anchor="end">${esc(label)}</text></g>`;
   }).join('');
   const dots = valid.map((p,index) => `<circle class="trend-dot" cx="${x(index)}" cy="${y(p[selected])}" r="4" stroke="${meta.color}"><title>${esc(p.date)} · ${esc(meta.format(p[selected]))}</title></circle>`).join('');
+  const baseline = y(0);
+  const barWidth = Math.max(1,Math.min(20,(width-left-right)/Math.max(1,(end-start)/86400000+1)*.7));
+  const bars = valid.map((p,index) => `<rect class="trend-bar" x="${x(index)-barWidth/2}" y="${Math.min(baseline,y(p[selected]))}" width="${barWidth}" height="${Math.max(1,Math.abs(baseline-y(p[selected])))}" fill="${meta.color}"><title>${esc(p.date)} · ${esc(meta.format(p[selected]))}</title></rect>`).join('');
+  const areas = valid.slice(1).map((p,i) => dates[i+1]-dates[i]===86400000 ? `<path d="M ${x(i)} ${baseline} L ${x(i)} ${y(valid[i][selected])} L ${x(i+1)} ${y(p[selected])} L ${x(i+1)} ${baseline} Z" fill="${meta.color}" opacity=".16"/>` : '').join('');
+  const series = mode === 'bar' ? bars : (mode === 'area' ? areas : '') + `<path class="trend-path" d="${path}" stroke="${meta.color}"/>${dots}`;
   const first = valid[0].date, last = valid[valid.length-1].date;
   const dateLabel = iso => iso.slice(8, 10) + '/' + iso.slice(5, 7);
-  return `<div class="trend-chart-wrap"><svg class="trend-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="Evolução de ${esc(meta.label)} de ${esc(first)} a ${esc(last)}">${ticks}<path class="trend-path" d="${path}" stroke="${meta.color}"/>${dots}<text class="trend-axis" x="${left}" y="${height-8}">${dateLabel(first)}</text><text class="trend-axis" x="${width-right}" y="${height-8}" text-anchor="end">${dateLabel(last)}</text></svg></div>
-    <div class="exec-chart-legend"><span class="exec-legend-marker" style="--series: ${meta.color}"></span>${esc(meta.label)} <span>·</span> ${valid.length} dias com dados</div>`;
+  return `<div class="trend-chart-wrap"><svg class="trend-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="Evolução de ${esc(meta.label)} de ${esc(first)} a ${esc(last)}">${ticks}${series}<text class="trend-axis" x="${left}" y="${height-8}">${dateLabel(first)}</text><text class="trend-axis" x="${width-right}" y="${height-8}" text-anchor="end">${dateLabel(last)}</text></svg></div>
+    <div class="exec-chart-legend"><span class="exec-legend-marker" style="--series: ${meta.color}"></span>${esc(meta.label)} <span>·</span> ${valid.length} dias com dados</div><details class="lord-chart-detail"><summary>Explorar observações por data</summary><div class="table-wrap lord-history-table"><table><thead><tr><th>Data (UTC)</th><th>${esc(meta.label)}</th></tr></thead><tbody>${valid.map(p=>`<tr><td>${esc(p.date)}</td><td>${esc(meta.format(p[selected]))}</td></tr>`).join('')}</tbody></table></div></details>`;
 }
 
+function renderComparisonVisual(rows,metric,format){
+  const visible=rows.filter(r=>[r.current?.metrics?.[metric],r.previous?.metrics?.[metric]].some(v=>typeof v==='number'&&Number.isFinite(v))).slice(0,12);
+  if(!visible.length)return '';
+  const scale=visible.reduce((max,r)=>Math.max(max,...[r.current?.metrics?.[metric],r.previous?.metrics?.[metric]].filter(Number.isFinite).map(Math.abs)),1);
+  const bar=(v,label)=>typeof v==='number'&&Number.isFinite(v)?'<div class="lord-compare-track" aria-label="'+esc(label+': '+format(v))+'"><span class="'+(v<0?'negative':'positive')+'" style="width:'+Math.abs(v)/scale*100+'%"></span><small>'+esc(label+': '+format(v))+'</small></div>':'<small>'+esc(label)+': sem observação</small>';
+  return '<details open><summary>Comparativo visual — até 12 linhas</summary><p class="muted small">Magnitude das observações. O sinal aparece no valor e na cor; comparabilidade deve ser verificada na tabela.</p>'+visible.map(r=>'<div class="lord-compare-row"><strong>'+esc(r.label||r.id)+'</strong>'+bar(r.current?.metrics?.[metric],'Atual')+bar(r.previous?.metrics?.[metric],'Anterior')+'</div>').join('')+'</details>';
+}
+function renderParticipationTreemap(rows,metric,format){
+  if(!['gmv','netRevenue','orders','visits'].includes(metric))return '';
+  const valid=rows.filter(r=>typeof r.current?.metrics?.[metric]==='number'&&Number.isFinite(r.current.metrics[metric])&&r.current.metrics[metric]>0);
+  const total=valid.reduce((sum,r)=>sum+r.current.metrics[metric],0);
+  if(!Number.isFinite(total)||total<=0)return '';
+  let offset=0;
+  const rects=valid.map((r,i)=>{const width=r.current.metrics[metric]/total*1000,x=offset;offset+=width;return '<rect x="'+x+'" y="0" width="'+width+'" height="110" fill="currentColor" opacity="'+(0.35+(i%4)*0.15)+'" stroke="var(--surface)" stroke-width="1"><title>'+esc((r.label||r.id)+': '+format(r.current.metrics[metric]))+'</title></rect>';}).join('');
+  return '<details><summary>Treemap de participação observada</summary><p class="muted small">Somente valores positivos das linhas retornadas; não representa a participação total da loja. Sem dados ausentes ou negativos no denominador.</p><svg class="lord-treemap" viewBox="0 0 1000 110" role="img" aria-label="Área proporcional ao valor observado">'+rects+'</svg><p>'+valid.map(r=>esc(r.label||r.id)+': '+esc(num(r.current.metrics[metric]/total*100,1))+'%').join(' · ')+'</p></details>';
+}
+function renderObservedFunnel(row){
+  const f=row?.growthOpportunity?.funnel||{},d=row?.funnelDetails||{};
+  const stages=[['Impressões totais',d.totalImpressions],['Visitas',f.visits],['Carrinho',d.addToCart],['Checkout',d.checkout],['Pedidos',f.orders]];
+  const scale=stages.reduce((max,[,v])=>typeof v==='number'&&Number.isFinite(v)&&v>=0?Math.max(max,v):max,1);
+  return '<details><summary>Visualizar etapas: '+esc(row.label||row.id)+'</summary><p class="muted small">Contagens observadas por etapa, não usuários únicos nem coorte comprovada. Não calcula perdas quando as origens são incompatíveis.</p>'+stages.map(([label,v])=>'<div class="lord-funnel-row"><span>'+esc(label)+'</span>'+(typeof v==='number'&&Number.isFinite(v)&&v>=0?'<div class="lord-funnel-track"><span style="width:'+v/scale*100+'%"></span><strong>'+num(v)+'</strong></div>':'<span>Sem observação</span>')+'</div>').join('')+'</details>';
+}
+function renderForecastVisual(points){
+  const valid=(Array.isArray(points)?points:[]).filter(p=>[p.value,p.low,p.high].every(Number.isFinite)&&p.low<=p.value&&p.value<=p.high);
+  if(!valid.length)return '';
+  const lo=Math.min(...valid.map(p=>p.low)),hi=Math.max(...valid.map(p=>p.high)),span=Math.max(1,hi-lo);
+  return '<div class="lord-forecast-visual"><p class="muted small">Estimativa futura e faixa heurística; escala de '+num(lo,2)+' a '+num(hi,2)+'.</p>'+valid.map(p=>'<div class="lord-compare-row"><strong>Semana '+esc(p.week)+'</strong><div class="lord-range-track"><span style="left:'+(p.low-lo)/span*100+'%;width:'+(p.high-p.low)/span*100+'%"></span><i style="left:'+(p.value-lo)/span*100+'%"></i></div><small>'+num(p.low,2)+' – '+num(p.high,2)+' · '+num(p.value,2)+'</small></div>').join('')+'</div>';
+}
 function dt(iso) {
   if (!iso) return '—';
   const d = new Date(iso);
@@ -153,6 +220,11 @@ async function api(method, payload = {}) {
     const fresh = await recoverToken();
     if (fresh && fresh !== state.token) {
       state.token = fresh;
+      // Never replay a personal preference write under a different session.
+      dashboardPrefs = normalizeDashboardPrefs(null);
+      dashboardPrefsAvailable = false; dashboardPrefsDirty = false; recentViews = []; state.allowedMethods=null;
+      applyDashboardTheme();
+      if (['ui.preferences.set','agent.opportunity.classify','agent.feedback'].includes(method)) throw Error('Sessão mudou. Recarregue o painel antes de repetir a ação.');
       res = await call(fresh);
     }
   }
@@ -286,7 +358,7 @@ async function viewExec() {
     skuId: filters.skuId || undefined,
   };
   const scope = { ...entityScope, days: filters.days };
-  const [primaryFrom, primaryTo, comparisonFrom, comparisonTo] = comparisonPreset('7');
+  const [primaryFrom, primaryTo, comparisonFrom, comparisonTo] = comparisonPreset(String(filters.comparisonDays||7));
   const diagnosticScope = { ...entityScope, primaryFrom, primaryTo, comparisonFrom, comparisonTo, groupBy: 'listing' };
   const showRealized = selectedAccount && !filters.listingId && !filters.skuId && !filters.marketplace;
   const read = (method, payload) => api(method, payload).catch(error => ({ error: error.message }));
@@ -305,6 +377,7 @@ async function viewExec() {
   const historyPoints = Array.isArray(history?.points) ? history.points : [];
   if (generation === viewRenderSequence) state.historyPoints = historyPoints;
   const historyMetric = state.historyMetric || 'gmvCents';
+  const historyMode = state.historyChartMode || 'line';
   const marketNames = { mercado_livre: 'Mercado Livre', shopee: 'Shopee', amazon: 'Amazon' };
   const k = kpis?.totals;
   const stockCoverage = k && typeof k.stockCoverageDays === 'number' && Number.isFinite(k.stockCoverageDays)
@@ -321,7 +394,7 @@ async function viewExec() {
   ].filter(([, value]) => value?.error);
 
   const kpi = (label, value, { metric, icon, tone = 'blue', view, anchor } = {}) => {
-    const subtitle = metric ? 'Comparar 7 dias' : view || anchor ? 'Abrir detalhes' : '';
+    const subtitle = metric ? 'Comparar '+(filters.comparisonDays||7)+' dias' : view || anchor ? 'Abrir detalhes' : '';
     const content = `${icon ? `<span class="exec-metric-icon ${tone}" aria-hidden="true">${icon === '↗' ? '<span class="icon-trend">→</span>' : icon}</span>` : ''}
       <span class="l">${esc(label)}</span><span class="v">${esc(value)}</span>
       ${subtitle ? `<span class="kpi-hint">${subtitle} <span aria-hidden="true">→</span></span>` : ''}`;
@@ -369,11 +442,11 @@ async function viewExec() {
         <div class="exec-filter-fields">
           <label>Marketplace<select id="exec-market"><option value="">Todos</option>${Object.entries(marketNames).map(([key, label]) => `<option value="${key}" ${filters.marketplace === key ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
           <label>Última captura<select id="exec-days">${[1, 7, 30, 90, 365].map(days => `<option value="${days}" ${filters.days === days ? 'selected' : ''}>${days} ${days === 1 ? 'dia' : 'dias'}</option>`).join('')}</select></label>
-          <label>ID do anúncio<input id="exec-listing" maxlength="200" value="${esc(filters.listingId)}" placeholder="Todos os anúncios"></label>
+          <label>Comparação<select id="exec-compare-days">${[7,30].map(days=>`<option value="${days}" ${(filters.comparisonDays||7)===days?'selected':''}>${days} dias completos</option>`).join('')}</select></label><label>ID do anúncio<input id="exec-listing" maxlength="200" value="${esc(filters.listingId)}" placeholder="Todos os anúncios"></label>
           <label>ID do SKU<input id="exec-sku" maxlength="200" value="${esc(filters.skuId)}" placeholder="Todos os SKUs"></label>
           <div class="exec-filter-actions">
             <button type="button" class="btn primary" data-act="exec-filter">Aplicar filtros</button>
-            <button type="button" class="btn ghost" data-act="exec-reset" ${filters.marketplace || filters.days !== 30 || filters.listingId || filters.skuId ? '' : 'disabled'}>Limpar</button>
+            <button type="button" class="btn ghost" data-act="exec-reset" ${filters.marketplace || filters.days !== 30 || (filters.comparisonDays||7)!==7 || filters.listingId || filters.skuId ? '' : 'disabled'}>Limpar</button>
           </div>
         </div>
       </section>
@@ -396,7 +469,8 @@ async function viewExec() {
             <label><span class="sr-only">Métrica do gráfico</span><select id="history-metric" ${history?.error ? 'disabled' : ''}>${Object.entries(historyMetricConfig()).map(([key, metric]) => `<option value="${esc(key)}" ${key === historyMetric ? 'selected' : ''}>${esc(metric.label)}</option>`).join('')}</select></label>
           </header>
           <div class="card-body">
-            <div id="history-chart" aria-live="polite">${history?.error ? '<div class="empty bad-text">Falha ao carregar o histórico.</div>' : renderHistoryChart(historyPoints, historyMetric)}</div>
+            <div class="lord-chart-tools"><label>Visualização<select id="history-chart-mode" ${history?.error ? 'disabled' : ''}>${[['line','Linha'],['area','Área'],['bar','Barras'],['heatmap','Mapa de calor'],['sparkline','Sparkline'],['table','Tabela']].map(([key,label])=>`<option value="${key}" ${historyMode===key?'selected':''}>${label}</option>`).join('')}</select></label><label>Recorte visual<select id="history-zoom" ${history?.error?'disabled':''}>${[['all','Todo o período'],['7','Últimos 7 dias do recorte'],['14','Últimos 14 dias'],['30','Últimos 30 dias']].map(([key,label])=>`<option value="${key}" ${String(state.historyZoom||'all')===key?'selected':''}>${label}</option>`).join('')}</select></label><button type="button" class="btn" data-act="history-csv" ${history?.error?'disabled':''}>CSV</button><button type="button" class="btn" data-act="history-export" ${history?.error?'disabled':''}>Exportar série JSON</button></div>
+            <div id="history-chart" aria-live="polite">${history?.error ? '<div class="empty bad-text">Falha ao carregar o histórico.</div>' : renderHistoryChart(historyPoints, historyMetric, historyMode,state.historyZoom||'all')}</div>
             <p class="exec-chart-caption">Cada ponto é a última observação do dia (UTC). Lacunas indicam dias sem dados.</p>
           </div>
         </section>
@@ -421,6 +495,8 @@ async function viewExec() {
           <span class="exec-metric-icon blue" aria-hidden="true">${icon === '↗' ? '<span class="icon-trend">→</span>' : icon}</span><span><strong>${label}</strong><small>${caption}</small></span><span class="exec-shortcut-arrow" aria-hidden="true">→</span>
         </button>`).join('')}</div>
       </section>
+
+      ${renderWorkspaceDirectory()}
 
       <details class="card exec-details">
         <summary>Mais indicadores <span>Lucro, estoque, Ads e pós-venda</span></summary>
@@ -451,19 +527,19 @@ async function viewExec() {
         <td>${!a.acknowledged_at&&session?.ok&&session.role==='super_admin'?`<button type="button" class="btn tiny" data-act="alert-ack" data-id="${esc(a.id)}" data-account="${esc(a.account_id||'')}">Reconhecer</button> <button type="button" class="btn tiny ghost" data-act="alert-ack" data-id="${esc(a.id)}" data-account="${esc(a.account_id||'')}" data-false="true">Falso positivo</button>`:'—'}</td></tr>`),
       alerts?.error ? 'Falha ao consultar alertas.' : 'Nenhum alerta registrado no escopo.'))}
       </div>
-      ${card('Diagnósticos automáticos — 7 dias completos', '<p class="muted small">'+esc(diagnostic?.diagnosticPolicy||'Comparação de snapshots; não comprova causalidade.')+' · '+esc(primaryFrom)+' a '+esc(primaryTo)+' versus '+esc(comparisonFrom)+' a '+esc(comparisonTo)+' (UTC).</p>'+table(['Anúncio','Indicador','Atual','Anterior','Sinal observado'],signals.slice(0,100).map(d=>'<tr><td>'+esc(d.label)+'</td><td>'+esc(d.metric)+'</td><td>'+num(d.current,2)+'</td><td>'+num(d.previous,2)+'</td><td>'+esc(d.note)+'</td></tr>'),diagnostic?.error?'Falha ao consultar diagnósticos.':'Nenhum sinal com evidência suficiente.')+table(['Campanha','Investimento','Receita atribuída'],(diagnostic?.campaigns||[]).slice(0,100).map(d=>'<tr><td>'+esc(d.label||d.campaignId)+'</td><td>'+brl(d.spend*100)+'</td><td>'+brl(d.attributedRevenue*100)+'</td></tr>'),'Nenhuma campanha com evidência suficiente para revisão.')+'<button class="btn" data-act="nav" data-view="compare">Abrir comparações detalhadas</button>')}
+      <div data-exec-widget="diagnostics">${card('Diagnósticos automáticos — 7 dias completos', '<p class="muted small">'+esc(diagnostic?.diagnosticPolicy||'Comparação de snapshots; não comprova causalidade.')+' · '+esc(primaryFrom)+' a '+esc(primaryTo)+' versus '+esc(comparisonFrom)+' a '+esc(comparisonTo)+' (UTC).</p>'+table(['Anúncio','Indicador','Atual','Anterior','Sinal observado'],signals.slice(0,100).map(d=>'<tr><td>'+esc(d.label)+'</td><td>'+esc(d.metric)+'</td><td>'+num(d.current,2)+'</td><td>'+num(d.previous,2)+'</td><td>'+esc(d.note)+'</td></tr>'),diagnostic?.error?'Falha ao consultar diagnósticos.':'Nenhum sinal com evidência suficiente.')+table(['Campanha','Investimento','Receita atribuída'],(diagnostic?.campaigns||[]).slice(0,100).map(d=>'<tr><td>'+esc(d.label||d.campaignId)+'</td><td>'+brl(d.spend*100)+'</td><td>'+brl(d.attributedRevenue*100)+'</td></tr>'),'Nenhuma campanha com evidência suficiente para revisão.')+'<button class="btn" data-act="nav" data-view="compare">Abrir comparações detalhadas</button>')}</div>
       <div id="exec-financial" class="exec-anchor exec-financial">
         ${card('Lucro realizado — evidências', !selectedAccount||filters.listingId||filters.skuId||filters.marketplace?'<p class="muted">Selecione uma loja sem filtros adicionais para consultar registros de lucro.</p>':realized?.error?'<p class="bad-text">'+esc(realized.error)+'</p>':realized?.confidence==='CONFLICTING_RECORDS'?'<p class="bad-text">Registros conflitantes: intervalos sobrepostos ou escopos misturados. Corrija a conciliação antes de somar.</p>':realized?.records?'<p>Registros: '+num(realized.records)+' · Escopo: '+esc(realized.scope)+' · Origens: '+esc(realized.sourceClasses.join(', '))+'</p><p class="muted small">Histórico de registros disponíveis, sem cobertura integral comprovada. Não é o lucro dos últimos 30 dias.</p>':'<p class="muted">Nenhum registro de lucro realizado. Dado ausente não é zero.</p>')}
         ${card('Histórico do lucro registrado',table(['Período inicial','Período final','Escopo','Lucro registrado','Origem'],(Array.isArray(profitRows)?profitRows:[]).map(r=>'<tr><td>'+dt(r.period_start)+'</td><td>'+dt(r.period_end)+'</td><td>'+esc(r.listing_id||'Loja')+'</td><td>'+brl(r.realizedProfitCents)+'</td><td>'+esc(r.source_class)+'</td></tr>'),profitRows?.error?'Falha ao carregar registros.':'Selecione uma loja com registros de lucro.')+'<p class="muted small">Registros individuais; períodos sobrepostos não são somados.</p>')}
       </div>
-      ${card('Previsão de tendência local', `
+      <div data-exec-widget="forecast">${card('Previsão de tendência local', `
       <div class="form-row">
         <label>Métrica <select id="fcst-metric"><option value="gmv">GMV</option><option value="orders">Pedidos</option><option value="visits">Visitas</option><option value="units">Unidades</option><option value="adSpend">Investimento em Ads</option><option value="adAttributedRevenue">Receita atribuída a Ads</option><option value="stockAvailable">Estoque disponível</option></select></label>
         <label>Horizonte <select id="fcst-horizon"><option value="7">7 dias</option><option value="14">14 dias</option><option value="28" selected>28 dias</option><option value="56">56 dias</option></select></label>
         <button class="btn" data-act="forecast-run" ${selectedAccount ? '' : 'disabled'}>Calcular previsão</button>
       </div>
       <p class="muted small">Usa o histórico da loja ativa e exige 8 semanas distintas de capturas. Projeção linear local com intervalo heurístico; não é promessa de venda nem inferência causal.</p>
-      <div id="forecast-out" class="out"></div>`)}
+      <div id="forecast-out" class="out"></div>`)}</div>
       ${card('Como os indicadores são calculados', '<p class="muted small">GMV: faturamento bruto observado. Ticket médio: GMV ÷ pedidos. CVR: pedidos ÷ visitas × 100. ACoS: investimento Ads ÷ receita atribuída × 100. ROAS: receita atribuída ÷ investimento Ads. Taxa de devolução: devoluções ÷ pedidos × 100. Cobertura de estoque: estoque disponível ÷ média diária de vendas, quando ambas as entradas estão disponíveis. Lucro de contribuição e margem de contribuição não são calculados pelo agregado de snapshots sem custos conciliados. Lucro realizado exige registros financeiros conciliados e não equivale ao lucro estimado. Sem denominador positivo ou com dados ausentes, o resultado fica indisponível. Estes totais refletem snapshots; não comprovam automaticamente um período de vendas.</p>')}
     </div>
   `;
@@ -694,6 +770,7 @@ async function viewCompetition() {
   if (generation === viewRenderSequence && accountId === state.accountId) state.ownProductId = ownProductId;
   const s = stats || {};
   const rules = s.learningRules || [];
+  const legacy=accountId?await api('competitor.list',{accountId}).catch(error=>({error:error.message})):null;
 
   return card('Meu produto', `
     <div class="form-grid">
@@ -755,7 +832,12 @@ async function viewCompetition() {
         <td>${badge(r.direction, r.direction === 'PREFERIR' ? 'ok' : 'bad')}</td>
         <td>${num(r.support)}</td><td>${num(r.counter_support)}</td><td>${num(r.weight, 2)}</td></tr>`),
       'Nenhuma regra ainda — são derivadas de 2+ decisões no mesmo sentido.')}
-    <p class="muted small">Isto não é um modelo treinado: são regras com suporte e contraprova, aplicadas na próxima busca.</p>`);
+    <p class="muted small">Isto não é um modelo treinado: são regras com suporte e contraprova, aplicadas na próxima busca.</p>`)
+  + card('Cadastro e histórico de concorrentes',accountId?`<p class="muted small">Cadastro por marca, vendedor, categoria ou produto. Não equivale à aprovação de um anúncio correspondente nem inicia coleta automática.</p>
+    <div class="form-grid" id="lord-competitor-register" data-account="${esc(accountId)}"><label>Nome<input id="lord-competitor-name" maxlength="300"></label><label>Identificador público (opcional)<input id="lord-competitor-handle" maxlength="300"></label><label>Marketplace<select id="lord-competitor-marketplace"><option value="mercado_livre">Mercado Livre</option><option value="shopee">Shopee</option><option value="amazon">Amazon</option><option value="tiktok_shop">TikTok Shop</option></select></label><label>Grupo<select id="lord-competitor-kind"><option value="BRAND">Marca</option><option value="SELLER">Vendedor</option><option value="CATEGORY">Categoria</option><option value="EQUIVALENT">Equivalente</option><option value="SUBSTITUTE">Substituto</option></select></label></div>
+    <div class="actions"><button class="btn primary" data-act="lord-competitor-add">Cadastrar concorrente</button></div>
+    ${Array.isArray(legacy)?table(['Nome','Marketplace','Grupo','Histórico'],legacy.map(row=>`<tr><td>${esc(row.name)}</td><td>${esc(row.marketplace)}</td><td>${esc(row.group_kind)}</td><td><button class="btn tiny" data-act="lord-competitor-history" data-id="${esc(row.id)}" data-account="${esc(accountId)}">Ver histórico</button></td></tr>`),'Nenhum cadastro nesta conta.'):`<p role="status">${esc(legacy?.error||'Consulta indisponível')}</p>`}
+    <div id="lord-competitor-history" class="out" aria-live="polite"></div>`:'<p>Selecione uma conta ativa.</p>');
 }
 
 let relationsRequestSequence = 0;
@@ -923,18 +1005,78 @@ async function viewObservedLearning(){
  const p=config.policy;
  return card('Aprendizado observacional por loja','<p>Resultados informados e medidos; não demonstram causalidade nem autorizam alterações. Quando habilitado, o Director suspende a sugestão final se houver histórico desfavorável suficiente da mesma ação.</p><div id="learning-editor" data-account="'+esc(accountId)+'" data-revision="'+esc(config.revision||'')+'"><label><input id="learning-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar aprendizado observacional</label><div class="form-grid">'+LEARNING_FIELDS.map(([k,t])=>'<label>'+esc(t)+'<input type="number" id="learning-'+k+'" value="'+esc(p[k])+'"></label>').join('')+'</div>'+LEARNING_SOURCES.map(s=>'<label><input type="checkbox" data-learning-source="'+s+'" '+(p.sources.includes(s)?'checked':'')+'> '+esc(s)+'</label>').join('')+'<button class="btn" data-act="learning-save">Salvar política</button></div><p>Estado: '+esc(report.status)+' · Grupos: '+num(report.totalGroups)+' · Observações excluídas: '+num(report.excluded)+'</p>'+table(['Agente','Estratégia','Observações','Positivas','Desfavoráveis','% observado','Classificação'],report.groups.map(g=>'<tr><td>'+esc(g.agentKey)+'</td><td>'+esc(g.action)+'</td><td>'+num(g.observations)+'</td><td>'+num(g.successes)+'</td><td>'+num(g.failures)+'</td><td>'+num(g.observedSuccessPct,1)+'%</td><td>'+esc(g.status)+'</td></tr>'),'Sem observações elegíveis.')+'<p class="muted small">Até 100 grupos exibidos. Último feedback por recomendação; amostras não somadas. Taxa observada não é probabilidade de sucesso.</p>');
 }
+function applyAgentActionPermissions(host) {
+  const actions={'agent-run':'analysis.run','agent-all':'analysis.run','analysis-run':'analysis.run','debate':'agent.workspace.ask','agent-feedback':'agent.feedback','opportunity-classify':'agent.opportunity.classify','agent-feedback-implemented':'agent.feedback','lord-rollback-preview':'task.rollbackPlan','lord-competitor-add':'competitor.upsert','lord-competitor-history':'competitor.timeline','task-add':'task.create','task-create-filtered':'task.createByFilter','task-run':'task.runNow','task-approve-publish':'task.approvePublish','task-rollback':'task.rollbackPrepare','task-recover-draft':'task.recoverDraft','task-pause':'task.pause','task-resume':'task.resume','task-skip':'task.skipItem','task-cancel':'task.cancel'};
+  for(const button of host.querySelectorAll('[data-act]')){
+    const method=actions[button.dataset.act];
+    if(!method||!Array.isArray(state.allowedMethods)||state.allowedMethods.includes(method))continue;
+    button.disabled=true;button.title='Ação não permitida para o usuário atual';button.setAttribute('aria-description',button.title);
+  }
+}
+function reportedConfidence(value) {
+  return typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=1?pct(value*100):'—';
+}
+function reportedImpact(raw) {
+  let data;
+  try { data=typeof raw==='string'?JSON.parse(raw):raw; } catch { return '—'; }
+  if(!data||data.unit!=='BRL_PER_PERIOD'||!Number.isSafeInteger(data.lowCents)||!Number.isSafeInteger(data.highCents)||data.highCents<data.lowCents)return '—';
+  return brl(data.lowCents)+' a '+brl(data.highCents)+' / período (estimativa)';
+}
+function agentCommandSummary(runs,budget,memory,recommendations,models,learning,failures) {
+  const count = value=>Array.isArray(value)?num(value.length):'—';
+  const items=[
+    ['Execuções recentes',count(runs),'Até 100 registros'],
+    ['Recomendações recentes',count(recommendations),'Até 100 registros'],
+    ['Memória operacional',count(memory),'Itens retornados pela consulta'],
+    ['Modelos de texto',count(models),'Credenciais habilitadas para texto'],
+    ['Chamadas Gemini',num(budget?.callsToday),'Últimas 24 h'],
+    ['Aprendizado',learning?.enabled===true?'Ativo':learning?.enabled===false?'Desativado':'—','Política da loja selecionada'],
+  ];
+  return card('Central de inteligência artificial','<div class="lord-ai-summary">'+items.map(([label,value,detail])=>'<div class="kpi"><span class="l">'+esc(label)+'</span><span class="v">'+esc(value)+'</span><span class="muted small">'+esc(detail)+'</span></div>').join('')+'</div><div class="actions"><button class="btn" data-act="nav" data-view="admin">APIs e limites</button><button class="btn" data-act="nav" data-view="observedLearning">Aprendizado</button><button class="btn" data-act="nav" data-view="browserSync">Navegação e recuperação</button><button class="btn" data-act="nav" data-view="tasks">Fila de tarefas</button></div>'+ (failures.length?'<p class="muted small" role="status">Consultas indisponíveis: '+esc(failures.join(' · '))+'. Ausente não significa zero.</p>':''));
+}
 async function viewAgents() {
+  const failures=[];
+  const read=(name,promise)=>promise.catch(error=>{failures.push(name+': '+error.message);return null;});
   const [runs, budget, memory, recommendations,debates,aiModels,commercialLearning] = await Promise.all([
-    api('agent.runs', {accountId:state.accountId||undefined}).catch(() => []),
-    api('agent.budget', {accountId:state.accountId||undefined}).catch(() => null),
-    api('agent.memory', {accountId:state.accountId||undefined}).catch(() => []),
-    api('agent.recommendations', { accountId: state.accountId || undefined, limit: 100 }).catch(() => []),
-    state.accountId?api('agent.workspace.history',{accountId:state.accountId}).catch(()=>[]):Promise.resolve([]),
-    api('agent.workspace.models',{}).catch(()=>[]),
-    state.accountId?api('agent.workspace.learning',{accountId:state.accountId}).catch(()=>null):Promise.resolve(null),
+    read('Execuções',api('agent.runs', {accountId:state.accountId||undefined})),
+    read('Consumo',api('agent.budget', {accountId:state.accountId||undefined})),
+    read('Memória',api('agent.memory', {accountId:state.accountId||undefined})),
+    read('Recomendações',api('agent.recommendations', { accountId: state.accountId || undefined, limit: 100 })),
+    state.accountId?read('Debates',api('agent.workspace.history',{accountId:state.accountId})):Promise.resolve(null),
+    read('Modelos',api('agent.workspace.models',{})),
+    state.accountId?read('Aprendizado',api('agent.workspace.learning',{accountId:state.accountId})):Promise.resolve(null),
   ]);
+  const allowed=method=>Array.isArray(state.allowedMethods)&&state.allowedMethods.includes(method);
+  const [limits,providers,queue,navigation,taskRows,browserEvents]=await Promise.all([
+    allowed('control.ai.get')?read('Limites efetivos',api('control.ai.get',{accountId:state.accountId||null})):null,
+    allowed('ai.providers.overview')?read('Provedores',api('ai.providers.overview',{limit:20})):null,
+    read('Fila',api('task.list',{accountId:state.accountId||undefined,summaryOnly:true})),
+    state.accountId?read('Memória de navegação',api('navigation.summary',{accountId:state.accountId})):null,
+    read('Tarefas e progresso',api('task.list',{accountId:state.accountId||undefined})),
+    read('Eventos pessoais de navegação',api('browser.agent.status',{limit:50}))
+  ]);
+  const aiOperations=card('Operação e disponibilidade da IA',`
+    <div class="lord-ai-summary"><div class="kpi"><span class="l">Tarefas em execução</span><span class="v">${Array.isArray(queue)?num(queue.find(row=>row.status==='RUNNING')?.total??0):'—'}</span></div><div class="kpi"><span class="l">Tarefas pausadas</span><span class="v">${Array.isArray(queue)?num(queue.find(row=>row.status==='PAUSED')?.total??0):'—'}</span></div><div class="kpi"><span class="l">Rotas observadas</span><span class="v">${Array.isArray(navigation?.routes)?num(navigation.routes.length):'—'}</span></div></div>
+    <p class="muted small">A fila é operacional, não um contador de execuções de IA. A disponibilidade do provedor reflete o último resultado conhecido, não uma sondagem ao vivo.</p>
+    ${Array.isArray(providers?.credentials)?table(['Provedor','Modelo','Estado registrado'],providers.credentials.map(p=>`<tr><td>${esc(p.provider)}</td><td>${esc(p.model||'—')}</td><td>${esc(({DISABLED:'Desabilitado',COOLDOWN:'Em espera',LOCAL_QUOTA:'Limite local',LAST_OK:'Última chamada OK',UNCERTAIN:'Resultado incerto',LAST_ERROR:'Último erro',UNTESTED:'Não testado'})[p.availability]||'—')}</td></tr>`),'Nenhuma credencial configurada.'):'<p class="muted">Disponibilidade dos provedores não consultada para esta sessão.</p>'}
+    <div class="actions"><button class="btn" data-act="nav" data-view="tasks">Pausar, retomar ou cancelar na fila</button><button class="btn" data-act="nav" data-view="browserSync">Rotas e recuperação</button></div>`);
+  const taskOverview=card('Supervisão operacional de tarefas',
+    '<p class="muted small">Progresso registrado por item, incluindo concluídos, falhas e ignorados. Não é progresso de inferência. Ações usam a fila existente e suas permissões.</p>'
+    +'<button type="button" class="btn" data-act="task-refresh">Atualizar progresso</button>'
+    +(Array.isArray(taskRows)?table(['Tarefa','Estado','Progresso','Próxima etapa / controle'],taskRows.slice(0,100).map(t=>{
+      const p=t.progress||{},id=esc(t.id),terminal=['COMPLETED','FAILED','CANCELLED'].includes(t.status);
+      const canPause=['RUNNING','WAITING_BROWSER','PENDING','SCHEDULED'].includes(t.status);
+      const buttons='<div class="actions"><button class="btn tiny" data-act="task-pause" data-id="'+id+'" '+(canPause?'':'disabled')+'>Pausar</button><button class="btn tiny" data-act="task-resume" data-id="'+id+'" '+(t.status==='PAUSED'?'':'disabled')+'>Retomar</button><button class="btn tiny ghost" data-act="task-cancel" data-id="'+id+'" '+(terminal?'disabled':'')+'>Cancelar</button></div>';
+      return '<tr><td>'+esc(t.name||t.kind||t.id)+'</td><td>'+badge(t.status||'—')+'</td><td>'+num(p.finished)+' / '+num(p.total)+(typeof p.percent==='number'?'<br><progress max="100" value="'+Math.max(0,Math.min(100,p.percent))+'" aria-label="Progresso da tarefa"></progress> '+num(p.percent)+'%':'')+'<div class="muted small">Falhas: '+num(p.failed)+' · Pendentes: '+num(p.pending)+'</div></td><td>'+buttons+'</td></tr>';
+    }),'Nenhuma tarefa registrada.'):'<p class="muted">Fila detalhada indisponível.</p>'));
+  const browserTimeline=card('Agente de navegação — eventos e decisões registrados',
+    '<p class="muted small">Eventos pessoais do usuário autenticado, de todas as lojas; não representam um sinal ao vivo. Para comandos do agente de navegação, use o painel da extensão. Nenhum percentual é inferido.</p>'
+    +(Array.isArray(browserEvents)?table(['Data','Execução','Evento','Objetivo / decisão','Resultado','Origem / quantidade'],browserEvents.map(e=>'<tr><td>'+dt(e.at)+'</td><td>'+esc(String(e.jobId||'').slice(0,8))+'</td><td>'+esc(String(e.action||'').replace('BROWSER_AGENT_',''))+'</td><td>'+esc(e.goal||'—')+' / '+esc(e.category||'—')+'</td><td>'+esc(e.result||'—')+' · '+esc(e.reason||'—')+'</td><td>'+esc(e.origin||'—')+' · '+num(e.count)+'</td></tr>'),'Nenhum evento pessoal registrado.'):'<p class="muted">Histórico indisponível.</p>')
+    +'<button type="button" class="btn" data-act="nav" data-view="browserSync">Coletas e memória de navegação</button>');
+  const routing=card('Decisões de roteamento e fallback',Array.isArray(providers?.history)?table(['Data','Tarefa','Credencial','Motivo'],providers.history.map(e=>'<tr><td>'+dt(e.at)+'</td><td>'+esc(e.task)+'</td><td>'+esc(providers.credentials?.find(p=>p.id===e.credential_id)?.label||'—')+'</td><td>'+esc(e.reason)+'</td></tr>'),'Nenhuma decisão registrada.'):'<p class="muted">Consulta não disponível para esta sessão.</p>');
   const b = budget || {};
-  return card('Orçamento e consumo do Gemini', `
+  const effective=limits?.effective;
+  return aiOperations+taskOverview+browserTimeline+routing+card('Política efetiva de IA',effective?`<div class="lord-ai-summary"><div class="kpi"><span class="l">Execução</span><span class="v">${effective.enabled===true?'Habilitada':effective.enabled===false?'Bloqueada':'—'}</span></div><div class="kpi"><span class="l">Modelo fixado</span><span class="v">${esc(effective.model||'Seleção por política')}</span></div><div class="kpi"><span class="l">Teto diário estimado (USD)</span><span class="v">${num(effective.dailyCostLimitUsd,2)}</span></div><div class="kpi"><span class="l">Teto diário de tokens</span><span class="v">${num(effective.dailyTokenLimit)}</span></div></div><p class="muted small">Limites do serviço local; não confirmam a disponibilidade de provedores externos.</p><button class="btn" data-act="nav" data-view="controlCenter">Configurar limites</button>`:'<p class="muted">Política não disponível para a sessão atual.</p>')+agentCommandSummary(runs,budget,memory,recommendations,aiModels,commercialLearning,failures)+card('Orçamento e consumo do Gemini', `
     <div class="kpi-grid">
       <div class="kpi"><div class="l">Chamadas (24h)</div><div class="v">${num(b.callsToday)}</div></div>
       <div class="kpi"><div class="l">Tokens entrada</div><div class="v">${num(b.tokensIn)}</div></div>
@@ -974,16 +1116,16 @@ async function viewAgents() {
     <p class="muted small">Consulta externa paga mediante confirmação. Envia métricas numéricas e referências da loja selecionada, sem textos de clientes ou credenciais. Histórico local por usuário.</p><div id="debate-out" class="out"></div>`)
   + card('Aprendizado incremental por resultados comerciais', '<p>Último feedback medido por recomendação, por loja e usuário, na janela configurada. Política de aprendizado da loja controla uso no prompt. As médias não demonstram causalidade.</p><pre class="json">'+esc(JSON.stringify(commercialLearning,null,2))+'</pre>')
   + card('Histórico de debates',table(['Data','Pergunta','Status','Resultado'],(debates||[]).map(r=>`<tr><td>${dt(r.started_at)}</td><td>${esc(r.topic)}</td><td>${esc(r.decision)}</td><td><details><summary>Ver registro</summary><pre class="json">${esc(JSON.stringify(r.context,null,2))}</pre></details></td></tr>`),'Nenhum debate nesta loja.'))
-  + card('Histórico de execuções', table(['Quando', 'Agente', 'Recomendações', 'Conflitos'],
+  + card('Histórico de execuções', table(['Quando', 'Agente', 'Estado / término', 'Recomendações', 'Conflitos','Modelo / consumo','Falha registrada'],
     (runs || []).slice(0, 50).map((r) => `<tr><td>${dt(r.started_at||r.created_at)}</td><td>${esc(r.agent_key || r.agent || '—')}</td>
-      <td>${num(r.recommendation_count ?? (r.recommendations || []).length)}</td><td>${num(r.conflict_count ?? 0)}</td></tr>`),
+      <td>${badge(r.status||'—')}<div class="muted small">${dt(r.finished_at)}</div></td><td>${num(r.recommendation_count ?? (r.recommendations || []).length)}</td><td>${num(r.conflict_count)}</td><td>${esc(r.model||'—')}<div class="muted small">${num(r.tokens_in)} / ${num(r.tokens_out)} tokens</div></td><td>${esc(r.error||'—')}</td></tr>`),
     'Nenhuma execução de agente.'))
   + card('Memória operacional', table(['Tipo', 'Título', 'Confiança', 'Criado'],
     (memory || []).slice(0, 50).map((m) => `<tr><td>${esc(m.scope || '—')}</td><td>${esc(m.title || m.summary || '—')}</td>
       <td>${esc(m.confidence || '—')}</td><td>${dt(m.created_at)}</td></tr>`),
     'Memória vazia.'))
   + card('Feedback e resultados das recomendações', table(['Diagnóstico','Ação sugerida','Confiança','Status','Registrar resultado'],
-    (recommendations || []).map((r) => `<tr><td>${esc(r.diagnosis || '—')}</td><td>${esc(r.action_proposed || '—')}</td><td>${pct((Number(r.confidence)||0)*100)}</td><td>${badge(r.status || 'PROPOSTA')}</td><td><div class="actions"><button class="btn tiny" data-act="agent-feedback" data-id="${esc(r.id)}" data-decision="ACEITO">Aceitar</button><button class="btn tiny ghost" data-act="agent-feedback" data-id="${esc(r.id)}" data-decision="REJEITADO">Rejeitar</button><button class="btn tiny" data-act="agent-feedback-implemented" data-id="${esc(r.id)}">Implementada</button><button class="btn tiny ghost" data-act="agent-feedback" data-id="${esc(r.id)}" data-decision="FALHOU">Falhou</button></div></td></tr>`),
+    (recommendations || []).map((r) => `<tr><td>${esc(r.diagnosis || '—')}</td><td>${esc(r.action_proposed || '—')}</td><td>${esc(reportedConfidence(r.confidence))}</td><td>${badge(r.status || 'PROPOSTA')}</td><td><div class="actions"><button class="btn tiny" data-act="agent-feedback" data-id="${esc(r.id)}" data-decision="ACEITO">Aceitar</button><button class="btn tiny ghost" data-act="agent-feedback" data-id="${esc(r.id)}" data-decision="REJEITADO">Rejeitar</button><button class="btn tiny" data-act="agent-feedback" data-id="${esc(r.id)}" data-decision="ADIADO">Adiar</button><button class="btn tiny" data-act="agent-feedback-implemented" data-id="${esc(r.id)}">Implementada</button><button class="btn tiny ghost" data-act="agent-feedback" data-id="${esc(r.id)}" data-decision="FALHOU">Falhou</button></div></td></tr>`),
     'Nenhuma recomendação para a conta selecionada.'));
 }
 
@@ -1003,7 +1145,7 @@ function agentContext(){
 async function viewTasks() {
   const taskResult = await api('task.list', { accountId: state.accountId || undefined });
   const tasks = Array.isArray(taskResult) ? taskResult : (taskResult?.tasks || []);
-  return card('Controles da fila', `<div class="actions"><button class="btn" data-act="task-refresh">Atualizar progresso</button></div>`) + card('Criar tarefa', `
+  return card('Controles da fila', `<div class="actions"><button class="btn" data-act="task-refresh">Atualizar progresso</button></div><div id="lord-rollback-preview" class="out" aria-live="polite"></div>`) + card('Criar tarefa', `
     <div class="form-grid">
       <label>Nome <input id="tk-name" placeholder="Revisar títulos dos 10 anúncios"></label>
       <label>Tipo <select id="tk-type">
@@ -1048,6 +1190,7 @@ async function viewTasks() {
       <td>
         <button class="btn tiny" data-act="task-run" data-id="${t.id}" ${['PENDING','SCHEDULED','PAUSED','FAILED','WAITING_BROWSER'].includes(t.status) && t.mode === 'DRAFT' ? '' : 'disabled'}>Executar rascunho</button>
         <button class="btn tiny primary" data-act="task-approve-publish" data-id="${t.id}" data-count="${t.items_count}" ${canApprove ? '' : 'disabled'}>Autorizar publicação</button>
+        <button class="btn tiny ghost" data-act="lord-rollback-preview" data-id="${esc(t.id)}" data-account="${esc(state.accountId)}" ${state.accountId?'':'disabled'}>Visualizar plano de reversão</button>
         ${published.map((approval) => `<button class="btn tiny ghost" data-act="task-rollback" data-id="${approval.id}">Preparar rollback</button>`).join('')}
         ${(t.items || []).filter((item) => item.status === 'PROCESSING').map((item) => `<button class="btn tiny" data-act="task-recover-draft" data-id="${esc(item.id)}" data-account-id="${esc(item.account_id)}">Recuperar rascunho ${esc(item.external_id)}</button>`).join('')}
         <button class="btn tiny" data-act="task-pause" data-id="${t.id}" ${['RUNNING','WAITING_BROWSER','PENDING','SCHEDULED'].includes(t.status) ? '' : 'disabled'}>Pausar</button>
@@ -2016,7 +2159,7 @@ async function viewCommercialGoals(){
  const f=(v,m)=>v===null||v===undefined?'—':m==='gmv'||m==='netRevenue'?(v/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'}):num(v,2);
  const body=card('Acompanhamento de metas','<p>Recorte cumulativo desde o início até o último dia completo anterior à data de corte, ou fim da meta. Não soma capturas. Projeção linear é apenas cenário de ritmo constante, não previsão. Metas não são aditivas.</p><label>Corte UTC exclusivo<input id="goals-asof" type="date" value="'+esc(asOf)+'"></label><button class="btn" data-act="goals-filter">Consultar</button>'+table(['Meta / período','Alvo','Realizado','Progresso','Esperado até corte','Restante / dia','Projeção linear','Situação / evidência','Ações'],r.rows.map(x=>{
  const g=x.goal,m=g.metric,attrs=' data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision)+'" data-id="'+esc(x.id)+'"';
- return '<tr><td>'+esc(g.label)+'<br><small>'+esc(g.from+' / '+g.to+' · '+GOAL_METRICS[m])+'</small></td><td>'+f(g.target,m)+'</td><td>'+f(x.actual,m)+'</td><td>'+esc(x.progressPct===null?'—':num(x.progressPct,2)+'%')+'</td><td>'+f(x.expectedToDate,m)+'</td><td>'+f(x.requiredPerDay,m)+'</td><td>'+f(x.linearProjection,m)+'</td><td>'+esc(GOAL_STATUS[x.status]||x.status)+'<br><small>'+esc(x.evidenceId||'')+' '+esc(x.capturedAt||'')+'</small></td><td><button class="btn" data-act="goals-edit"'+attrs+' data-goal="'+esc(JSON.stringify(g))+'">Editar</button> <button class="btn" data-act="goals-remove"'+attrs+'>Revogar</button></td></tr>';
+ return '<tr><td>'+esc(g.label)+'<br><small>'+esc(g.from+' / '+g.to+' · '+GOAL_METRICS[m])+'</small></td><td>'+f(g.target,m)+'</td><td>'+f(x.actual,m)+'</td><td>'+esc(x.progressPct===null?'—':num(x.progressPct,2)+'%')+(typeof x.progressPct==='number'&&Number.isFinite(x.progressPct)?'<br><progress max="100" value="'+Math.max(0,Math.min(100,x.progressPct))+'" aria-label="Progresso observado da meta"></progress>':'')+'</td><td>'+f(x.expectedToDate,m)+'</td><td>'+f(x.requiredPerDay,m)+'</td><td>'+f(x.linearProjection,m)+'</td><td>'+esc(GOAL_STATUS[x.status]||x.status)+'<br><small>'+esc(x.evidenceId||'')+' '+esc(x.capturedAt||'')+'</small></td><td><button class="btn" data-act="goals-edit"'+attrs+' data-goal="'+esc(JSON.stringify(g))+'">Editar</button> <button class="btn" data-act="goals-remove"'+attrs+'>Revogar</button></td></tr>';
  }),'Nenhuma meta cadastrada.'));
  return policy+edit+body+historyCard;
 }
@@ -2228,7 +2371,7 @@ async function viewGrowthOpportunities() {
     +(growthEnabled(policy,'financial',3)?card('Priorização financeira — cenário histórico', '<p class="muted small">Até 100 resultados ordenados por lucro histórico projetado sobre GMV adicional no cenário configurado. A receita líquida deve coincidir com um registro único do mesmo anúncio e período; todos os custos devem estar confirmados. A proporção histórica inclui custos registrados e Ads históricos, não comprova margem incremental futura. Não desconta o custo extra da ação; valores negativos são preservados. Não autoriza investimento.</p>'+financialRows+tableFinancialNote()):'')
     +(growthEnabled(policy,'simulator',3)?card('Simulador por anúncio',scenarios+'<p class="muted small">Exibindo '+num(shown.length)+' de '+num(scenarioRows.length)+' alternativas. Tráfego e conversão são alternativas, não aditivas.</p>')
     +card('Simulação de contribuição incremental', shown.length?'<div class="form-grid"><label>Cenário<select id="growth-scenario" data-revision="'+esc(result?.policy?.revision||'')+'">'+option+'</select></label><label>Margem incremental estimada (%)<input id="growth-margin" type="number" min="-100" max="100" step="0.01" placeholder="Informe sua premissa"></label><label>Custo adicional da ação (R$)<input id="growth-cost" type="number" min="0" step="0.01" placeholder="Informe inclusive zero"></label></div><button class="btn" data-act="growth-evaluate">Calcular contribuição simulada</button><div id="growth-evaluation" aria-live="polite"></div><p class="muted small">Margem informada deve descontar custos variáveis incrementais, taxas, frete, tributos e devoluções; não duplicar custo da ação. Sem premissas, não estimar contribuição. Estoque deve ser revalidado antes de executar.</p>':'<p>Sem cenários para simular.</p>'):'')
-    +(growthEnabled(policy,'funnel',1)?card('Raio-X do funil observado',funnel+'<p class="muted small">Até 100 anúncios. Impressões orgânicas e pagas e adições ao carrinho são exibidas separadamente apenas com evidência explícita do anúncio. Não somar impressões, inferir usuários únicos ou abandono. Impressões totais e checkout iniciado exigem rótulos específicos do anúncio; ausência permanece indisponível.</p>'):'');
+    +(growthEnabled(policy,'funnel',1)?card('Raio-X do funil observado',funnel+eligible.slice(0,10).map(renderObservedFunnel).join('')+'<p class="muted small">Até 100 anúncios. Impressões orgânicas e pagas e adições ao carrinho são exibidas separadamente apenas com evidência explícita do anúncio. Não somar impressões, inferir usuários únicos ou abandono. Impressões totais e checkout iniciado exigem rótulos específicos do anúncio; ausência permanece indisponível.</p>'):'');
 }
 
 const VIEWS = {
@@ -2301,12 +2444,36 @@ const NAV_GROUPS = [
   ['Automação e sistema', ['agents', 'observedLearning', 'controlCenter', 'systemHealth', 'prestart', 'media', 'users', 'admin']],
 ];
 
+
+function workspaceGroups() {
+  const seen = new Set();
+  const groups = [['Painel', PRIMARY_VIEWS], ...NAV_GROUPS].map(([label, keys]) => [label, keys.filter(key => {
+    if (!Object.hasOwn(VIEWS, key) || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  })]);
+  const remaining = Object.keys(VIEWS).filter(key => !seen.has(key));
+  if (remaining.length) groups.push(['Outros módulos', remaining]);
+  return groups.filter(([, keys]) => keys.length);
+}
+
+function renderWorkspaceDirectory() {
+  const groups = workspaceGroups().map(([label, keys]) => [label, keys.filter(key => key !== 'exec')]).filter(([, keys]) => keys.length);
+  const count = groups.reduce((sum, [, keys]) => sum + keys.length, 0);
+  const cards = groups.map(([label, keys]) => `<details class="workspace-group">
+    <summary><span>${esc(label)}</span><span class="workspace-count">${keys.length} módulos</span></summary>
+    <div class="workspace-grid">${keys.map(key => `<button type="button" class="exec-shortcut workspace-module" data-act="nav" data-view="${esc(key)}"><span class="exec-metric-icon blue" aria-hidden="true">${esc(VIEWS[key].icon)}</span><span><strong>${esc(VIEWS[key].label)}</strong><small>Abrir módulo</small></span><span class="exec-shortcut-arrow" aria-hidden="true">→</span></button>`).join('')}</div>
+  </details>`).join('');
+  return `<section class="card workspace-directory" aria-labelledby="workspace-directory-title">
+    <header><div><h2 id="workspace-directory-title">Todos os módulos</h2><p class="muted small">${count} telas disponíveis na navegação · expanda uma categoria para explorar.</p></div></header>
+    <div class="workspace-groups">${cards}</div>
+  </section>`;
+}
+
 function renderNav() {
   const nav = $('#nav');
   const openGroups = new Set(Array.from(nav.querySelectorAll('details[open]'), group => group.dataset.group));
-  const grouped = new Set([...PRIMARY_VIEWS, ...NAV_GROUPS.flatMap(([, keys]) => keys)]);
-  const ungrouped = Object.keys(VIEWS).filter(key => !grouped.has(key));
-  const groups = ungrouped.length ? [...NAV_GROUPS, ['Outros módulos', ungrouped]] : NAV_GROUPS;
+  const groups = workspaceGroups().slice(1);
   const item = key => {
     const view = VIEWS[key];
     const active = state.view === key;
@@ -2351,6 +2518,341 @@ function filterNav() {
   $('#nav-result-items').replaceChildren(...matches.map(button => button.cloneNode(true)));
 }
 
+
+const DASH_WIDGETS = {
+  history: ['Evolução e cobertura', '.exec-columns'],
+  shortcuts: ['Atalhos operacionais', '[aria-labelledby="exec-workspace-title"]'],
+  extra: ['Mais indicadores', '.exec-details'],
+  missions: ['Missões do dia', '#exec-missions'],
+  alerts: ['Alertas', '#exec-alerts'],
+  financial: ['Lucro realizado', '#exec-financial'],
+  diagnostics: ['Diagnósticos automáticos', '[data-exec-widget="diagnostics"]'],
+  forecast: ['Previsão de tendência', '[data-exec-widget="forecast"]'],
+};
+const DASH_PRESETS = {
+  executive: ['history','shortcuts','extra','missions','alerts','diagnostics','financial','forecast'],
+  finance: ['financial','extra','history','diagnostics','alerts','missions','forecast','shortcuts'],
+  marketing: ['diagnostics','history','forecast','extra','missions','alerts','shortcuts','financial'],
+  operation: ['missions','alerts','shortcuts','history','extra','diagnostics','financial','forecast'],
+  marketplace: ['shortcuts','diagnostics','history','alerts','extra','missions','financial','forecast'],
+  stock: ['alerts','missions','extra','shortcuts','history','diagnostics','forecast','financial'],
+  ai: ['diagnostics','missions','alerts','shortcuts','history','forecast','extra','financial'],
+  technical: ['alerts','shortcuts','diagnostics','missions','history','extra','financial','forecast'],
+  commercial: ['history','forecast','diagnostics','financial','extra','alerts','missions','shortcuts'],
+  monitoring: ['alerts','diagnostics','missions','forecast','history','extra','shortcuts','financial'],
+};
+function normalizeLayoutFilters(raw){
+  return {marketplace:['mercado_livre','shopee','amazon'].includes(raw?.marketplace)?raw.marketplace:'',days:[1,7,30,90,365].includes(raw?.days)?raw.days:30,listingId:typeof raw?.listingId==='string'?raw.listingId.slice(0,200):'',skuId:typeof raw?.skuId==='string'?raw.skuId.slice(0,200):'',comparisonDays:raw?.comparisonDays===30?30:7};
+}
+function normalizeSavedLayouts(raw) {
+  if(!Array.isArray(raw))return [];
+  const result=[],names=new Set(),known=Object.keys(DASH_WIDGETS);
+  const list=value=>Array.isArray(value)?[...new Set(value.filter(key=>known.includes(key)))]:[];
+  for(const layout of raw){
+    const name=typeof layout?.name==='string'?layout.name.trim().slice(0,60):'';
+    if(!name||names.has(name.toLocaleLowerCase('pt-BR')))continue;
+    const order=list(layout.order);
+    result.push({name,order:[...order,...known.filter(key=>!order.includes(key))],hidden:list(layout.hidden),compact:list(layout.compact),...(['light','dark','auto'].includes(layout.theme)?{theme:layout.theme}:{}),...(['indigo','teal','violet','blue'].includes(layout.accent)?{accent:layout.accent}:{}),...(layout.filters&&typeof layout.filters==='object'?{filters:normalizeLayoutFilters(layout.filters)}:{}),...(layout.accountId===null||typeof layout.accountId==='string'&&layout.accountId.length>0&&layout.accountId.length<=200?{accountId:layout.accountId}:{})});
+    names.add(name.toLocaleLowerCase('pt-BR'));
+    if(result.length===12)break;
+  }
+  return result;
+}
+function normalizeDashboardPrefs(raw) {
+  const known = Object.keys(DASH_WIDGETS);
+  const list = value => Array.isArray(value) ? [...new Set(value.filter(key => known.includes(key)))] : [];
+  const order = list(raw?.order);
+  return { theme: ['light','dark','auto'].includes(raw?.theme) ? raw.theme : 'light',
+    order: [...order, ...DASH_PRESETS.executive.filter(key => !order.includes(key))],
+    hidden: list(raw?.hidden), compact: list(raw?.compact),
+    accent:['indigo','teal','violet','blue'].includes(raw?.accent)?raw.accent:'indigo',
+    layouts:normalizeSavedLayouts(raw?.layouts),
+    favorites: Array.isArray(raw?.favorites) ? [...new Set(raw.favorites.filter(key => typeof key === 'string' && /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(key)))].slice(0,57) : [] };
+}
+function moveDashboardWidget(order, from, to) {
+  if (!order.includes(from) || !order.includes(to) || from === to) return [...order];
+  const next = order.filter(key => key !== from);
+  next.splice(order.indexOf(to), 0, from);
+  return next;
+}
+let recentViews = [];
+let dashboardPrefs = normalizeDashboardPrefs(null);
+let dashboardPrefsAvailable = false, dashboardPrefsDirty = false;
+function applyDashboardTheme() {
+  document.documentElement.dataset.lordTheme=dashboardPrefs.theme;
+  document.documentElement.dataset.lordAccent=dashboardPrefs.accent;
+}
+function mountDashboardWorkspace(host) {
+  const executive = host.querySelector('.executive');
+  const directory = executive?.querySelector('.workspace-directory');
+  if (!executive || !directory) return;
+  const widgets = new Map(Object.entries(DASH_WIDGETS).map(([key, [, selector]]) => [key, executive.querySelector(selector)]).filter(([, node]) => node));
+  const toolbar = document.createElement('section');
+  toolbar.className = 'card lord-customizer';
+  toolbar.innerHTML = `<header><div><h2>Seu painel</h2><p class="muted small">Organize os módulos sem perder acesso aos dados.</p></div><button type="button" class="btn" data-custom="open" aria-expanded="false">Personalizar</button></header>
+    <div class="lord-custom-body" hidden><div class="form-row"><label>Perfil<select data-custom="preset"><option value="">Escolher modelo</option><option value="executive">Executivo</option><option value="finance">Financeiro</option><option value="marketing">Marketing</option><option value="operation">Operacional</option><option value="marketplace">Marketplace</option><option value="stock">Estoque</option><option value="ai">Inteligência artificial</option><option value="technical">Técnico</option><option value="commercial">Comercial</option><option value="monitoring">Monitoramento</option></select></label><label>Tema<select data-custom="theme"><option value="light">Claro</option><option value="dark">Escuro</option><option value="auto">Sistema</option></select></label><label>Cor de destaque<select data-custom="accent"><option value="indigo">Índigo</option><option value="teal">Verde petróleo</option><option value="violet">Violeta</option><option value="blue">Azul</option></select></label></div>
+    <div class="lord-layout-library"><h3>Meus layouts</h3><div class="form-row"><label>Nome do layout<input maxlength="60" data-custom="layout-name" placeholder="Ex.: Revisão semanal"></label><button type="button" class="btn" data-custom="layout-store">Guardar layout atual</button></div><div class="form-row"><label>Layouts guardados<select data-custom="layout-choice"><option value="">Selecione</option></select></label><button type="button" class="btn" data-custom="layout-load">Aplicar</button><button type="button" class="btn ghost" data-custom="layout-delete">Excluir</button></div><p class="muted small">Até 12 layouts por usuário. Use Salvar preferências para persistir as alterações.</p></div>
+    <div class="lord-custom-list"></div><div class="actions"><button type="button" class="btn primary" data-custom="save">Salvar preferências</button><button type="button" class="btn" data-custom="reset">Restaurar padrão</button></div><p class="muted small" data-custom="status" role="status"></p></div>`;
+  executive.insertBefore(toolbar, executive.querySelector('.exec-columns') || directory);
+  const grid = document.createElement('div'); grid.className = 'lord-widget-grid';
+  executive.insertBefore(grid, directory);
+  const find = key => toolbar.querySelector('[data-custom="'+key+'"]');
+  const body = toolbar.querySelector('.lord-custom-body'), list = toolbar.querySelector('.lord-custom-list');
+  const status = find('status'), save = find('save'), theme = find('theme'), preset = find('preset');
+  const accent=find('accent'),layoutChoice=find('layout-choice'),layoutName=find('layout-name');
+  const shells = new Map(); let saving = false, dragging = '';
+  const quick = document.createElement('section'); quick.className = 'card lord-quick';
+  executive.insertBefore(quick, toolbar);
+  const favorites = new Map();
+  for (const nav of directory.querySelectorAll('.workspace-module')) {
+    const key = nav.dataset.view;
+    if (!Object.hasOwn(VIEWS,key)) continue;
+    const wrap = document.createElement('div'); wrap.className = 'lord-module-wrap';
+    nav.replaceWith(wrap); wrap.append(nav);
+    const star = document.createElement('button'); star.type = 'button'; star.className = 'btn lord-star';
+    star.setAttribute('aria-label','Favoritar '+VIEWS[key].label); star.title = 'Adicionar ou remover favorito'; wrap.append(star); favorites.set(key,star);
+    star.addEventListener('click', () => {
+      dashboardPrefs.favorites = dashboardPrefs.favorites.includes(key) ? dashboardPrefs.favorites.filter(k => k !== key) : [...dashboardPrefs.favorites,key];
+      changed(false); body.hidden = false; find('open').setAttribute('aria-expanded','true');
+    });
+  }
+  function renderQuick() {
+    const links = keys => keys.filter(k => Object.hasOwn(VIEWS,k) && k !== 'exec').map(k => `<button type="button" class="btn" data-act="nav" data-view="${esc(k)}">${esc(VIEWS[k].label)}</button>`).join('');
+    quick.innerHTML = `<header><h2>Acesso rápido</h2></header><div class="card-body"><strong>Favoritos</strong><div class="actions">${links(dashboardPrefs.favorites) || '<span class="muted small">Marque a estrela ao lado de um módulo no catálogo.</span>'}</div><strong>Recentes nesta sessão</strong><div class="actions">${links(recentViews) || '<span class="muted small">Nenhum módulo visitado ainda.</span>'}</div></div>`;
+    for (const [key,star] of favorites) { const on = dashboardPrefs.favorites.includes(key); star.textContent = on ? '★' : '☆'; star.setAttribute('aria-pressed',String(on)); }
+  }
+  for (const [key, widget] of widgets) {
+    const shell = document.createElement('div'); shell.className = 'lord-widget'; shell.dataset.widget = key;
+    shell.append(widget); shells.set(key, shell);
+  }
+  function sync() {
+    for (const key of dashboardPrefs.order) {
+      const shell = shells.get(key); if (!shell) continue;
+      shell.hidden = dashboardPrefs.hidden.includes(key);
+      shell.classList.toggle('compact', dashboardPrefs.compact.includes(key)); grid.append(shell);
+    }
+    theme.value = dashboardPrefs.theme; accent.value=dashboardPrefs.accent;
+    const selected=layoutChoice.value;
+    layoutChoice.replaceChildren(...[['','Selecione'],...dashboardPrefs.layouts.map(l=>[l.name,l.name])].map(([value,label])=>{const option=document.createElement('option');option.value=value;option.textContent=label;return option;}));
+    if(dashboardPrefs.layouts.some(l=>l.name===selected))layoutChoice.value=selected;
+    find('layout-load').disabled=find('layout-delete').disabled=!layoutChoice.value;
+    applyDashboardTheme(); renderQuick();
+    save.disabled = saving || !dashboardPrefsAvailable || !dashboardPrefsDirty;
+    status.textContent = !dashboardPrefsAvailable ? 'Preferências temporárias: armazenamento por usuário indisponível.' : dashboardPrefsDirty ? 'Alterações ainda não salvas.' : 'Preferências carregadas.';
+  }
+  function renderControls(focusKey, action) {
+    list.innerHTML = dashboardPrefs.order.map((key, index) => `<div class="lord-custom-row" data-widget-key="${key}">
+      <span class="lord-drag" draggable="true" title="Arraste para reorganizar" aria-hidden="true">⠿</span><strong>${esc(DASH_WIDGETS[key][0])}</strong>
+      <label class="chk"><input type="checkbox" data-pref="visible" ${dashboardPrefs.hidden.includes(key) ? '' : 'checked'}> Visível</label>
+      <label class="chk"><input type="checkbox" data-pref="compact" ${dashboardPrefs.compact.includes(key) ? 'checked' : ''}> Compacto</label>
+      <button type="button" class="btn tiny" data-move="up" aria-label="Subir ${esc(DASH_WIDGETS[key][0])}" ${index === 0 ? 'disabled' : ''}>↑</button><button type="button" class="btn tiny" data-move="down" aria-label="Descer ${esc(DASH_WIDGETS[key][0])}" ${index === dashboardPrefs.order.length-1 ? 'disabled' : ''}>↓</button></div>`).join('');
+    if (focusKey && action) {
+      const row = Array.from(list.children).find(el => el.dataset.widgetKey === focusKey);
+      const button = row?.querySelector('[data-move="'+action+'"]');
+      if (button && !button.disabled) button.focus(); else row?.querySelector('[data-move]:not(:disabled)')?.focus();
+    }
+  }
+  function changed(refresh = true) { dashboardPrefsDirty = true; sync(); if (refresh) renderControls(); }
+  find('open').addEventListener('click', event => { body.hidden = !body.hidden; event.currentTarget.setAttribute('aria-expanded', String(!body.hidden)); });
+  theme.addEventListener('change', () => { dashboardPrefs.theme = theme.value; changed(false); });
+  accent.addEventListener('change',()=>{dashboardPrefs.accent=accent.value;changed(false);});
+  layoutChoice.addEventListener('change',()=>{find('layout-load').disabled=find('layout-delete').disabled=!layoutChoice.value;});
+  find('layout-store').addEventListener('click',()=>{
+    const name=layoutName.value.trim();
+    if(!name||name.length>60){toast('Informe um nome de até 60 caracteres.','bad');return;}
+    const previous=dashboardPrefs.layouts.find(l=>l.name.toLocaleLowerCase('pt-BR')===name.toLocaleLowerCase('pt-BR'));
+    if(previous&&!confirm('Substituir o layout '+previous.name+'?'))return;
+    if(!previous&&dashboardPrefs.layouts.length>=12){toast('Limite de 12 layouts atingido.','bad');return;}
+    dashboardPrefs.layouts=normalizeSavedLayouts([...dashboardPrefs.layouts.filter(l=>l!==previous),{name,order:dashboardPrefs.order,hidden:dashboardPrefs.hidden,compact:dashboardPrefs.compact,theme:dashboardPrefs.theme,accent:dashboardPrefs.accent,filters:normalizeLayoutFilters(state.execFilters),accountId:state.accountId||null}]);
+    changed(false);layoutChoice.value=name;find('layout-load').disabled=find('layout-delete').disabled=false;layoutName.value='';
+  });
+  find('layout-load').addEventListener('click',async()=>{
+    const selected=dashboardPrefs.layouts.find(l=>l.name===layoutChoice.value);if(!selected)return;
+    if(selected.accountId&&!(state.activeAccounts||[]).some(account=>account.id===selected.accountId)){toast('A loja deste layout não está ativa. Nenhum filtro foi alterado.','bad');return;}
+    const accountChanged=!!selected.accountId&&selected.accountId!==state.accountId;
+    const filterChanged=!!selected.filters&&JSON.stringify(normalizeLayoutFilters(state.execFilters))!==JSON.stringify(selected.filters);
+    for(const key of ['order','hidden','compact'])dashboardPrefs[key]=[...selected[key]];
+    if(selected.theme)dashboardPrefs.theme=selected.theme;
+    if(selected.accent)dashboardPrefs.accent=selected.accent;
+    if(accountChanged){selectAccount(selected.accountId);const account=$('#account');if(account)account.value=selected.accountId;}
+    if(selected.filters)state.execFilters={...selected.filters};
+    changed();
+    if(accountChanged||filterChanged){await renderView();const open=$('[data-custom="open"]');if(open?.getAttribute('aria-expanded')==='false')open.click();}
+  });
+  find('layout-delete').addEventListener('click',()=>{
+    const name=layoutChoice.value;if(!name||!confirm('Excluir o layout '+name+'?'))return;
+    dashboardPrefs.layouts=dashboardPrefs.layouts.filter(l=>l.name!==name);changed(false);
+  });
+  preset.addEventListener('change', () => {
+    if (!Object.hasOwn(DASH_PRESETS,preset.value)) return;
+    dashboardPrefs.order = [...DASH_PRESETS[preset.value]]; dashboardPrefs.hidden = []; dashboardPrefs.compact = []; changed(); preset.value = '';
+  });
+  list.addEventListener('change', event => {
+    const input = event.target, key = input.closest('[data-widget-key]')?.dataset.widgetKey;
+    if (!key || !Object.hasOwn(DASH_WIDGETS,key)) return;
+    const field = input.dataset.pref === 'visible' ? 'hidden' : input.dataset.pref === 'compact' ? 'compact' : '';
+    if (!field) return;
+    const include = field === 'hidden' ? !input.checked : input.checked;
+    dashboardPrefs[field] = dashboardPrefs[field].filter(value => value !== key);
+    if (include) dashboardPrefs[field].push(key); changed(false);
+  });
+  list.addEventListener('click', event => {
+    const button = event.target.closest('[data-move]'); if (!button || button.disabled) return;
+    const key = button.closest('[data-widget-key]').dataset.widgetKey;
+    const target = dashboardPrefs.order[dashboardPrefs.order.indexOf(key) + (button.dataset.move === 'up' ? -1 : 1)];
+    if (!target) return;
+    dashboardPrefs.order = moveDashboardWidget(dashboardPrefs.order,key,target); changed(false); renderControls(key,button.dataset.move);
+  });
+  list.addEventListener('dragstart', event => {
+    const handle = event.target.closest('.lord-drag'); if (!handle || !event.dataTransfer) return;
+    dragging = handle.closest('[data-widget-key]').dataset.widgetKey;
+    event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain',dragging);
+  });
+  list.addEventListener('dragover', event => { if (dragging && event.target.closest('[data-widget-key]')) event.preventDefault(); });
+  list.addEventListener('drop', event => {
+    if (!dragging) return; event.preventDefault();
+    dashboardPrefs.order = moveDashboardWidget(dashboardPrefs.order,dragging,event.target.closest('[data-widget-key]')?.dataset.widgetKey);
+    dragging = ''; changed();
+  });
+  list.addEventListener('dragend', () => { dragging = ''; });
+  find('reset').addEventListener('click', () => { dashboardPrefs = normalizeDashboardPrefs({layouts:dashboardPrefs.layouts}); changed(); });
+  save.addEventListener('click', async () => {
+    const submitted = normalizeDashboardPrefs(dashboardPrefs); saving = true; sync();
+    try { await api('ui.preferences.set',submitted); dashboardPrefsDirty = JSON.stringify(submitted) !== JSON.stringify(dashboardPrefs); toast('Preferências salvas para o usuário.'); }
+    catch (error) { toast('Não foi possível salvar: '+error.message,'bad'); }
+    finally { saving = false; sync(); }
+  });
+  executive.addEventListener('click', event => {
+    const href = event.target.closest('a[href^="#exec-"]')?.getAttribute('href');
+    if (!href) return;
+    const target = document.getElementById(href.slice(1));
+    const shell = target?.closest('.lord-widget');
+    if (!shell?.hidden) return;
+    dashboardPrefs.hidden = dashboardPrefs.hidden.filter(key => key !== shell.dataset.widget);
+    changed(); // explícita navegação restaura a visibilidade; salvar continua opcional
+  });
+  sync(); renderControls();
+}
+
+
+
+function recommendationImpactRange(raw) {
+  try {const v=typeof raw==='string'?JSON.parse(raw):raw;return v?.unit==='BRL_PER_PERIOD'&&Number.isSafeInteger(v.lowCents)&&Number.isSafeInteger(v.highCents)&&v.highCents>=v.lowCents?v:null;}catch{return null;}
+}
+function recommendationEvidence(raw) {
+  try {const v=typeof raw==='string'?JSON.parse(raw):raw;return Array.isArray(v)?v.slice(0,30):[];}catch{return [];}
+}
+const OPPORTUNITY_LEVELS={LOW:'Baixa',MEDIUM:'Média',HIGH:'Alta'};
+const OPPORTUNITY_DIMENSIONS={priority:'Prioridade',urgency:'Urgência',complexity:'Complexidade',risk:'Risco avaliado',effort:'Esforço'};
+function opportunityClassification(row){
+  let raw=row?.classification_json;
+  try{if(typeof raw==='string')raw=JSON.parse(raw);}catch{raw=null;}
+  const result={};
+  for(const key of Object.keys(OPPORTUNITY_DIMENSIONS))result[key]=Object.hasOwn(OPPORTUNITY_LEVELS,raw?.[key])?raw[key]:null;
+  result.category=typeof raw?.category==='string'&&raw.category.trim()?raw.category.trim().slice(0,80):null;
+  return result;
+}
+function opportunityClassificationMarkup(r){
+  const c=opportunityClassification(r);
+  return `<details><summary>Classificação pessoal</summary><p class="muted small">Avaliação manual por usuário. Ausência de classificação não significa risco baixo. Categoria do agente: ${esc(r.agent_key||'—')}</p><div class="form-grid" data-opp-classification="${esc(r.id)}">${Object.entries(OPPORTUNITY_DIMENSIONS).map(([key,label])=>`<label>${esc(label)}<select data-opp-field="${key}"><option value="">Não avaliada</option>${Object.entries(OPPORTUNITY_LEVELS).map(([value,name])=>`<option value="${value}" ${c[key]===value?'selected':''}>${name}</option>`).join('')}</select></label>`).join('')}<label>Categoria<input maxlength="80" data-opp-field="category" value="${esc(c.category||'')}"></label><button type="button" class="btn" data-act="opportunity-classify" data-id="${esc(r.id)}" data-account="${esc(r.account_id||'')}">Salvar classificação</button><button type="button" class="btn secondary" data-opp-discard>Descartar alterações</button></div></details>`;
+}
+function filterOpportunities(rows,order,status,query,minConfidence) {
+  const confidence=r=>typeof r.confidence==='number'&&Number.isFinite(r.confidence)&&r.confidence>=0&&r.confidence<=1?r.confidence:null;
+  const q=String(query||'').trim().toLocaleLowerCase('pt-BR');
+  const list=rows.filter(r=>(status==='all'||r.status===status)&&(!q||[r.diagnosis,r.action_proposed,r.listing_id,r.risk,r.agent_key,opportunityClassification(r).category].some(v=>String(v||'').toLocaleLowerCase('pt-BR').includes(q)))&&(!minConfidence||(confidence(r)!==null&&confidence(r)>=minConfidence)));
+  if(order==='confidence')list.sort((a,b)=>(confidence(b)??-1)-(confidence(a)??-1));
+  else if(order==='impact')list.sort((a,b)=>(recommendationImpactRange(b.impact_range_json)?.highCents??-Infinity)-(recommendationImpactRange(a.impact_range_json)?.highCents??-Infinity));
+  else if(Object.hasOwn(OPPORTUNITY_DIMENSIONS,order)){
+    const rank={LOW:1,MEDIUM:2,HIGH:3};
+    list.sort((a,b)=>(rank[opportunityClassification(b)[order]]??0)-(rank[opportunityClassification(a)[order]]??0));
+  }else if(order==='category')list.sort((a,b)=>{const x=opportunityClassification(a).category||a.agent_key,y=opportunityClassification(b).category||b.agent_key;return x&&y?String(x).localeCompare(String(y),'pt-BR'):x?-1:y?1:0;});
+  else list.sort((a,b)=>String(b.created_at||'').localeCompare(String(a.created_at||'')));
+  return list;
+}
+function renderOpportunityPreview(rows, order = 'recent', status = 'all',query='',minConfidence=0,limit=6) {
+  if (!Array.isArray(rows)) return '<p class="muted">Consulta indisponível. Nenhum resultado foi inferido.</p>';
+  const confidence = r => typeof r.confidence === 'number' && Number.isFinite(r.confidence) && r.confidence >= 0 && r.confidence <= 1 ? r.confidence : null;
+  const list = filterOpportunities(rows,order,status,query,minConfidence);
+  if(!list.length)return '<p class="muted">Nenhuma recomendação registrada para este filtro.</p>';
+  return '<p class="muted small">'+num(Math.min(limit,list.length))+' de '+num(list.length)+' recomendações filtradas</p><div class="lord-opportunity-list">'+list.slice(0,limit).map(r=>`<article class="lord-opportunity"><div class="lord-opportunity-top"><span class="lord-opportunity-tag">${esc(r.status||'Estado não informado')}</span><span class="muted small">${esc(dt(r.created_at))}</span></div><h3>${esc(r.diagnosis||'Diagnóstico não informado')}</h3><p>${esc(r.action_proposed||'Ação não informada')}</p><div class="lord-opportunity-meta"><span>Confiança informada: <strong>${confidence(r)===null?'—':esc(pct(confidence(r)*100))}</strong></span><span>Impacto informado: ${esc(reportedImpact(r.impact_range_json))}</span></div><details><summary>Risco e critérios de verificação</summary><p><strong>Risco:</strong> ${esc(r.risk||'Não informado')}</p><p><strong>Validação:</strong> ${esc(r.verification_criteria||'Não informada')}</p><p class="muted small">A estimativa não representa resultado realizado.</p><p><strong>Evidências registradas:</strong></p><pre class="json">${esc(JSON.stringify(recommendationEvidence(r.evidence_json),null,2))}</pre></details>${r.id?opportunityClassificationMarkup(r):''}${r.id?'<div class="actions"><button type="button" class="btn tiny" data-act="agent-feedback" data-id="'+esc(r.id)+'" data-decision="ACEITO">Aceitar</button><button type="button" class="btn tiny" data-act="agent-feedback" data-id="'+esc(r.id)+'" data-decision="ADIADO">Adiar</button><button type="button" class="btn tiny ghost" data-act="agent-feedback" data-id="'+esc(r.id)+'" data-decision="REJEITADO">Rejeitar</button></div>':''}</article>`).join('')+'</div>';
+}
+function mountOpportunityPreview(panel, result) {
+  const section=panel.querySelector('.lord-opportunities');
+  if(!section)return;
+  const order=section.querySelector('[data-opp-order]'),status=section.querySelector('[data-opp-status]'),output=section.querySelector('[data-opp-results]');
+  const rows=Array.isArray(result.value)?result.value:null;
+  const query=section.querySelector('[data-opp-query]'),confidence=section.querySelector('[data-opp-confidence]'),limit=section.querySelector('[data-opp-limit]');
+  const current=status.value;
+  const values=rows?[...new Set(rows.map(r=>r.status).filter(s=>typeof s==='string'&&s))].sort():[];
+  status.replaceChildren(...[['all','Todos os estados'],...values.filter(s=>s!=='all').map(s=>[s,s])].map(([v,label])=>{const option=document.createElement('option');option.value=v;option.textContent=label;return option;}));
+  if(values.includes(current))status.value=current;
+  const drafts=output._classificationDrafts||new Map();
+  output._classificationDrafts=drafts;
+  const readForm=form=>Object.fromEntries([...form.querySelectorAll('[data-opp-field]')].map(el=>[el.dataset.oppField,el.value]));
+  const syncDirty=()=>{if(drafts.size)output.dataset.dirty='true';else delete output.dataset.dirty;};
+  function render(){
+    output.innerHTML=result.error?'<p class="muted" role="status">'+esc(result.error)+'</p>':renderOpportunityPreview(rows,order.value,status.value,query.value,Number(confidence.value),Number(limit.value));
+    for(const form of output.querySelectorAll('[data-opp-classification]')){
+      const draft=drafts.get(form.dataset.oppClassification);
+      if(draft){for(const el of form.querySelectorAll('[data-opp-field]'))el.value=draft[el.dataset.oppField]||'';form.closest('details').open=true;}
+    }
+    if(drafts.size){const note=document.createElement('p');note.className='muted small';note.setAttribute('role','status');note.textContent=drafts.size+' classificação(ões) com alterações não salvas nesta tela.';output.prepend(note);}
+    syncDirty();applyAgentActionPermissions(output);
+  }
+  output._classificationSaved=(id,classification)=>{
+    const row=rows?.find(r=>String(r.id)===String(id));
+    if(row)row.classification_json=JSON.stringify(classification);
+    const draft=drafts.get(String(id));
+    if(!draft||Object.keys(classification).every(k=>(draft[k]?.trim()||null)===classification[k]))drafts.delete(String(id));
+    render();
+  };
+  order.onchange=render;status.onchange=render;query.oninput=render;confidence.onchange=render;limit.onchange=render;
+  output.oninput=event=>{const form=event.target.closest('[data-opp-classification]');if(form){drafts.set(form.dataset.oppClassification,readForm(form));syncDirty();}};
+  output.onclick=event=>{const discard=event.target.closest('[data-opp-discard]');if(discard){const form=discard.closest('[data-opp-classification]');if(form){drafts.delete(form.dataset.oppClassification);render();}}};
+  render();
+}
+
+function executivePulseMarkup() {
+  return `<section class="card lord-pulse" aria-labelledby="lord-pulse-title"><header><div><h2 id="lord-pulse-title">Central de comando</h2><p class="muted small">Dados operacionais locais · atualização a cada 60 s com o painel aberto.</p></div><button class="btn" type="button" data-pulse-refresh>Atualizar</button></header><div class="lord-pulse-grid" aria-busy="true"><p class="muted" role="status">Consultando fontes…</p></div><p class="lord-pulse-caption muted small" role="status"></p><div class="lord-opportunities"><header><div><h3>Central de oportunidades</h3><p class="muted small">Até 100 recomendações registradas; confira evidências e resultados antes de agir.</p></div><div class="actions"><button type="button" class="btn" data-act="nav" data-view="agents">Revisar recomendações</button><button type="button" class="btn primary" data-act="nav" data-view="growthOpportunities">Análise de crescimento</button></div></header><div class="lord-opp-filters"><label>Ordenação<select data-opp-order><option value="recent">Mais recentes</option><option value="confidence">Confiança informada</option><option value="impact">Maior impacto estimado</option><option value="priority">Prioridade</option><option value="urgency">Urgência</option><option value="complexity">Complexidade</option><option value="risk">Risco avaliado</option><option value="effort">Esforço</option><option value="category">Categoria</option></select></label><label>Estado<select data-opp-status><option value="all">Todos os estados</option></select></label><label>Busca<input data-opp-query type="search" placeholder="Diagnóstico, anúncio ou risco"></label><label>Confiança mínima<select data-opp-confidence><option value="0">Todas</option><option value=".5">50%</option><option value=".8">80%</option></select></label><label>Exibir<select data-opp-limit><option value="6">6</option><option value="20">20</option><option value="100">100</option></select></label></div><div data-opp-results aria-live="polite"><p class="muted">Consultando recomendações…</p></div></div></section>`;
+}
+async function refreshExecutivePulse(host) {
+  const panel = host?.querySelector('.lord-pulse');
+  if (!panel || panel.dataset.loading === 'true' || !panel.isConnected) return;
+  const accountId = state.accountId;
+  const sessionAtStart = state.token;
+  const scope = accountId ? {accountId} : {};
+  const grid = panel.querySelector('.lord-pulse-grid'), button = panel.querySelector('[data-pulse-refresh]');
+  const caption = panel.querySelector('.lord-pulse-caption');
+  panel.dataset.loading = 'true'; grid.setAttribute('aria-busy','true'); button.disabled = true;
+  const read = promise => Promise.resolve(promise).then(value => ({value}), error => ({error: error.message || 'Consulta indisponível'}));
+  try {
+    const [health,ext,budget,runs,recs,tasks,nav] = await Promise.all([
+      read(api('control.health.get',{integrity:false})), read(prestartRoute('/api/prestart/extension')),
+      read(api('agent.budget',scope)), read(api('agent.runs',scope)),
+      read(api('agent.recommendations',{...scope,limit:100})), read(api('task.list',{...scope,summaryOnly:true})),
+      accountId ? read(api('navigation.summary',scope)) : Promise.resolve({error:'Selecione uma loja verificada'}),
+    ]);
+    if (!panel.isConnected || state.view !== 'exec' || state.accountId !== accountId || state.token !== sessionAtStart) return;
+    const count = (row, filter) => Array.isArray(row?.value) ? num(filter ? row.value.filter(filter).length : row.value.length) : '—';
+    const items = [
+      ['Saúde do sistema',({NO_DETECTED_ISSUES:'Sem alertas locais',WARNING:'Atenção',CRITICAL:'Crítico'})[health.value?.overall] || '—',health.error || 'Diagnóstico local, não comprova APIs externas','systemHealth'],
+      ['Extensão',ext.value ? (ext.value.connected === true ? 'Conectada' : ext.value.connected === false ? 'Sem sinal' : '—') : '—',ext.error || ('Último sinal: '+dt(ext.value?.lastSeenAt)),'browserSync'],
+      ['Chamadas Gemini',num(budget.value?.callsToday),budget.error || 'Chamadas registradas nas últimas 24 h','agents'],
+      ['Execuções de IA',count(runs),runs.error || 'Até 100 execuções recentes registradas','agents'],
+      ['Recomendações',count(recs),recs.error || 'Até 100 recomendações recentes, não total histórico','agents'],
+      ['Tarefas em execução',Array.isArray(tasks.value)?num(tasks.value.find(t=>t.status==='RUNNING')?.total??0):'—',tasks.error || 'Estado RUNNING na fila local','tasks'],
+      ['Rotas aprendidas',Array.isArray(nav.value?.routes) ? num(nav.value.routes.length) : '—',nav.error || 'Até 100 rotas registradas da loja','browserSync'],
+    ];
+    grid.innerHTML = items.map(([label,value,detail,view]) => `<button type="button" class="kpi kpi-drill lord-pulse-item" data-act="nav" data-view="${view}"><span class="l">${esc(label)}</span><span class="v">${esc(value)}</span><span class="muted small">${esc(detail)}</span><span class="kpi-hint">Abrir detalhes →</span></button>`).join('');
+    if(!panel.querySelector('[data-opp-classification]:focus-within'))mountOpportunityPreview(panel,recs);
+    caption.textContent = 'Consultado em '+new Date().toLocaleTimeString('pt-BR')+' · '+(accountId ? 'Escopo da loja ativa (saúde e conexão são locais).' : 'Todas as lojas (saúde e conexão são locais).');
+  } catch (error) {
+    if (panel.isConnected) caption.textContent = 'Falha na atualização: '+error.message;
+  } finally {
+    panel.dataset.loading = 'false'; grid.setAttribute('aria-busy','false'); button.disabled = false;
+  }
+}
+
 let viewRenderSequence = 0;
 async function renderView() {
   const generation = ++viewRenderSequence;
@@ -2359,18 +2861,34 @@ async function renderView() {
   const isCurrent = () => generation === viewRenderSequence && selectedView === state.view && selectedAccount === state.accountId;
   const view = VIEWS[state.view] || VIEWS.exec;
   $('#view-title').textContent = view.label;
+  const crumb = $('#lord-breadcrumb');
+  if (crumb?.id === 'lord-breadcrumb') crumb.textContent = 'Lord Analytics / '+(workspaceGroups().find(([,keys])=>keys.includes(selectedView))?.[0]||'Painel');
   const host = $('#view');
+  host.dataset.renderState='loading';
+  host.dataset.renderView=selectedView;
   host.innerHTML = '<div class="loading" role="status">Carregando…</div>';
   try {
     const content = await view.render();
     if (!isCurrent()) return false;
     host.innerHTML = content;
+    if (selectedView === 'exec') {
+      mountDashboardWorkspace(host);
+      const executive = host.querySelector('.executive');
+      if (executive) {
+        const pulse = document.createElement('div'); pulse.innerHTML = executivePulseMarkup();
+        executive.insertBefore(pulse.firstElementChild,executive.querySelector('.lord-quick'));
+        executive.querySelector('[data-pulse-refresh]')?.addEventListener('click',() => refreshExecutivePulse(host));
+        void refreshExecutivePulse(host);
+      }
+    }
     initializeTables(host);
+    applyAgentActionPermissions(host);
     if (state.view === 'competition') await loadRelations();
     if (state.view === 'browserSync') await showBrowserSyncBatch();
+    if(isCurrent())host.dataset.renderState='ready';
     return isCurrent();
   } catch (err) {
-    if (isCurrent()) host.innerHTML = `<div class="empty bad-text">${esc(err.message)}</div>`;
+    if (isCurrent()){host.dataset.renderState='error';host.innerHTML = `<div class="empty bad-text" role="alert">${esc(err.message)}</div>`;}
     return false;
   }
 }
@@ -2482,6 +3000,56 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'lord-competitor-add':async()=>{
+    const root=$('#lord-competitor-register'),accountId=state.accountId;
+    if(!accountId||root?.dataset.account!==accountId)throw Error('Selecione a conta correta');
+    const name=$('#lord-competitor-name').value.trim(),handle=$('#lord-competitor-handle').value.trim();
+    if(!name)throw Error('Informe o nome');
+    const result=await api('competitor.upsert',{accountId,name,...(handle?{handle}:{}),marketplace:$('#lord-competitor-marketplace').value,groupKind:$('#lord-competitor-kind').value});
+    if(result?.ok&&state.accountId===accountId&&state.view==='competition'){toast('Concorrente cadastrado localmente.');await renderView();}
+  },
+  'lord-competitor-history':async d=>{
+    const host=$('#lord-competitor-history'),generation=viewRenderSequence,accountId=state.accountId;
+    if(!accountId||d.account!==accountId||!host)throw Error('Conta alterada');
+    const sequence=String((Number(host.dataset.sequence)||0)+1);host.dataset.sequence=sequence;
+    host.textContent='Consultando histórico…';
+    try{
+      const rows=await api('competitor.timeline',{accountId,competitorId:d.id,limit:100});
+      if(generation!==viewRenderSequence||accountId!==state.accountId||!host.isConnected||host.dataset.sequence!==sequence)return;
+      host.innerHTML=Array.isArray(rows)?table(['Data','Evento','Origem','Hipótese de impacto'],rows.map(row=>`<tr><td>${dt(row.detected_at)}</td><td>${esc(row.kind)}</td><td>${esc(row.source_class)}</td><td>${esc(row.impact_hypothesis||'—')}</td></tr>`),'Nenhum evento registrado para este concorrente.'):'<p>Histórico indisponível.</p>';
+      initializeTables(host);
+    }catch(error){if(host.isConnected&&host.dataset.sequence===sequence&&generation===viewRenderSequence)host.textContent='Falha na consulta: '+error.message;}
+  },
+  'lord-rollback-preview':async d=>{
+    const host=$('#lord-rollback-preview'),generation=viewRenderSequence,accountId=state.accountId;
+    if(!accountId||d.account!==accountId||!host)throw Error('Selecione a conta correta');
+    const sequence=String((Number(host.dataset.sequence)||0)+1);host.dataset.sequence=sequence;
+    host.textContent='Consultando plano…';
+    try{
+      const result=await api('task.rollbackPlan',{taskId:d.id,accountId});
+      if(generation!==viewRenderSequence||accountId!==state.accountId||!host.isConnected||host.dataset.sequence!==sequence)return;
+      if(result?.execution!=='PLAN_ONLY'||!Array.isArray(result.items))throw Error('Plano indisponível');
+      const rows=result.items.filter(row=>row.change_set_id);
+      host.innerHTML=`<section class="lord-plan-preview"><h3>Plano de reversão — somente leitura</h3><p class="muted small">${esc(result.warning)}</p>${table(['Anúncio','Campo','Antes','Depois','Revertido em'],rows.map(row=>`<tr><td>${esc(row.listing_id)}</td><td>${esc(row.field)}</td><td>${esc(row.before_text??'—')}</td><td>${esc(row.after_text??'—')}</td><td>${dt(row.rolled_back_at)}</td></tr>`),'Nenhuma alteração registrada para esta tarefa na conta.')}</section>`;
+      initializeTables(host);host.scrollIntoView({block:'nearest'});
+    }catch(error){if(host.isConnected&&host.dataset.sequence===sequence&&generation===viewRenderSequence)host.textContent='Falha na consulta: '+error.message;}
+  },
+  'history-csv':()=>{
+    const metric=state.historyMetric||'gmvCents';
+    if(!Object.hasOwn(historyMetricConfig(),metric))throw Error('Métrica inválida');
+    const points=validHistoryPoints(sliceHistoryPoints(state.historyPoints,state.historyZoom),metric);
+    if(!points.length)throw Error('Nenhum dado observado para exportar');
+    const csv='data_utc;metrica;valor_bruto\r\n'+points.map(p=>p.date+';'+metric+';'+String(p[metric])).join('\r\n');
+    const url=URL.createObjectURL(new Blob(['\uFEFF',csv],{type:'text/csv;charset=utf-8'}));
+    const a=document.createElement('a');a.href=url;a.download='serie-'+metric+'.csv';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  },
+  'history-export':()=>{
+    const metric=state.historyMetric||'gmvCents',config=historyMetricConfig();
+    if(!Object.hasOwn(config,metric))throw Error('Métrica inválida');
+    const points=validHistoryPoints(sliceHistoryPoints(state.historyPoints,state.historyZoom),metric);
+    if(!points.length)throw Error('Nenhum dado observado para exportar');
+    controlDownload('serie-'+metric+'.json',{accountId:state.accountId||null,filters:state.execFilters,metric,label:config[metric].label,timezone:'UTC',semantics:'Última observação por dia; não é uma soma de vendas',points:points.map(p=>({date:p.date,value:p[metric]}))});
+  },
   'repeat-import-preview':()=>previewGrowthOrders('repeat','repeatPurchase'),
   'repeat-import-apply':()=>applyGrowthOrders('repeat'),
   'cohort-import-preview':()=>previewGrowthOrders('cohort','cohorts'),
@@ -3305,6 +3873,7 @@ const ACTIONS = {
   nav: (d) => {
     if (!Object.hasOwn(VIEWS, d.view)) return;
     state.view = d.view;
+    if (d.view !== 'exec') recentViews = [d.view,...recentViews.filter(key => key !== d.view)].slice(0,6);
     $('#nav-search').value = '';
     $('.nav-toggle').setAttribute('aria-expanded', 'false');
     renderNav();
@@ -3343,6 +3912,13 @@ const ACTIONS = {
     $('#us-save').textContent = 'Salvar alterações'; $('#us-name').focus();
   },
   'user-toggle': async (d) => { await run(() => api('user.setActive', { userId: d.id, isActive: d.enabled !== '1' }), 'Status do usuário atualizado.'); renderView(); },
+  'opportunity-classify':async(d)=>{
+    const form=document.querySelector('[data-opp-classification="'+CSS.escape(d.id)+'"]');
+    if(!form||(state.accountId&&state.accountId!==d.account))throw Error('Escopo mudou; atualize a consulta.');
+    const classification=Object.fromEntries([...form.querySelectorAll('[data-opp-field]')].map(el=>[el.dataset.oppField,el.value.trim()||null]));
+    await api('agent.opportunity.classify',{recommendationId:d.id,accountId:d.account||null,classification});
+    toast('Classificação pessoal salva.');const output=form.closest('[data-opp-results]');if(output?.isConnected)output._classificationSaved?.(d.id,classification);await refreshExecutivePulse(document);
+  },
   'agent-feedback': async (d) => {
     const reason = window.prompt('Motivo ou observação (opcional):','');
     if (reason === null) return;
@@ -3696,9 +4272,9 @@ const ACTIONS = {
     if(generation!==viewRenderSequence||state.accountId!==accountId||host!==$('#rp-out')||!host)return;
     host.textContent='Lucro registrado: '+brl(result.realizedProfitCents)+' · fonte informada pelo usuário. Consulte o executivo para verificar conflitos.';
   },
-  'exec-filter': async()=>{state.execFilters={marketplace:$('#exec-market').value,days:Number($('#exec-days').value),listingId:$('#exec-listing').value.trim(),skuId:$('#exec-sku').value.trim()};await renderView();},
+  'exec-filter': async()=>{state.execFilters=normalizeLayoutFilters({marketplace:$('#exec-market').value,days:Number($('#exec-days').value),listingId:$('#exec-listing').value.trim(),skuId:$('#exec-sku').value.trim(),comparisonDays:Number($('#exec-compare-days').value)});await renderView();},
   'exec-reset': async () => {
-    state.execFilters = { marketplace: '', days: 30, listingId: '', skuId: '' };
+    state.execFilters = normalizeLayoutFilters(null);
     await renderView();
   },
   'kpi-drilldown': async (d) => {
@@ -3709,7 +4285,8 @@ const ACTIONS = {
     if (!supported.has(metric)) throw new Error('Detalhamento ainda não disponível para este indicador.');
     const request = Symbol(metric);
     host.kpiRequest = request;
-    const [primaryFrom,primaryTo,comparisonFrom,comparisonTo]=comparisonPreset('7');
+    const comparisonDays=state.execFilters.comparisonDays||7;
+    const [primaryFrom,primaryTo,comparisonFrom,comparisonTo]=comparisonPreset(String(comparisonDays));
     const result = await run(() => api('kpi.compare.detail', {
       primaryFrom, primaryTo, comparisonFrom, comparisonTo,
       groupBy: 'listing', ...(state.accountId ? { accountId: state.accountId } : {}),...(state.execFilters.marketplace?{marketplace:state.execFilters.marketplace}:{}),...(state.execFilters.listingId?{listingId:state.execFilters.listingId}:{}),...(state.execFilters.skuId?{skuId:state.execFilters.skuId}:{}),
@@ -3718,7 +4295,7 @@ const ACTIONS = {
     const metricLabel = { gmv:'Faturamento bruto', netRevenue:'Receita líquida', orders:'Pedidos', visits:'Visitas', cvr:'Conversão', aov:'Ticket médio', acos:'ACoS', roas:'ROAS', returnRate:'Taxa de devolução' }[metric] || metric;
     const format = (value) => value == null ? '—' : ['gmv','netRevenue','aov'].includes(metric) ? brl(Math.round(value * 100)) : ['cvr','acos','returnRate'].includes(metric) ? pct(value) : metric === 'roas' ? num(value, 2) : num(value);
     const rows = (result.rows || []).filter((row) => row.current?.metrics?.[metric] != null || row.previous?.metrics?.[metric] != null).slice(0, 100);
-    host.innerHTML = `<section class="card"><header><h2>Detalhamento: ${esc(metricLabel)}</h2></header><div class="card-body"><p class="muted small">Últimos 7 dias completos UTC (${esc(result.primary.start.slice(0,10))} a ${esc(result.primary.end.slice(0,10))}) versus os 7 dias anteriores (${esc(result.comparison.start.slice(0,10))} a ${esc(result.comparison.end.slice(0,10))}). Valores ausentes permanecem sem preenchimento.</p>${table(['Anúncio','Atual','Anterior','Variação observada','Variação com filtros compatíveis'], rows.map((row) => { const delta = row.deltaPct?.[metric]; return `<tr><td>${esc(row.label || row.id)}</td><td>${esc(format(row.current?.metrics?.[metric]))}</td><td>${esc(format(row.previous?.metrics?.[metric]))}</td><td>${delta == null ? '—' : `${num(delta,1)}%`}</td><td>${row.verifiedDeltaPct?.[metric] == null ? 'Não comprovada' : `${num(row.verifiedDeltaPct[metric],1)}%`}</td></tr>`; }), 'Sem snapshots suficientes para detalhar este KPI.')}</div></section>`;
+    host.innerHTML = `<section class="card"><header><h2>Detalhamento: ${esc(metricLabel)}</h2></header><div class="card-body"><p class="muted small">Últimos ${comparisonDays} dias completos UTC (${esc(result.primary.start.slice(0,10))} a ${esc(result.primary.end.slice(0,10))}) versus os ${comparisonDays} dias anteriores (${esc(result.comparison.start.slice(0,10))} a ${esc(result.comparison.end.slice(0,10))}). Valores ausentes permanecem sem preenchimento.</p>${renderComparisonVisual(rows,metric,format)}${renderParticipationTreemap(rows,metric,format)}${table(['Anúncio','Atual','Anterior','Variação observada','Variação com filtros compatíveis'], rows.map((row) => { const delta = row.deltaPct?.[metric]; return `<tr><td>${esc(row.label || row.id)}</td><td>${esc(format(row.current?.metrics?.[metric]))}</td><td>${esc(format(row.previous?.metrics?.[metric]))}</td><td>${delta == null ? '—' : `${num(delta,1)}%`}</td><td>${row.verifiedDeltaPct?.[metric] == null ? 'Não comprovada' : `${num(row.verifiedDeltaPct[metric],1)}%`}</td></tr>`; }), 'Sem snapshots suficientes para detalhar este KPI.')}</div></section>`;
     initializeTables(host);
     host.scrollIntoView({ block: 'nearest' });
   },
@@ -4315,7 +4892,7 @@ const ACTIONS = {
       return;
     }
     const pts = (r.points || []).map((p) => `<tr><td>${p.week}</td><td>${num(p.value, 2)}</td><td>${num(p.low, 2)} – ${num(p.high, 2)}</td></tr>`);
-    host.innerHTML = `<p>Modelo linear semanal · ${r.observations.length} observações · Variação estimada por semana: ${num(r.trendPerWeek, 2)} · Erro percentual médio: ${r.mape == null ? 'indisponível' : pct(r.mape)}</p>${table(['Semana futura', 'Estimativa', 'Faixa heurística'], pts)}<p class="muted small">${esc(r.interval)}</p>`;
+    host.innerHTML = `<p>Modelo linear semanal · ${r.observations.length} observações · Variação estimada por semana: ${num(r.trendPerWeek, 2)} · Erro percentual médio: ${r.mape == null ? 'indisponível' : pct(r.mape)}</p>${renderForecastVisual(r.points)}${table(['Semana futura', 'Estimativa', 'Faixa heurística'], pts)}<p class="muted small">${esc(r.interval)}</p>`;
     initializeTables(host);
   },
   'schedule-create': async () => {
@@ -4434,10 +5011,12 @@ document.addEventListener('change', (e) => {
     ['cmp-primary-from','cmp-primary-to','cmp-previous-from','cmp-previous-to'].forEach((id,i)=>{const input=$('#'+id);if(input)input.value=dates[i];});
   }
   if(['cmp-primary-from','cmp-primary-to','cmp-previous-from','cmp-previous-to'].includes(e.target?.id)&&$('#cmp-preset'))$('#cmp-preset').value='custom';
-  if (e.target?.id === 'history-metric') {
-    state.historyMetric = e.target.value;
+  if (['history-metric','history-chart-mode','history-zoom'].includes(e.target?.id)) {
+    if(e.target.id==='history-metric')state.historyMetric=e.target.value;
+    else if(e.target.id==='history-zoom')state.historyZoom=e.target.value;
+    else state.historyChartMode=e.target.value;
     const host = $('#history-chart');
-    if (host) host.innerHTML = renderHistoryChart(state.historyPoints, e.target.value);
+    if (host) host.innerHTML = renderHistoryChart(state.historyPoints, state.historyMetric || 'gmvCents',state.historyChartMode || 'line',state.historyZoom||'all');
   }
 });
 
@@ -4497,6 +5076,13 @@ async function bootAccountSelector() {
 async function boot() {
   renderNav();
   const search = $('#nav-search');
+  const focus = $('#lord-focus');
+  function setFocusMode(enabled) {
+    document.body.classList.toggle('lord-focus-mode',enabled);
+    focus?.setAttribute('aria-pressed',String(enabled));
+    if(focus)focus.textContent=enabled?'Sair do modo foco':'Modo foco';
+  }
+  focus?.addEventListener('click',()=>setFocusMode(!document.body.classList.contains('lord-focus-mode')));
   search.addEventListener('input', filterNav);
   search.addEventListener('keydown', event => {
     if (event.isComposing || !search.value.trim()) return;
@@ -4514,6 +5100,15 @@ async function boot() {
   const menu = $('.nav-toggle');
   menu.addEventListener('click', () => menu.setAttribute('aria-expanded', menu.getAttribute('aria-expanded') === 'false' ? 'true' : 'false'));
   document.addEventListener('keydown', event => {
+    if (!event.isComposing && !event.altKey && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+      event.preventDefault();
+      setFocusMode(false);
+      if (window.matchMedia('(max-width: 920px)').matches) menu.setAttribute('aria-expanded', 'true');
+      search.focus();
+      search.select();
+      return;
+    }
+    if (event.key === 'Escape' && document.body.classList.contains('lord-focus-mode')) { setFocusMode(false); focus?.focus(); return; }
     if (event.key === 'Escape' && menu.getAttribute('aria-expanded') === 'true') {
       menu.setAttribute('aria-expanded', 'false');
       menu.focus();
@@ -4521,7 +5116,7 @@ async function boot() {
   });
   window.matchMedia('(max-width: 600px)').addEventListener('change', () => {
     const metric = $('#history-metric');
-    if (metric && !metric.disabled) $('#history-chart').innerHTML = renderHistoryChart(state.historyPoints, metric.value);
+    if (metric && !metric.disabled) $('#history-chart').innerHTML = renderHistoryChart(state.historyPoints, metric.value,state.historyChartMode || 'line',state.historyZoom||'all');
   });
 
   // A escolha de mostrar o Pré-Start é do servidor (rota `/`), não do navegador:
@@ -4546,10 +5141,18 @@ async function boot() {
     if (s && s.activeAccountId) state.accountId = s.activeAccountId;
   } catch { /* primeiro uso */ }
 
+  try {
+    const saved = await api('ui.preferences.get');
+    dashboardPrefs = normalizeDashboardPrefs(saved);
+    dashboardPrefsAvailable = true;
+    applyDashboardTheme();
+  } catch { /* no persistence without a verified session */ }
+  try { const session=await api('auth.session',{token:state.token,includePermissions:true}); state.allowedMethods=session?.ok&&Array.isArray(session.allowedMethods)?session.allowedMethods:null; } catch { state.allowedMethods=null; }
   await bootAccountSelector();
   $('#account').addEventListener('change', () => { selectAccount($('#account').value); renderView(); });
 
   await renderView();
+  setInterval(() => { if (state.view === 'exec' && !document.hidden) void refreshExecutivePulse($('#view')); },60000);
   setInterval(async () => {
     const detail = $('#browser-sync-detail');
     if (state.view !== 'browserSync' || detail?.dataset.active !== 'true' || loadingSyncProgress) return;

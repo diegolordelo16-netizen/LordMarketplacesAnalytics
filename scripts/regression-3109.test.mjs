@@ -145,9 +145,9 @@ test('tabela virtualizada impede conclusão integral',async()=>{
 
 function renderFixture() {
   const pending = [];
-  const host = { innerHTML: '' }, title = { textContent: '' };
+  const host = { innerHTML: '', dataset: {}, querySelector: () => null }, title = { textContent: '' };
   const state = { view: 'exec', accountId: 'a' };
-  const ctx = vm.createContext({ state, VIEWS: { exec: { label: 'Dashboard', render: () => new Promise((resolve, reject) => pending.push({ resolve, reject })) } }, $: (sel) => sel === '#view' ? host : title, initializeTables: () => {}, esc: String });
+  const ctx = vm.createContext({ state, VIEWS: { exec: { label: 'Dashboard', render: () => new Promise((resolve, reject) => pending.push({ resolve, reject })) } }, $: (sel) => sel === '#view' ? host : title, initializeTables: () => {}, mountDashboardWorkspace: () => {}, applyAgentActionPermissions: () => {}, esc: String });
   vm.runInContext(dashboard.slice(dashboard.indexOf('let viewRenderSequence'), dashboard.indexOf('// ------------------------------------------------------------------ ações')), ctx);
   return { pending, state, host, render: () => vm.runInContext('renderView()', ctx) };
 }
@@ -158,6 +158,7 @@ test('resposta de loja anterior não substitui a loja atual', async () => {
   f.pending[1].resolve('loja b'); assert.equal(await second, true);
   f.pending[0].resolve('loja a'); assert.equal(await first, false);
   assert.equal(f.host.innerHTML, 'loja b');
+  assert.equal(f.host.dataset.renderState,'ready');
 });
 
 test('erro atrasado não apaga a tela atual', async () => {
@@ -166,12 +167,14 @@ test('erro atrasado não apaga a tela atual', async () => {
   f.pending[1].resolve('atual'); await second;
   f.pending[0].reject(new Error('erro antigo')); assert.equal(await first, false);
   assert.equal(f.host.innerHTML, 'atual');
+  assert.equal(f.host.dataset.renderState,'ready');
 });
 
 test('erro atual é exibido e não retorna sucesso', async () => {
   const f = renderFixture(); const call = f.render();
   f.pending[0].reject(new Error('serviço indisponível'));
   assert.equal(await call, false); assert.match(f.host.innerHTML, /serviço indisponível/);
+  assert.equal(f.host.dataset.renderState,'error');
 });
 
 test('concorrência consulta o produto da loja atual, nunca o produto selecionado de outra loja', async () => {
@@ -310,7 +313,7 @@ test('executivo usa os mesmos filtros em KPIs, histórico e diagnóstico sem mis
     state:{accountId:'store-a',execFilters:{marketplace:'shopee',days:7,listingId:'L1',skuId:'S1'},historyPoints:[]},viewRenderSequence:1,
     api:async(method,payload)=>{calls.push({method,payload});if(method==='kpi.dashboard')return {totals:{gmvCents:100}};if(method==='kpi.history')return {points:[]};if(method==='kpi.compare.detail')return {rows:[],campaigns:[]};return [];},
     comparisonPreset:()=>['2026-11-01','2026-11-07','2026-10-25','2026-10-31'],
-    esc:String,brl:String,num:String,pct:String,dt:String,badge:String,card:(a,b)=>a+b,table:()=>'',historyMetricConfig:()=>({}),renderHistoryChart:()=>'',Array
+    esc:String,brl:String,num:String,pct:String,dt:String,badge:String,card:(a,b)=>a+b,table:()=>'',historyMetricConfig:()=>({}),renderHistoryChart:()=>'',renderWorkspaceDirectory:()=>'',Array
   });
   vm.runInContext(dashboard.slice(dashboard.indexOf('async function viewExec()'),dashboard.indexOf('// ------------------------------------------------------------------ ANÚNCIOS / CAPTURA')),ctx);
   const html=await vm.runInContext('viewExec()',ctx);
@@ -658,7 +661,7 @@ test('funil lê apenas contagens explícitas e não converte percentuais em even
 
 test('painel Growth utiliza o escopo da conta e preserva valores ausentes',async()=>{
   const calls=[];
-  const ctx=vm.createContext({state:{accountId:'loja-b'},comparisonPreset:()=>['2025-01-08','2025-01-14','2025-01-01','2025-01-07'],api:async(method,payload)=>{
+  const ctx=vm.createContext({state:{accountId:'loja-b'},renderObservedFunnel:()=>'',comparisonPreset:()=>['2025-01-08','2025-01-14','2025-01-01','2025-01-07'],api:async(method,payload)=>{
     calls.push([method,structuredClone(payload)]);
     if(method==='control.policy.get')return {policy:{paused:false,days:7,modules:{funnel:{enabled:true,level:1}},recoveryPct:[25,50,100],minVisits:100,minOrders:10}};
     return {rows:[{id:'one',accountId:'loja-b',label:'Anúncio B',comparisonQuality:{comparable:true},growthOpportunity:{funnel:{visits:100,orders:10,conversionPct:10},scenarios:[],best:null},funnelDetails:{totalImpressions:200,checkout:12}},{id:'two',accountId:'loja-a',label:'Não exibir',comparisonQuality:{comparable:true},growthOpportunity:{funnel:{},scenarios:[]}}]};
@@ -706,4 +709,104 @@ test('prévia semântica integrada percorre duas páginas SPA, mantém aviso par
   vm.runInContext(visionPreview+'\n'+worker.slice(worker.indexOf('async function captureListingPages'),worker.indexOf('async function captureAuthorizedAreas')),ctx);
   const result=await vm.runInContext('captureListingPages(1,5)',ctx);
   assert.equal(result.pagesSucceeded,2);assert.equal(result.totalListings,2);assert.equal(result.complete,false);assert.equal(result.unsupportedLinks,true);assert.equal(closed,true);assert.deepEqual(captures.map(x=>x.visionRecovery.rule),['SEMANTIC_GRID','SEMANTIC_GRID']);
+});
+
+test('diretório do dashboard contém todas as telas registradas, sem duplicar a visão executiva', () => {
+  const registry = dashboard.slice(dashboard.indexOf('const VIEWS = {'), dashboard.indexOf('function renderNav()'));
+  const ctx = vm.createContext({ esc: String });
+  for (const [, name] of registry.matchAll(/render:\s*(view\w+)/g)) ctx[name] = () => '';
+  vm.runInContext(registry, ctx);
+  const ids = vm.runInContext('Object.keys(VIEWS).filter(key => key !== "exec").sort()', ctx);
+  const markup = vm.runInContext('renderWorkspaceDirectory()', ctx);
+  const found = [...markup.matchAll(/data-view="([^"]+)"/g)].map(match => match[1]).sort();
+  assert.deepEqual(found, Array.from(ids));
+  assert.ok(dashboard.includes('${renderWorkspaceDirectory()}'));
+  vm.runInContext('VIEWS.futureModule = { label: "Novo", icon: "+", render: () => "" }', ctx);
+  assert.match(vm.runInContext('renderWorkspaceDirectory()', ctx), /data-view="futureModule"/);
+});
+
+test('atalho de pesquisa reutiliza a busca e abre o menu em telas estreitas', () => {
+  assert.ok(dashboard.includes("search.focus();"));
+  assert.ok(dashboard.includes("search.select();"));
+  assert.ok(dashboard.includes("event.key.toLowerCase() === 'k'"));
+});
+
+test('preferências normalizam chaves e mantêm todos os widgets, com ordem acessível', () => {
+  const code = dashboard.slice(dashboard.indexOf('const DASH_WIDGETS ='),dashboard.indexOf('function mountDashboardWorkspace('));
+  const ctx = vm.createContext({});
+  vm.runInContext(code,ctx);
+  const result = JSON.parse(vm.runInContext('JSON.stringify(normalizeDashboardPrefs({theme:"invalid",order:["alerts","alerts","unknown"],hidden:["history","unknown"],compact:["forecast"]}))',ctx));
+  assert.equal(result.theme,'light');assert.equal(result.order.length,8);assert.equal(result.order[0],'alerts');
+  assert.deepEqual(result.hidden,['history']);assert.deepEqual(result.compact,['forecast']);
+  assert.equal(vm.runInContext('moveDashboardWidget(["history","alerts","forecast"],"history","forecast").join(",")',ctx),'alerts,forecast,history');
+});
+
+test('favoritos são únicos, limitados e não aceitam identificadores inválidos',()=>{
+  const code=dashboard.slice(dashboard.indexOf('const DASH_WIDGETS ='),dashboard.indexOf('function mountDashboardWorkspace('));
+  const ctx=vm.createContext({});vm.runInContext(code,ctx);
+  assert.equal(vm.runInContext('normalizeDashboardPrefs({favorites:["agents","agents","<script>","finance"]}).favorites.join(",")',ctx),'agents,finance');
+});
+
+test('modos de gráfico preservam lacunas, zero e observações reais',()=>{
+  const ctx=vm.createContext({esc:String,brl:String,num:String,pct:String});
+  vm.runInContext(dashboard.slice(dashboard.indexOf('function historyMetricConfig('),dashboard.indexOf('function dt(')),ctx);
+  const result=vm.runInContext(`(() => {const points=[{date:'2026-11-01',orders:0},{date:'2026-11-02',orders:2},{date:'2026-11-04',orders:4},{date:'inválida',orders:5}];return {bar:renderHistoryChart(points,'orders','bar'),area:renderHistoryChart(points,'orders','area'),table:renderHistoryChart(points,'orders','table')};})()`,ctx);
+  assert.equal((result.bar.match(/class="trend-bar"/g)||[]).length,3);
+  assert.equal((result.area.match(/opacity="\.16"/g)||[]).length,1);
+  assert.match(result.table,/<td>0<\/td>/);
+  assert.doesNotMatch(result.table,/inválida/);
+});
+
+test('impacto de recomendações é estimativa validada e confiança ausente não vira zero',()=>{
+  const ctx=vm.createContext({pct:n=>String(n)+'%',brl:String});
+  vm.runInContext(dashboard.slice(dashboard.indexOf('function reportedConfidence('),dashboard.indexOf('function agentCommandSummary(')),ctx);
+  assert.equal(vm.runInContext('reportedConfidence(null)',ctx),'—');
+  assert.equal(vm.runInContext('reportedConfidence(0)',ctx),'0%');
+  assert.equal(vm.runInContext('reportedImpact({lowCents:10,highCents:20,unit:"BRL_PER_PERIOD"})',ctx),'10 a 20 / período (estimativa)');
+  assert.equal(vm.runInContext('reportedImpact({lowCents:20,highCents:10,unit:"BRL_PER_PERIOD"})',ctx),'—');
+});
+
+
+test('named layouts keep independent widget lists and reject duplicate names',()=>{
+  const ctx=vm.createContext({});
+  vm.runInContext(dashboard.slice(dashboard.indexOf('const DASH_WIDGETS ='),dashboard.indexOf('function mountDashboardWorkspace(')),ctx);
+  const value=JSON.parse(vm.runInContext('JSON.stringify(normalizeDashboardPrefs({accent:"teal",layouts:[{name:"Financeiro",order:["financial"],hidden:["history"]},{name:"financeiro"},{name:"Marketing",order:["history"],compact:["history"]}]}))',ctx));
+  assert.equal(value.layouts.length,2);assert.equal(value.layouts[0].order[0],'financial');assert.equal(value.layouts[1].order[0],'history');assert.equal(value.accent,'teal');
+});
+test('history zoom is based on calendar days, preserving gaps',()=>{
+  const ctx=vm.createContext({});vm.runInContext(dashboard.slice(dashboard.indexOf('function sliceHistoryPoints('),dashboard.indexOf('function renderHistoryChart(')),ctx);
+  assert.equal(vm.runInContext('sliceHistoryPoints([{date:"2026-11-01"},{date:"2026-11-20"},{date:"2026-11-25"}],7).length',ctx),2);
+  assert.equal(vm.runInContext('sliceHistoryPoints([{date:"2026-02-25"},{date:"2026-02-30"},{date:"2026-03-01"}],7).map(p=>p.date).join(",")',ctx),'2026-02-25,2026-03-01');
+});
+test('opportunity ranking does not treat unknown impact as zero and filters by observed confidence',()=>{
+  const ctx=vm.createContext({});
+  vm.runInContext(dashboard.slice(dashboard.indexOf('function recommendationImpactRange('),dashboard.indexOf('function renderOpportunityPreview(')),ctx);
+  const result=vm.runInContext('filterOpportunities([{id:"missing",confidence:.9},{id:"observed",confidence:.8,impact_range_json:{unit:"BRL_PER_PERIOD",lowCents:-10,highCents:-5}},{id:"unknown",confidence:null}],"impact","all","",.5).map(r=>r.id).join(",")',ctx);
+  assert.equal(result,'observed,missing');
+});
+
+ test('classificações pessoais ordenam valores desconhecidos por último sem inventar categoria',()=>{
+ const ctx=vm.createContext({});vm.runInContext(dashboard.slice(dashboard.indexOf('function recommendationImpactRange('),dashboard.indexOf('function renderOpportunityPreview(')),ctx);
+ assert.equal(vm.runInContext('filterOpportunities([{id:"unknown"},{id:"low",classification_json:{priority:"LOW"}},{id:"high",classification_json:{priority:"HIGH"}}],"priority","all","",0).map(x=>x.id).join(",")',ctx),'high,low,unknown');
+ assert.equal(vm.runInContext('opportunityClassification({classification_json:"bad"}).risk',ctx),null);
+ });
+
+test('layouts preserve validated filters and all ten named templates',()=>{
+  const ctx=vm.createContext({});vm.runInContext(dashboard.slice(dashboard.indexOf('const DASH_WIDGETS ='),dashboard.indexOf('function mountDashboardWorkspace(')),ctx);
+  const result=JSON.parse(vm.runInContext('JSON.stringify(normalizeSavedLayouts([{name:"Comercial",accountId:"a",filters:{days:90,comparisonDays:30,marketplace:"shopee",listingId:"x"}}]))',ctx));
+  assert.equal(result[0].filters.days,90);assert.equal(result[0].filters.comparisonDays,30);assert.equal(result[0].accountId,'a');
+  assert.equal(vm.runInContext('Object.keys(DASH_PRESETS).length',ctx),10);
+  assert.equal(vm.runInContext('Object.values(DASH_PRESETS).every(p=>p.length===8&&new Set(p).size===8)',ctx),true);
+});
+
+test('specialized charts preserve unknown observations and do not synthesize stages',()=>{
+ const ctx=vm.createContext({esc:String,brl:String,num:String,pct:String});vm.runInContext(dashboard.slice(dashboard.indexOf('function historyMetricConfig('),dashboard.indexOf('function dt(')),ctx);
+ const heat=vm.runInContext('renderHistoryChart([{date:"2026-11-01",orders:0},{date:"2026-11-03",orders:8}],"orders","heatmap")',ctx);
+ assert.match(heat,/2026-11-02 · Sem observação/);assert.match(heat,/2026-11-01 · 0/);
+ const spark=vm.runInContext('renderHistoryChart([{date:"2026-11-01",orders:0},{date:"2026-11-03",orders:8}],"orders","sparkline")',ctx);
+ assert.equal((spark.match(/M /g)||[]).length,2);
+ const funnel=vm.runInContext('renderObservedFunnel({label:"A",growthOpportunity:{funnel:{visits:10,orders:0}},funnelDetails:{checkout:3}})',ctx);
+ assert.match(funnel,/Sem observação/);assert.match(funnel,/<strong>0<\/strong>/);assert.match(funnel,/<strong>3<\/strong>/);
+ assert.equal(vm.runInContext('renderParticipationTreemap([{current:{metrics:{gmv:-10}}}],"gmv",String)',ctx),'');
+ assert.equal(vm.runInContext('renderForecastVisual([{week:1,low:8,value:4,high:9}])',ctx),'');
 });
