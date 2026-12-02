@@ -42,6 +42,12 @@ try{
   run(setup,['/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TASKS=','/DIR='+root,'/LOG='+join(work,'install.log')]);
   assert.ok(existsSync(join(root,'node.exe')));
   assert.ok(existsSync(join(root,'start-panel.mjs')));
+  assert.equal(JSON.parse(readFileSync(join(root,'extension','manifest.json'),'utf8')).version,version);
+  const vision=join(root,'local-agent','vision','lord-ocr','lord-ocr.exe');
+  assert.ok(existsSync(vision),'Instalador deve incluir o motor de visão');
+  run('python',[resolve('packages/local-agent/vision/benchmark.py'),vision]);
+  assert.ok(existsSync(join(root,'local-agent','vision','lord-ocr','omni-runtime.json')),'Instalador deve incluir o detector OmniParser');
+  run('python',[resolve('packages/local-agent/vision/benchmark_omni_onnx.py'),vision]);
   assert.equal(autostart(),false,'Não registrar startup sem autorização');
   const manifests = keys.map(key=>{
     const result=reg('query',key,'/ve');
