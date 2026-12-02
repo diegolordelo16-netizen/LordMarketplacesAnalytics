@@ -772,7 +772,18 @@ async function viewCompetition() {
   const rules = s.learningRules || [];
   const legacy=accountId?await api('competitor.list',{accountId}).catch(error=>({error:error.message})):null;
 
-  return card('Meu produto', `
+  const ranking=Array.isArray(s.publicRanking)?s.publicRanking:[];
+  const rankGroups=new Map();
+  for(const row of ranking){
+    const period=row.sold_lower_bound==null?'Sem volume informado':/no mês passado$/i.test(row.sold_evidence||'')?'Mês passado':'Período não declarado';
+    const key=row.marketplace+' · '+period;
+    if(!rankGroups.has(key))rankGroups.set(key,[]);
+    rankGroups.get(key).push(row);
+  }
+  const rankingCard=card('Ranking competitivo — evidências públicas',
+    '<p class="muted small">Selecione um produto ou referência de pesquisa. Os grupos separam marketplace e período informado. Ordenação por quantidade mínima vendida visível; quando ausente, por posição observada na busca. Não representa faturamento, participação de mercado ou ranking absoluto.</p>'+
+    ([...rankGroups].map(([group,rows])=>'<h3>'+esc(group)+'</h3>'+table(['Ordem','Produto','Vendas exibidas','Preço','Avaliação','Avaliações','Posição observada','Patrocinado','Similaridade','Captura'],rows.map((r,index)=>'<tr><td>'+num(index+1)+'</td><td>'+esc(r.title)+(r.url?'<div class="small muted">'+esc(r.url)+'</div>':'')+'</td><td>'+esc(r.sold_evidence||'Não informado')+'</td><td>'+(r.price_cents==null?'—':brl(r.price_cents))+'</td><td>'+(r.rating==null?'—':num(r.rating,2))+'</td><td>'+(r.reviews==null?'—':num(r.reviews))+'</td><td>'+num(r.observed_order)+'</td><td>'+(r.sponsored===1?'Sim':'Não identificado')+'</td><td>'+(r.similarity_pct==null?'—':num(r.similarity_pct,1)+'%')+'</td><td>'+dt(r.observed_at)+'</td></tr>'),'Sem resultados.')).join('')||'<p>Nenhuma evidência pública coletada. Use a pesquisa de produto e marca ou a varredura do catálogo na extensão.</p>'));
+  return rankingCard + card('Meu produto', `
     <div class="form-grid">
       <label>Título <input id="op-title" placeholder="Capacete Norisk FF302 Fechado Fosco Preto"></label>
       <label>Marca <input id="op-brand" placeholder="Norisk"></label>
@@ -788,7 +799,7 @@ async function viewCompetition() {
     <p class="muted small">Informe o link e a extensão preenche os dados ao capturar a página; o cadastro manual continua válido.</p>`)
   + card('Produtos cadastrados', table(['Produto', 'Marketplace', 'Preço', 'Ações'],
     (products || []).map((p) => `<tr>
-      <td>${esc(p.title)}</td><td>${esc(p.marketplace)}</td><td>${brl(p.price_cents)}</td>
+      <td>${p.research_only?'<span class="small muted">Referência de pesquisa · </span>':''}${esc(p.title)}</td><td>${esc(p.marketplace)}</td><td>${p.price_cents==null?'—':brl(p.price_cents)}</td>
       <td><button class="btn tiny ${ownProductId === p.id ? 'primary' : ''}" data-act="own-select" data-id="${p.id}">Selecionar</button></td></tr>`),
     'Nenhum produto próprio cadastrado.'))
   + card('Busca assistida de concorrentes', `
