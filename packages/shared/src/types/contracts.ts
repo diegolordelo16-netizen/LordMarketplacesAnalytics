@@ -226,6 +226,7 @@ export const IPC_METHODS = [
   'competitor.ownProduct.list',
   'competitor.search',
   'competitor.searchPlan',
+  'competitor.autonomous',
   'competitor.capturePublicSearch',
   'competitor.relations',
   'competitor.approve',

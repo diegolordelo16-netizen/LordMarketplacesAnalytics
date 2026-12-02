@@ -9,6 +9,7 @@ import { GeminiClient } from '../src/ai/gemini-client';
 import {chatProviderTransport,retryAfterDelay,type Credential} from '../src/ai/provider-pool';
 import {parseModelCatalog,discoverModels} from '../src/ai/model-catalog';
 import {renderVisionImage,validateVisionScreenshot} from '../src/ai/vision-image';
+import * as localOcr from '../src/ai/local-ocr';
 import vm from 'node:vm';
 import { KnowledgeBase } from '../src/ai/knowledge-base';
 import { AutoUpgradeEngine, applyUnifiedDiff, extractTargetPaths, validatePatchSyntax } from '../src/ai/auto-upgrade';
@@ -66,6 +67,7 @@ afterEach(() => {
 });
 
 // Observed responses, not a claim of exhaustive business-rule coverage.
+const verifiedPolicyBlocks=new Set<string>();
 const ipcEvidence=new Map<string,{accepted:number;denied:number;rejected:number;codes:Record<string,number>}>();
 const call = async (method: string, payload?: unknown, useToken = true) => {
   const result=await service.handle({ id:'r',protocolVersion:1,method,payload,token:useToken?token:undefined });
@@ -83,6 +85,7 @@ afterAll(()=>{
   if(process.env.LORD_IPC_EVIDENCE!=='1')return;
   mkdirSync('ui-audit-artifacts',{recursive:true});
   writeFileSync('ui-audit-artifacts/ipc-observed.json',JSON.stringify(Object.fromEntries(ipcEvidence),null,2));
+  writeFileSync('ui-audit-artifacts/ipc-policy-blocks.json',JSON.stringify([...verifiedPolicyBlocks],null,2));
 });
 
 function seedImportAccount(id: string): void {
@@ -514,6 +517,30 @@ describe('Control Center — auditoria e revogação',()=>{
     const logs=db.rows<{actor_user_id:string|null;after_json:string}>("SELECT actor_user_id,after_json FROM audit_log WHERE action='SCHEDULE_COMMAND' AND result='DENIED' AND account_id=?",'audit-revoked');
     expect(logs).toHaveLength(2);
     expect(logs.every(x=>x.actor_user_id===null&&JSON.parse(x.after_json).initiatorUserId===owner)).toBe(true);
+  });
+});
+
+describe('Rastreabilidade IPC — pesquisa competitiva autônoma',()=>{
+  it('registra execução autorizada, isola a conta e exige evidência nova para concluir',async()=>{
+    const accountId='autonomous-ipc-a',other='autonomous-ipc-b';seedImportAccount(accountId);seedImportAccount(other);
+    const created=await call('competitor.ownProduct.upsert',{accountId,marketplace:'mercado_livre',title:'Produto IPC autônomo',brand:'Marca CI',researchOnly:true});
+    expect(created.ok).toBe(true);
+    const ownProductId=(created.result as {id:string}).id;
+    expect((await call('competitor.autonomous',{action:'enqueue',accountId:other,ownProductId,marketplaces:['mercado_livre']})).ok).toBe(false);
+    expect((await call('competitor.autonomous',{action:'enqueue',accountId,ownProductId,marketplaces:['mercado_livre'],cycles:1})).result).toMatchObject({queued:1});
+    const claim=await call('competitor.autonomous',{action:'claim'});
+    expect(claim.ok).toBe(true);
+    const job=claim.result as {id:string;lease:string;claimed:boolean;ownProductId:string};
+    expect(job).toMatchObject({claimed:true,ownProductId});
+    expect((await call('competitor.autonomous',{action:'finish',id:job.id,lease:job.lease,outcomes:[{marketplace:'mercado_livre',status:'OBSERVED',observedCards:1}]})).result).toMatchObject({status:'NOT_VERIFIED',verified:false,remaining:1});
+    expect((await call('competitor.autonomous',{action:'resume',accountId,id:job.id})).ok).toBe(true);
+    const retry=(await call('competitor.autonomous',{action:'claim'})).result as {id:string;lease:string};
+    expect(retry.id).toBe(job.id);
+    const captured=await call('competitor.capturePublicSearch',{accountId,ownProductId,marketplace:'mercado_livre',sourceUrl:'https://lista.mercadolivre.com.br/produto',observedAt:new Date().toISOString(),candidates:[{externalId:'MLB987654',title:'Produto IPC concorrente',url:'https://produto.mercadolivre.com.br/MLB-987654-produto',priceCents:12000,sponsored:null,observedOrder:1,soldLowerBound:100,soldEvidence:'+100 vendidos'}]});
+    expect(captured.ok).toBe(true);
+    expect((await call('competitor.autonomous',{action:'finish',id:retry.id,lease:retry.lease,outcomes:[{marketplace:'mercado_livre',status:'OBSERVED',observedCards:1}]})).result).toMatchObject({status:'OBSERVED',verified:true,remaining:0});
+    expect((await call('competitor.autonomous',{action:'list',accountId})).result).toEqual(expect.arrayContaining([expect.objectContaining({id:job.id,status:'OBSERVED'})]));
+    expect((await call('competitor.autonomous',{action:'list',accountId:other})).result).toEqual([]);
   });
 });
 
@@ -5024,9 +5051,16 @@ describe('4.2.2 final positive IPC evidence',()=>{
     expect(result.ok,JSON.stringify(result.error)).toBe(true);
     expect(result.result).toMatchObject({ok:true,proposalId:expect.any(String)});
     const proposalId=(result.result as {proposalId:string}).proposalId;
-    expect((await call('autoupgrade.inspect',{proposalId})).result).toMatchObject({status:'PROPOSTO',diff,syntaxValid:true,tests:[{passed:false}]});
+    const inspection=await call('autoupgrade.inspect',{proposalId});
+    expect(inspection.result).toMatchObject({status:'PROPOSTO',syntaxValid:true,tests:[{passed:false,output:'não executado'}]});
+    const storedDiff=(inspection.result as {diff:string}).diff;
+    // Ignore only terminal line endings, not any hunk content or internal whitespace.
+    expect(storedDiff.replace(/\r?\n$/,'')).toBe(diff.replace(/\r?\n$/,''));
+    expect(db.row('SELECT diff_text FROM auto_upgrade_proposals WHERE id=?',proposalId)).toMatchObject({diff_text:storedDiff});
     expect((await call('autoupgrade.rollback',{proposalId})).result).toMatchObject({ok:false,message:expect.stringContaining('Nenhum arquivo foi alterado')});
     expect(db.row('SELECT status FROM auto_upgrade_proposals WHERE id=?',proposalId)).toMatchObject({status:'PROPOSTO'});
+    expect(db.row("SELECT result FROM audit_log WHERE action='AUTOUPGRADE_ROLLBACK' AND entity_id=?",proposalId)).toMatchObject({result:'BLOCKED'});
+    verifiedPolicyBlocks.add('autoupgrade.rollback');
   });
   it('creates one local rollback draft via audit IPC and requires subsequent verified publication',async()=>{
     const accountId='audit-rollback-positive',listingId='audit-rollback-listing',at=new Date().toISOString();seedImportAccount(accountId);
@@ -5217,4 +5251,32 @@ describe('Director collection — real SQLite and capture receipts',()=>{
   expect((await call('director.collection.claim',{})).result).toEqual({job:null});
   expect(db.row('SELECT status FROM director_collections WHERE id=?',job.id)).toMatchObject({status:'REVIEW'});
  });
+});
+
+describe('IPC closure — local vision boundary',()=>{
+  it('runs the actual IPC policy and classifier with an isolated worker response, without external traffic',async()=>{
+    const accountId='audit-ocr-worker',origin='https://vendedores.mercadolivre.com.br';seedImportAccount(accountId);
+    const policy=await call('capture.vision.set',{accountId,origin,expectedRevision:null,enabled:true,confirmed:true});
+    expect(policy.ok).toBe(true);
+    const revision=(policy.result as {revision:string}).revision;
+    const png=renderVisionImage([{kind:'TABLE',x:10,y:10,w:80,h:80}]);
+    const box:[[number,number],[number,number],[number,number],[number,number]]=[[0.1,0.1],[0.2,0.1],[0.2,0.2],[0.1,0.2]];
+    const raw=['SKU','Preço','Estoque','R$ 19,90'].map(text=>({text,confidence:.99,box}));
+    const available=vi.spyOn(localOcr,'localOcrAvailable').mockReturnValue(true);
+    const omni=vi.spyOn(localOcr,'localOmniAvailable').mockReturnValue(false);
+    const worker=vi.spyOn(localOcr,'recognizeLocalPng').mockResolvedValue({engine:'rapidocr-paddle-v5-latin',width:128,height:128,elapsedMs:1,lines:raw,detectorStatus:'UNAVAILABLE'});
+    try{
+      const input={accountId,origin,layoutHash:'a'.repeat(64),pageKind:'seller_listings',expectedRevision:revision,screenshotPng:png};
+      const accepted=await call('capture.vision.local',input);
+      expect(accepted.ok,JSON.stringify(accepted.error)).toBe(true);
+      expect(accepted.result).toMatchObject({ok:true,engine:'rapidocr-paddle-v5-latin',lineCount:4,diagnosis:'TABLE_LAYOUT_CHANGED',regions:[]});
+      expect(worker).toHaveBeenCalledTimes(1);
+      expect(worker).toHaveBeenCalledWith(png,false);
+      expect(JSON.stringify(accepted.result)).not.toContain('R$ 19,90');
+      expect(db.row("SELECT result,entity_id FROM audit_log WHERE action='CAPTURE_LOCAL_OCR'")).toMatchObject({result:'OK',entity_id:accountId});
+      expect(JSON.stringify(db.rows('SELECT * FROM audit_log'))).not.toContain(png);
+      expect((await call('capture.vision.local',{...input,expectedRevision:'11111111-1111-4111-8111-111111111111'})).ok).toBe(false);
+      expect(worker).toHaveBeenCalledTimes(1);
+    }finally{worker.mockRestore();omni.mockRestore();available.mockRestore();}
+  });
 });

@@ -134,11 +134,15 @@ async function pingOnce(){
  mark('http',diag?.http?.authenticated?'ok':diag?.http?.ok?'warn':'bad',diag?.http?.authenticated?'autenticado':diag?.http?.ok?'sessão recusada':'sem resposta');
  mark('native',diag?.nativeHost?.ok?'ok':'warn',diag?.nativeHost?.ok?'respondendo':'indisponível');
  mark('token',authenticated?'ok':token?'warn':'bad',authenticated?'validado':token?'não validado':'sem token');
- setStatus(authenticated,authenticated?'ok':diag?.http?.ok?'warn':'bad',authenticated?'conectado ao serviço local':res?.error?.message??'sessão local indisponível');
- const detail=$('service-detail');if(detail)detail.textContent=authenticated?'':res?.error?.message??'';
+ const confirmed=authenticated&&diag?.http?.authenticated===true&&diag?.heartbeat?.ok===true;
+ const reason=diag?.heartbeat?.code??'NOT_CHECKED';
+ const messages={NOT_CHECKED:'sinal de vida ainda não verificado',HTTP_UNAVAILABLE:'serviço HTTP não encontrado',SESSION_MISSING:'sessão local ausente',SESSION_REJECTED:'sessão HTTP recusada',ORIGIN_REJECTED:'ID da extensão não autorizado pelo serviço local',HEARTBEAT_REJECTED:'servidor rejeitou o diagnóstico; consulte service.log',HEARTBEAT_UNCONFIRMED:'servidor não confirmou o sinal de vida',HEARTBEAT_TRANSPORT_FAILED:'falha de transporte do sinal de vida'};
+ const explanation=messages[reason]??('falha de comunicação: '+reason);
+ setStatus(confirmed,confirmed?'ok':authenticated||diag?.http?.ok?'warn':'bad',confirmed?'conectado ao serviço local':authenticated?'sessão válida; comunicação não confirmada':res?.error?.message??'sessão local indisponível');
+ const detail=$('service-detail');if(detail)detail.textContent=confirmed?'':authenticated?explanation:res?.error?.message??explanation;
  const out=$('stability-out');
  if(out){const s=diag?.stability;out.textContent=s?'Fila: '+s.queueDepth+' · Eventos recentes: '+Object.entries(s.counts).map(([k,v])=>k+': '+v).join(' | '):'Sem diagnóstico disponível.';}
- return authenticated;
+ return confirmed;
 }
 
 let visionContextCurrent=null,visionOriginal=null;
@@ -645,10 +649,11 @@ async function saveManual() {
     return;
   }
   out.textContent = `Credenciais guardadas (porta ${port}). Testando…`;
+  if(pingWork)await pingWork;
   const ok = await ping();
   out.textContent = ok
-    ? `Conectado ao serviço local na porta ${port}.`
-    : 'Credenciais guardadas, mas o serviço ainda não autenticou. Confira a porta e o token.';
+    ? `Conectado ao serviço local na porta ${lastDiagnosis?.http?.port??port}; sinal de vida confirmado.`
+    : 'Credenciais guardadas, mas a comunicação ainda não foi confirmada. Consulte o diagnóstico acima.';
 }
 
 chrome.runtime.onMessage.addListener((message) => {
@@ -764,7 +769,7 @@ async function compProducts(){
   $('comp-content-relation').replaceChildren();++compRelationsLoad;
   if(!accountId)return;
   const r=await call('competitor.ownProduct.list',{accountId});if(generation!==compLoad||accountId!==$('comp-account').value)return;
-  for(const row of r?.ok?r.result??[]:[]){const o=document.createElement('option');o.value=row.id;o.textContent=row.title;select.append(o);}
+  for(const row of r?.ok?r.result??[]:[]){const o=document.createElement('option');o.value=row.id;o.textContent=(row.research_only?'Pesquisa: ':'')+row.title;select.append(o);}
   await compRelations();
 }
 async function compAccounts(){
@@ -801,6 +806,36 @@ document.addEventListener('DOMContentLoaded', async () => {
     try{const r=await call('competitor.executePublicPlan',{accountId,ownProductId,kind,marketplaces,confirmed:true});out.textContent=r?.ok?JSON.stringify(r.result.outcomes):r?.error?.message||'Busca não concluída.';}
     finally{button.disabled=false;}
   });
+  const selectedResearchMarkets=()=>[['comp-ml','mercado_livre'],['comp-shopee','shopee'],['comp-amazon','amazon']].filter(([id])=>$(id).checked).map(([,value])=>value);
+  $('comp-research').addEventListener('click',async()=>{
+    const accountId=$('comp-account').value,title=$('comp-research-product').value.trim(),brand=$('comp-research-brand').value.trim(),marketplaces=selectedResearchMarkets(),out=$('comp-out'),button=$('comp-research');
+    if(!accountId||title.length<2||!marketplaces.length){out.textContent='Informe loja, produto e marketplaces.';return;}
+    if(!confirm('Pesquisar os resultados públicos e salvar a referência de pesquisa sem alterar o catálogo da loja?'))return;
+    button.disabled=true;out.textContent='Pesquisando produto e marca…';
+    try{
+      const r=await call('competitor.ownProduct.upsert',{accountId,marketplace:marketplaces[0],title,brand:brand||null,researchOnly:true});
+      if(!r?.ok||!r.result?.id)throw Error(r?.error?.message||'Referência não registrada.');
+      const result=await call('competitor.executePublicPlan',{accountId,ownProductId:r.result.id,kind:'TITLE',marketplaces,confirmed:true});
+      if(!result?.ok)throw Error(result?.error?.message||'Pesquisa não concluída.');
+      out.textContent=JSON.stringify(result.result.outcomes)+' · Consulte o ranking no painel principal.';
+      await compProducts();$('comp-product').value=r.result.id;await compRelations();
+    }catch(e){out.textContent=String(e?.message||e);}finally{button.disabled=false;}
+  });
+  async function catalogAction(action){
+    const out=$('comp-catalog-out'),button=$('comp-catalog-'+action),accountId=$('comp-account').value,marketplaces=selectedResearchMarkets(),maxProducts=Number($('comp-catalog-limit').value);
+    if(action==='start'){
+      if(!accountId||!marketplaces.length||!Number.isInteger(maxProducts)||maxProducts<1||maxProducts>500){out.textContent='Selecione loja, marketplaces e limite válido.';return;}
+      if(!confirm('Pesquisar concorrentes de até '+maxProducts+' produtos capturados, um produto por ciclo?'))return;
+    }
+    button.disabled=true;
+    try{
+      const r=await call('competitor.catalog.'+action,{accountId,marketplaces,maxProducts,confirmed:action==='start'});
+      if(!r?.ok)throw Error(r?.error?.message||'Operação recusada.');
+      const v=r.result;if(!v){out.textContent='Nenhuma fila.';return;}
+      out.textContent=(v.enabled?'Ativa':'Pausada/concluída')+' · '+(v.index??0)+'/'+(v.total??0)+' produtos processados · '+(v.results??[]).filter(x=>x.status==='OBSERVED').length+' com evidência · '+(v.results??[]).filter(x=>x.status==='NOT_VERIFIED').length+' não verificados'+(v.truncated?' · limite de produtos atingido':'')+(v.error?' · '+v.error:'');
+    }catch(e){out.textContent=String(e?.message||e);}finally{button.disabled=false;}
+  }
+  for(const action of ['start','stop','status'])$('comp-catalog-'+action).addEventListener('click',()=>void catalogAction(action));
   async function scheduleAction(action){
     const out=$('comp-schedule-out'),buttons=['comp-schedule-start','comp-schedule-stop','comp-schedule-status'].map($);
     const accountId=$('comp-account').value,ownProductId=$('comp-product').value,kind=$('comp-kind').value,runs=Number($('comp-runs').value);
@@ -896,6 +931,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   await loadSyncSchedules();
   await loadSyncAccounts();
   await loadRecentSyncBatches();
+  // Recover the visible connection indicator without requiring a manual click.
+  setInterval(()=>{if(document.visibilityState==='visible')void ping();},30000);
 });
 
 async function renderBrowserAgent(){

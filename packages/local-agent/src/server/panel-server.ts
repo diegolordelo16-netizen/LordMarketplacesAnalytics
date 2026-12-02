@@ -185,8 +185,8 @@ export function createPanelServer(options: PanelServerOptions): PanelServer {
        * outra porta localhost leia a sessão administrativa.
        */
       if (url.pathname === '/api/token') {
-        if (req.method !== 'GET') {
-          send(res, 405, { ok: false, error: { code: 'METHOD', message: 'use GET' } });
+        if (req.method !== 'GET' && req.method !== 'POST') {
+          send(res, 405, { ok: false, error: { code: 'METHOD', message: 'use GET ou POST' } });
           return;
         }
         if (!isTrustedTokenRequest(req, actualPort, allowed)) {

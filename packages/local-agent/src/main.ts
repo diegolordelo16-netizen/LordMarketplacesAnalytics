@@ -37,14 +37,14 @@ import {
 } from './server/prestart';
 
 const stabilityCodes=['CONNECTED','DISCONNECTED','SESSION_REFRESHED','NATIVE_UNAVAILABLE','HTTP_UNAVAILABLE','CAPTURE_OK','CAPTURE_QUEUED','CONTENT_UNAVAILABLE','EMPTY_CAPTURE','IDENTITY_MISSING','CONTEXT_CHANGED','CAPTURE_FAILED','LAYOUT_OBSERVED','LAYOUT_CHANGED','SYNC_INTERRUPTED','QUEUE_RECOVERED','SELLER_PORTAL_REQUIRED'] as const;
-const heartbeatSchema=z.object({
+export const heartbeatSchema=z.object({
  version:z.string().regex(/^\d+\.\d+\.\d+(?:[-.][a-zA-Z0-9.-]+)?$/).max(40).optional(),
  marketplace:z.enum(['mercado_livre','shopee','amazon','']).optional(),
  tabTitle:z.string().max(300).optional(),
  diagnosis:z.object({
   version:z.string().max(40).optional(),http:z.object({ok:z.boolean(),port:z.number().int().min(0).max(65535)}).optional(),
   nativeHost:z.object({ok:z.boolean()}).optional(),token:z.boolean().optional(),mode:z.literal('light').optional(),
-  stability:z.object({counts:z.record(z.enum(stabilityCodes),z.number().int().min(0).max(300)),queueDepth:z.number().int().min(0).max(500)}).optional()
+  stability:z.object({counts:z.partialRecord(z.enum(stabilityCodes),z.number().int().min(0).max(300)),queueDepth:z.number().int().min(0).max(500)}).optional()
  }).optional()
 });
 export interface BootstrapOptions {
@@ -361,7 +361,8 @@ export async function start(options: BootstrapOptions = {}): Promise<StartedApp>
         handler: ({ body }) => {
           const info = heartbeatSchema.parse(body ?? {});
           noteExtensionAlive({version:info.version,marketplace:info.marketplace,tabTitle:info.tabTitle,diagnosis:info.diagnosis});
-          return { ok: true, receivedAt: new Date().toISOString() };
+          // Echo the actual stored heartbeat timestamp so the extension can confirm readback.
+          return { ok: true, receivedAt: extensionStatus().lastSeenAt };
         },
       },
       {

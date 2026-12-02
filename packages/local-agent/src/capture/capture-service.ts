@@ -151,6 +151,16 @@ export class CaptureService {
 
         this.db.db.prepare('UPDATE customer_voice_items SET listing_id=? WHERE account_id=? AND external_listing_id=? AND listing_id IS NULL').run(listingId,data.accountId,listing.listingId);
 
+        // Discover own catalogue entries from verified, persisted listing identity.
+        // Do not replace manual brand/model, URLs or curated competitor metadata.
+        const observedTitle=listing.title?.trim();
+        if(data.pageKind==='seller_listings'&&observedTitle){
+          const own=this.db.db.prepare('SELECT id FROM own_products WHERE account_id=? AND marketplace=? AND (listing_id=? OR external_id=?) ORDER BY CASE WHEN listing_id=? THEN 0 ELSE 1 END LIMIT 1').get(data.accountId,data.marketplace,listingId,listing.listingId,listingId) as {id:string}|undefined;
+          if(!own){
+            this.db.db.prepare('INSERT INTO own_products(id,account_id,listing_id,marketplace,external_id,title,price_cents,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)').run(randomUUID(),data.accountId,listingId,data.marketplace,listing.listingId,observedTitle,typeof listing.price==='number'?Math.round(listing.price*100):null,data.collectedAt,data.collectedAt);
+          }
+        }
+
         // Snapshot é imutável: histórico nunca é sobrescrito (§8).
         const snapshotId = randomUUID();
         const metrics = {
