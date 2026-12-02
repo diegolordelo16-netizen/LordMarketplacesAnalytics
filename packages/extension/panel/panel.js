@@ -884,7 +884,7 @@ document.addEventListener('DOMContentLoaded',async()=>{
   const confirmedExternal=maxAi>0&&(aiWeb||aiApi)?confirm('Autoriza enviar ao Gemini somente categorias e contagens estruturais? A API pode gerar custo.'):false;
   if(maxAi>0&&(aiWeb||aiApi)&&!confirmedExternal)return;
   if(maxAi>0&&aiWeb&&!await chrome.permissions.request({origins:['https://gemini.google.com/*']}).catch(()=>false)){ $('agent-state').textContent='Permissão Gemini Web não concedida.';return; }
-  void browserAgentPanelAction('start',{seeds,goal:$('agent-goal').value,custom:$('agent-custom').value,menus:$('agent-menus').checked,explore:$('agent-explore').checked,maxMenus:Number($('agent-max-menus').value),aiWeb,aiApi,maxAi,confirmedExternal,accountId:$('agent-account').value||null,maxPages:Number($('agent-limit').value),scroll:$('agent-scroll').checked,confirmed:true});
+  void browserAgentPanelAction('start',{seeds,goal:$('agent-goal').value,custom:$('agent-custom').value,menus:$('agent-menus').checked,explore:$('agent-explore').checked,readRoutes:$('agent-read-routes').checked,readTabs:$('agent-read-tabs').checked,maxMenus:Number($('agent-max-menus').value),aiWeb,aiApi,maxAi,confirmedExternal,accountId:$('agent-account').value||null,maxPages:Number($('agent-limit').value),scroll:$('agent-scroll').checked,confirmed:true});
  });
  for(const action of ['pause','resume','stop'])$('agent-'+action).addEventListener('click',()=>void browserAgentPanelAction(action));
  $('agent-refresh').addEventListener('click',()=>void renderBrowserAgent());
