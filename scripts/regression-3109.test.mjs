@@ -781,3 +781,9 @@ test('opportunity ranking does not treat unknown impact as zero and filters by o
   const result=vm.runInContext('filterOpportunities([{id:"missing",confidence:.9},{id:"observed",confidence:.8,impact_range_json:{unit:"BRL_PER_PERIOD",lowCents:-10,highCents:-5}},{id:"unknown",confidence:null}],"impact","all","",.5).map(r=>r.id).join(",")',ctx);
   assert.equal(result,'observed,missing');
 });
+
+ test('classificações pessoais ordenam valores desconhecidos por último sem inventar categoria',()=>{
+ const ctx=vm.createContext({});vm.runInContext(dashboard.slice(dashboard.indexOf('function recommendationImpactRange('),dashboard.indexOf('function renderOpportunityPreview(')),ctx);
+ assert.equal(vm.runInContext('filterOpportunities([{id:"unknown"},{id:"low",classification_json:{priority:"LOW"}},{id:"high",classification_json:{priority:"HIGH"}}],"priority","all","",0).map(x=>x.id).join(",")',ctx),'high,low,unknown');
+ assert.equal(vm.runInContext('opportunityClassification({classification_json:"bad"}).risk',ctx),null);
+ });

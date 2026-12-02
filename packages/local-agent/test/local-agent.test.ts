@@ -4597,6 +4597,13 @@ describe('Opportunity triage',()=>{
     const at=new Date().toISOString();
     db.db.prepare('INSERT INTO agent_runs(id,agent_key,account_id,started_at,status) VALUES(?,?,?,?,?)').run('opp-run','seo_demand','opp-defer',at,'OK');
     db.db.prepare('INSERT INTO agent_recommendations(id,agent_run_id,account_id,diagnosis,evidence_json,confidence,status,created_at) VALUES(?,?,?,?,?,?,?,?)').run('opp-id','opp-run','opp-defer','Review','[]',.8,'PROPOSTA',at);
+    const classification={priority:'HIGH',urgency:'MEDIUM',complexity:null,risk:'LOW',effort:null,category:'SEO'};
+    expect((await call('agent.opportunity.classify',{recommendationId:'opp-id',accountId:'other',classification})).ok).toBe(false);
+    expect((await call('agent.opportunity.classify',{recommendationId:'opp-id',accountId:'opp-defer',classification:{...classification,risk:'INVALID'}})).ok).toBe(false);
+    expect((await call('agent.opportunity.classify',{recommendationId:'opp-id',accountId:'opp-defer',classification})).ok).toBe(true);
+    service=build();
+    const recommendations=(await call('agent.recommendations',{accountId:'opp-defer'})).result as {classification_json:string}[];
+    expect(JSON.parse(recommendations[0].classification_json)).toEqual(classification);
     const result=await call('agent.feedback',{recommendationId:'opp-id',decision:'ADIADO',reason:'Revisão na próxima janela'});
     expect(result.ok).toBe(true);
     expect(result.result).toMatchObject({decision:'ADIADO',verificationStatus:'NOT_PROVIDED'});

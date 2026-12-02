@@ -430,6 +430,7 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'agent.runs': 'view_reports',
   'agent.recommendations': 'view_reports',
   'agent.feedback': 'use_gemini_workspace',
+  'agent.opportunity.classify': 'use_gemini_workspace',
   'agent.debate': 'use_gemini_workspace',
   'agent.workspace.ask': 'use_gemini_workspace',
   'agent.workspace.history': 'use_gemini_workspace',
@@ -6143,14 +6144,29 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
     });
 
     this.register('agent.runs',payload=>{const i=z.object({accountId:z.string().optional()}).parse(payload??{});return db.rows<Record<string,unknown>>(`SELECT r.*, (SELECT COUNT(*) FROM agent_recommendations a WHERE a.agent_run_id=r.id) AS recommendation_count FROM agent_runs r WHERE (? IS NULL OR r.account_id=?) ORDER BY r.started_at DESC LIMIT 100`,i.accountId??null,i.accountId??null);});
-    this.register('agent.recommendations', (payload) => {
+    const opportunityLevel=z.enum(['LOW','MEDIUM','HIGH']);
+    const opportunityClassification=z.object({priority:opportunityLevel.nullable(),urgency:opportunityLevel.nullable(),complexity:opportunityLevel.nullable(),risk:opportunityLevel.nullable(),effort:opportunityLevel.nullable(),category:z.string().trim().min(1).max(80).nullable()}).strict();
+    this.register('agent.recommendations', (payload,auth) => {
+      if(!auth)throw Error('sessão necessária');
       const i = z.object({ accountId: z.string().optional(), listingId: z.string().optional(), status: z.string().optional(), limit: z.number().int().min(1).max(500).default(100) }).parse(payload ?? {});
       return db.rows<Record<string, unknown>>(
-        `SELECT * FROM agent_recommendations WHERE (? IS NULL OR account_id=?) AND (? IS NULL OR listing_id=?) AND (? IS NULL OR status=?) ORDER BY created_at DESC LIMIT ?`,
-        i.accountId ?? null, i.accountId ?? null, i.listingId ?? null, i.listingId ?? null, i.status ?? null, i.status ?? null, i.limit,
+        `SELECT r.*,a.agent_key,cl.value_json classification_json FROM agent_recommendations r LEFT JOIN agent_runs a ON a.id=r.agent_run_id LEFT JOIN settings cl ON cl.key=(? || r.id) WHERE (? IS NULL OR r.account_id=?) AND (? IS NULL OR r.listing_id=?) AND (? IS NULL OR r.status=?) ORDER BY r.created_at DESC LIMIT ?`,
+        'lord_ui:opportunity:'+auth.userId+':',i.accountId ?? null, i.accountId ?? null, i.listingId ?? null, i.listingId ?? null, i.status ?? null, i.status ?? null, i.limit,
       );
     });
 
+    this.register('agent.opportunity.classify',(payload,auth)=>{
+      if(!auth)throw Error('sessão necessária');
+      const i=z.object({recommendationId:z.string().min(1).max(200),accountId:z.string().min(1).nullable(),classification:opportunityClassification}).strict().parse(payload);
+      const rec=db.row<{account_id:string|null}>('SELECT account_id FROM agent_recommendations WHERE id=?',i.recommendationId);
+      if(!rec||rec.account_id!==i.accountId)throw Error('recomendação não pertence ao escopo selecionado');
+      const key='lord_ui:opportunity:'+auth.userId+':'+i.recommendationId;
+      db.transaction(()=>{
+        db.db.prepare('INSERT INTO settings(key,value_json,updated_at,updated_by) VALUES(?,?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at,updated_by=excluded.updated_by').run(key,JSON.stringify(i.classification),nowIso(),auth.userId);
+        this.audit(auth,'OPPORTUNITY_CLASSIFIED','agent_recommendation',i.recommendationId,'OK',undefined,i.classification);
+      });
+      return {ok:true,classification:i.classification};
+    });
     this.register('agent.feedback', (payload, auth) => {
       const input = z.object({
         recommendationId: z.string().min(1),

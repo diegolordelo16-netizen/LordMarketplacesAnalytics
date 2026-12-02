@@ -129,3 +129,6 @@ O diretório usa o mesmo registro e as mesmas ações de navegação. Não ampli
 - Auditoria IPC reproduzível na CI, com referências literais ou classificação explícita de rotinas internas. Não equivale a comprovação de acesso funcional de todos os métodos. Adiamento não aceita resultado medido; teste de persistência incluído.
 
 - Central IA: fila operacional por estado, status registrado de provedores autorizados, rotas observadas; botões encaminham ao fluxo real de pausa/retomada/recuperação. Sem sondagem externa automática. Tabela de observações por data em gráficos; cor de destaque sincronizada com extensão. Versão candidata 4.2.1 sincronizada.
+
+## Classificação de oportunidades
+- Avaliações pessoais persistidas por usuário e recomendação: prioridade, urgência, complexidade, risco, esforço e categoria. Ordenação explícita e busca por categoria; desconhecidos não recebem classificação inventada. A gravação valida escopo e permissão e registra auditoria. Requer CI.
