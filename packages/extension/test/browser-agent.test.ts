@@ -221,3 +221,21 @@ describe('adaptive route ranking',()=>{
   expect(f.api.browserAgentPlan!([a,b],[origin],[],'ALL',[],'',null,[a,b],[a,origin+'/checkout'])).toEqual([a,b]);
  });
 });
+
+describe('bounded autonomous read recovery',()=>{
+ it('continues to another approved route after an isolated inspection failure',async()=>{
+  const f=fixture();await f.api.browserAgentCommand!('siteAdd',{origin,confirmed:true});
+  await f.api.browserAgentCommand!('start',{goal:'ALL',seeds:[root,sales],maxPages:2,confirmed:true,autoRecover:true,maxRetries:1});
+  f.control.failInspection=true;await f.api.browserAgentTick!();
+  let s=await f.api.browserAgentCommand!('status');expect(s.job.status).toBe('RUNNING');expect(s.job.results[0].state).toBe('READ_FAILED');expect(s.job.queue).toEqual([sales]);
+  f.control.failInspection=false;await f.api.browserAgentTick!();await f.api.browserAgentTick!();
+  s=await f.api.browserAgentCommand!('status');expect(s.job.status).toBe('COMPLETE');expect(s.job.seen).toEqual([root,sales]);
+ });
+ it('does not skip an inspection failure involving a different store',async()=>{
+  const f=fixture();f.control.marketplace='mercado_livre';f.control.account='other';
+  await f.api.browserAgentCommand!('siteAdd',{origin,confirmed:true});
+  await f.api.browserAgentCommand!('start',{goal:'ALL',seeds:[root,sales],maxPages:2,confirmed:true,autoRecover:true,maxRetries:1,accountId:'store-a'});
+  f.control.failInspection=true;await f.api.browserAgentTick!();
+  expect((await f.api.browserAgentCommand!('status')).job.status).toBe('PAUSED');expect(f.control.captureCount).toBe(0);
+ });
+});
