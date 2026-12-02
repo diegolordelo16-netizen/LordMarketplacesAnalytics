@@ -2367,7 +2367,7 @@ async function browserAgentCommand(action,input={}){
    if(input.goal==='CUSTOM'&&!browserAgentWords(custom).length)throw Error('descreva o objetivo personalizado');
    const maxAi=Number.isInteger(input.maxAi)&&input.maxAi>=0&&input.maxAi<=5?input.maxAi:0;
    if(maxAi&&(input.aiWeb===true||input.aiApi===true)&&input.confirmedExternal!==true)throw Error('confirme o planejamento externo');
-   const job={id:crypto.randomUUID(),ownerId:s.ownerId,status:'RUNNING',goal:input.goal,custom,aiWeb:input.aiWeb===true,aiApi:input.aiApi===true,maxAi,aiUsed:0,menus:input.menus===true,explore:input.explore===true,readRoutes:input.readRoutes===true,readTabs:input.readTabs===true,collectTabs:input.collectTabs===true,maxMenus:Number.isInteger(input.maxMenus)&&input.maxMenus>=1&&input.maxMenus<=20?input.maxMenus:6,discovered:[],accountId,maxPages:input.maxPages,scroll:input.scroll===true,queue:[...new Set(seeds)],seeds:[...new Set(seeds)],seen:[],results:[],current:null,tabId:null,attempts:0,startedAt:Date.now()};
+   const job={id:crypto.randomUUID(),ownerId:s.ownerId,status:'RUNNING',goal:input.goal,custom,aiWeb:input.aiWeb===true,aiApi:input.aiApi===true,maxAi,aiUsed:0,menus:input.menus===true,explore:input.explore===true,readRoutes:input.readRoutes===true,readTabs:input.readTabs===true,collectTabs:input.collectTabs===true,autoRecover:input.autoRecover===true,maxRetries:Number.isInteger(input.maxRetries)&&input.maxRetries>=1&&input.maxRetries<=5?input.maxRetries:3,maxMenus:Number.isInteger(input.maxMenus)&&input.maxMenus>=1&&input.maxMenus<=20?input.maxMenus:6,discovered:[],accountId,maxPages:input.maxPages,scroll:input.scroll===true,queue:[...new Set(seeds)],seeds:[...new Set(seeds)],seen:[],results:[],current:null,tabId:null,attempts:0,startedAt:Date.now()};
    await browserAgentEvent(job,'START',undefined,job.queue.length);s.job=job;browserAgentLog(s,'START');await browserAgentSave(s);return s;
   }
   if(!s.job)throw Error('nenhum trabalho');
@@ -2390,6 +2390,7 @@ async function browserAgentTick(){
   const interruptedPlan=j.planPending===url;
   if(interruptedPlan){j.planPending=null;browserAgentLog(s,'PLAN_UNKNOWN',origin);await browserAgentSave(s);}
   if(j.captureStarted===url){await finish('PAUSED','CAPTURE_UNCERTAIN');return;}
+  let readOnlyFailure=false;
   try{
    await browserAgentEvent(j,'CHECK',origin);
    if(!browserAgentUrl(url,s.sites,j.seeds.includes(url)||(j.explore===true&&(j.discovered??[]).includes(url)))||!await browserAgentPermission(origin)){await finish('PAUSED','PERMISSION_REVOKED');return;}
@@ -2399,10 +2400,14 @@ async function browserAgentTick(){
     await browserAgentEvent(j,'OPEN',origin);
     tab=await chrome.tabs.create({url,active:false});if(!tab?.id)throw Error('aba não criada');j.tabId=tab.id;await browserAgentSave(s);
    }
+   readOnlyFailure=true;
    await waitForTabComplete(tab.id,url,15000);
+   readOnlyFailure=false;
    const before=await chrome.tabs.get(tab.id);if(before.active||before.url!==url){await finish('PAUSED','TAB_CHANGED');return;}
    await browserAgentEvent(j,'INSPECT',origin);
+   readOnlyFailure=true;
    let inspected=(await chrome.scripting.executeScript({target:{tabId:tab.id},func:browserAgentInspect,args:[j.scroll,false,0,[],false,j.readRoutes===true]}))[0]?.result;
+   readOnlyFailure=false;
    const mergeInspection=(before,next)=>({...next,links:[...(before?.links??[]),...(next.links??[])],navigationLinks:[...(before?.navigationLinks??[]),...(next.navigationLinks??[])]});
    if((j.menus||j.scroll)&&!inspected?.blocked){
     const visited=[];
@@ -2523,7 +2528,30 @@ async function browserAgentTick(){
    await browserAgentClose(j);j.current=null;j.captureStarted=null;j.tabProgress=null;j.attempts=0;browserAgentLog(s,state,origin);await browserAgentSave(s);
   }catch(e){
    j.attempts++;
-   if(j.captureStarted===url||j.attempts>=3){await finish('PAUSED',j.captureStarted===url?'CAPTURE_UNCERTAIN':'RETRY_LIMIT');return;}
+   if(j.captureStarted===url){await finish('PAUSED','CAPTURE_UNCERTAIN');return;}
+   if(j.attempts>=(j.maxRetries??3)){
+    // Only a failure during initial read-only load/inspection can be isolated. Never skip
+    // an authorization failure, unverified account, changed tab or uncertain capture.
+    if(j.autoRecover===true&&readOnlyFailure&&j.queue.length){
+     try{
+      await browserAgentEvent(j,'CHECK',origin);
+      if(!await browserAgentPermission(origin))throw Error('permission revoked');
+      const current=j.tabId?await chrome.tabs.get(j.tabId).catch(()=>null):null;
+      if(current&&(current.active||current.url!==url||current.pendingUrl&&current.pendingUrl!==url))throw Error('context changed');
+      if(j.accountId&&marketplaceOf(url)){
+       if(!current)throw Error('account context unavailable');
+       const identity=await readCapturePageInfo(current.id);
+       if(!identity?.ok||identity.accountId!==j.accountId||identity.url!==url||identity.loginRequired||identity.challenge)throw Error('account context unavailable');
+      }
+      await browserAgentEvent(j,'UNKNOWN',origin);
+      j.results.push({url,state:'READ_FAILED',attempts:j.attempts});
+      j.seen.push(url);
+      await browserAgentClose(j);j.current=null;j.tabProgress=null;j.strategy=null;j.attempts=0;
+      browserAgentLog(s,'READ_FAILED_CONTINUE',origin);await browserAgentSave(s);return;
+     }catch{await finish('PAUSED','RECOVERY_CONTEXT_UNVERIFIED');return;}
+    }
+    await finish('PAUSED','RETRY_LIMIT');return;
+   }
    await browserAgentClose(j);browserAgentLog(s,'RETRY',origin);await browserAgentSave(s);
   }
  });}finally{browserAgentTickBusy=false;}
