@@ -111,6 +111,33 @@ try{
    assert.equal(runs.length,2);
    assert.ok(runs.every(r=>r.status==='COMPLETED'&&r.page_url.startsWith(sellerOrigin+'/')));
  }finally{resultDb.close();}
+ // Public search fixture: real extension reads DOM and persists the observations.
+ await context.route('https://lista.mercadolivre.com.br/**',route=>route.fulfill({status:200,contentType:'text/html',body:'<!doctype html><html lang="pt-BR"><meta charset="UTF-8"><body><ul><li class="ui-search-layout__item"><a href="https://produto.mercadolivre.com.br/MLB-123456-capacete"><h2 class="poly-component__title">Capacete CI Marca A</h2></a><span class="andes-money-amount">R$ 199,90</span><span>+100 vendidos</span><span>Patrocinado</span></li><li class="ui-search-layout__item"><a href="https://produto.mercadolivre.com.br/MLB-123457-capacete"><h2 class="poly-component__title">Capacete CI Marca B</h2></a><span class="andes-money-amount">R$ 249,90</span><span>+1 mil vendidos</span><span>4,8 de 5</span><span>30 avaliações</span></li></ul></body></html>'}));
+ await dashboard.locator('#account').selectOption(outcome.accountId);
+ await dashboard.keyboard.press('Control+k');
+ await dashboard.locator('#nav-search').fill('concorr');
+ await dashboard.locator('#nav-result-items [data-view=competition]').click();
+ await dashboard.locator('#autocomp-title').fill('Capacete CI');
+ await dashboard.locator('#autocomp-brand').fill('Marca');
+ const researched=dashboard.waitForResponse(r=>r.url().endsWith('/api/ipc')&&r.request().postDataJSON()?.method==='competitor.autonomous'&&r.request().postDataJSON()?.payload?.action==='enqueue');
+ await dashboard.locator('[data-act=autocomp-research]').click();
+ assert.equal((await (await researched).json()).ok,true);
+ await context.serviceWorkers()[0].evaluate(()=>dashboardCompetitorTick());
+ const competitionDb=new DatabaseSync(join(data,'marketplace-intelligence.db'),{readOnly:true});
+ try{
+   let job;
+   for(let i=0;i<120;i++){
+     job=competitionDb.prepare('SELECT * FROM competitor_autonomous_jobs WHERE account_id=? ORDER BY created_at DESC LIMIT 1').get(outcome.accountId);
+     if(['OBSERVED','NOT_VERIFIED'].includes(job?.status))break;
+     await sleep(500);
+   }
+   assert.equal(job?.status,'OBSERVED',JSON.stringify(job));
+   const rows=competitionDb.prepare('SELECT sold_lower_bound,observed_order FROM competitor_public_search_observations WHERE own_product_id=? ORDER BY sold_lower_bound DESC').all(job.own_product_id);
+   assert.deepEqual(rows.map(r=>[r.sold_lower_bound,r.observed_order]),[[1000,2],[100,1]]);
+ }finally{competitionDb.close();}
+ await dashboard.locator('[data-act=autocomp-refresh]').click();
+ await dashboard.getByText('+1 mil vendidos',{exact:true}).waitFor();
+ console.log('DASHBOARD_COMPETITOR_EVIDENCE actual dashboard, browser search, persisted sales evidence and ranking PASS');
  await dashboard.close();
  console.log('DASHBOARD_AUTONOMOUS_SCAN_EVIDENCE dashboard action, queued request, automatic portal opening, menu route discovery and two persisted page runs PASS');
  console.log('AUTONOMOUS_CAPTURE_EVIDENCE actual extension DOM, delayed seller summary, navigation, IPC and persisted SQLite rows PASS');
