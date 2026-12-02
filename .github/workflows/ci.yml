@@ -60,7 +60,7 @@ jobs:
         run: node --test installer/scripts/update-manager.test.mjs
   browser-ui:
     name: Chromium UI and SQLite end-to-end
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4

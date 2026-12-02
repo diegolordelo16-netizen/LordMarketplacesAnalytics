@@ -98,3 +98,7 @@ O diretório usa o mesmo registro e as mesmas ações de navegação. Não ampli
 - Modo foco, atalho de retorno, skip link, breadcrumb e melhor hierarquia visual responsiva.
 - Resumo de oportunidades no dashboard: recomendações registradas, filtro por estado, ordenação por confiança informada ou recência e encaminhamento para revisão e análise de crescimento. Sem impacto financeiro inventado.
 - Teste Chromium obrigatório na CI contra bundle do serviço e SQLite temporário, sem chamadas externas. Capturas de tela como artefatos; cenários de temas, layout, favoritos, persistência após reload, atalhos e viewport móvel. A execução precisa passar antes da homologação.
+
+## Versão candidata 4.2.0
+- Versionamento sincronizado no pacote, lockfile, serviço, manifesto, interface da extensão e instalador. Não publicar a release enquanto a revisão não estiver homologada. A série 4.1.3 do PR #75 permanece independente.
+- Runner do teste Chromium fixado em Ubuntu 24.04 após falha de dependências no Ubuntu 26.04; não desabilita o teste.
