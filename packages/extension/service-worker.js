@@ -316,6 +316,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === 'mi.flush') void flushQueue();
   if (alarm.name === 'mi.heartbeat') void browserAgentTick().catch(()=>{});
   if (alarm.name === 'mi.heartbeat') void competitorCatalogTick().catch(()=>{});
+  if (alarm.name === 'mi.sync') void dashboardCompetitorTick().catch(()=>{});
 });
 
 /** Envia um pedido ao host nativo. Lança se o host não estiver instalado. */
@@ -1587,8 +1588,10 @@ async function syncAllOpenSellerTabs(batchId, requestedMaxPages = 6) {
     if(!matched&&!advanced&&!resumeOrigin&&Object.hasOwn(SELLER_PORTALS,account.marketplace)){
       try{
         const portal=account.marketplace==='mercado_livre'?'https://vendedores.mercadolivre.com.br/resumo':SELLER_PORTALS[account.marketplace];
-        openedTab=await chrome.tabs.create({url:portal,active:false});
+        openedTab=await chrome.tabs.create({url:'about:blank',active:false});
         if(openedTab?.id){
+          await new Promise(resolve=>setTimeout(resolve,250));
+          await chrome.tabs.update(openedTab.id,{url:portal});
           for(let attempt=0;attempt<20;attempt++){
             const current=await chrome.tabs.get(openedTab.id);
             const info=await chrome.tabs.sendMessage(openedTab.id,{type:'MI_CAPTURE_PAGE_INFO'}).catch(()=>null);
@@ -2097,7 +2100,9 @@ async function executePublicCompetitorPlan(input){
           try{
             const url=new URL(row.url),valid=url.protocol==='https:'&&!url.port&&!url.username&&!url.password&&['lista.mercadolivre.com.br','shopee.com.br','www.amazon.com.br'].includes(url.hostname);
             if(!valid)throw Error('URL pública fora do escopo.');
-            temporary=await chrome.tabs.create({url:url.href,active:false});
+            temporary=await chrome.tabs.create({url:'about:blank',active:false});
+            await new Promise(resolve=>setTimeout(resolve,250));
+            await chrome.tabs.update(temporary.id,{url:url.href});
             await waitForTabComplete(temporary.id,url.href,10000);
             let captured;
             for(let attempt=0;attempt<4;attempt++){
@@ -2123,6 +2128,22 @@ async function executePublicCompetitorPlan(input){
 // verified search result. Never mark a failed or undispatched product as done.
 const COMP_CATALOG_KEY='mi.competitor.catalog.v1';
 let catalogTickBusy=false;
+let dashboardCompetitorBusy=false;
+async function dashboardCompetitorTick(){
+ if(dashboardCompetitorBusy||publicPlanBusy||catalogTickBusy)return;
+ dashboardCompetitorBusy=true;
+ try{
+  const response=await callService('competitor.autonomous',{action:'claim'});
+  if(!response?.ok||!response.result?.claimed)return;
+  const job=response.result;
+  let outcomes;
+  try{
+    const result=await executePublicCompetitorPlan({...job,kind:'TITLE',confirmed:true});
+    outcomes=result.outcomes;
+  }catch(e){outcomes=job.marketplaces.map(marketplace=>({marketplace,status:'NOT_VERIFIED',reason:String(e?.message||e).slice(0,500)}));}
+  await callService('competitor.autonomous',{action:'finish',id:job.id,lease:job.lease,outcomes});
+ }finally{dashboardCompetitorBusy=false;}
+}
 async function competitorCatalog(action,input={}){
  return withCompetitorSchedule(async()=>{
   const existing=(await chrome.storage.local.get(COMP_CATALOG_KEY))[COMP_CATALOG_KEY];
