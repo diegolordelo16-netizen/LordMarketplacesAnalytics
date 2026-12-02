@@ -4613,6 +4613,19 @@ describe('Opportunity triage',()=>{
   });
 });
 
+describe('Personal browser supervision',()=>{
+  it('returns authenticated actor events only and validates bounded requests',async()=>{
+    const jobId='123e4567-e89b-42d3-a456-426614174000';
+    expect((await call('browser.agent.event',{jobId,event:'START'})).ok).toBe(true);
+    expect((await call('browser.agent.event',{jobId,event:'CAPTURE',count:0})).ok).toBe(true);
+    expect((await call('browser.agent.status',{limit:0})).ok).toBe(false);
+    expect((await call('browser.agent.status',{limit:10})).result).toEqual([expect.objectContaining({jobId,action:'BROWSER_AGENT_CAPTURE',count:0}),expect.objectContaining({jobId,action:'BROWSER_AGENT_START'})]);
+    expect((await call('user.upsert',{email:'browser-viewer@local.test',displayName:'Viewer',role:'visualizador',password:'senha-viewer-123'})).ok).toBe(true);
+    const login=await call('auth.login',{email:'browser-viewer@local.test',password:'senha-viewer-123'},false);
+    const other=(login.result as {token:string}).token;
+    expect((await service.handle({id:'other-browser',protocolVersion:1,method:'browser.agent.status',payload:{},token:other})).result).toEqual([]);
+  });
+});
 describe('Exhaustive registered IPC authorization boundary',()=>{
   it('denies every nonpublic handler without a session before executing it',async()=>{
     const registered=[...(service as unknown as {handlers:Map<string,unknown>}).handlers.keys()];

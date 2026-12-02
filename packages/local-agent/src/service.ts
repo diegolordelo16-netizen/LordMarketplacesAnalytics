@@ -212,6 +212,7 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'capture.vision.learn': 'execute_task',
   'navigation.observe': 'execute_task',
   'browser.agent.event': 'execute_task',
+  'browser.agent.status': 'view_reports',
   'browser.agent.plan': 'execute_task',
   'navigation.list': 'execute_task',
   'navigation.graph': 'execute_task',
@@ -1792,19 +1793,25 @@ export class LocalService {
       if(i.ownerId!==auth.userId)throw Error('responsável pela navegação mudou');
       const allowed=()=>!this.readEmergency().paused&&this.permitted(auth,'execute_task')&&effectiveAiLimits(db,i.accountId??undefined).enabled&&(!i.accountId||!!db.row('SELECT id FROM accounts WHERE id=? AND is_active=1 AND verified_by_user=1',i.accountId));
       if(!allowed())throw Error('planejamento externo não autorizado');
-      if(i.mode==='WEB_CHECK'){this.audit(auth,'BROWSER_AGENT_PLAN_WEB','browser_agent',i.jobId,'OK');return {ok:true};}
+      if(i.mode==='WEB_CHECK'){this.audit(auth,'BROWSER_AGENT_PLAN_WEB','browser_agent',i.jobId,'OK',undefined,{goal:i.goal});return {ok:true};}
       if(!gemini.hasKey())return {ok:false,error:'NO_KEY'};
       db.transaction(()=>{
         const key='lord_control:browser_plan_api_attempts',row=db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?',key),now=Date.now();
         const recent=z.array(z.number()).parse(row?JSON.parse(row.value_json):[]).filter(t=>t<=now&&now-t<86400000);
         if(recent.length>=5||recent.some(t=>now-t<60000))throw Error('limite API de planejamento atingido');
         saveControlSetting(key,[...recent,now],auth.userId);
-        this.audit(auth,'BROWSER_AGENT_PLAN_API','browser_agent',i.jobId,'STARTED');
+        this.audit(auth,'BROWSER_AGENT_PLAN_API','browser_agent',i.jobId,'STARTED',undefined,{goal:i.goal});
       });
       const answer=await gemini.call({agentKey:'browser.plan',model:'gemini-2.5-flash-lite',...(i.accountId?{accountId:i.accountId}:{}),systemPrompt:'Priorize uma categoria de navegação dentre as opções fornecidas. Responda exclusivamente uma categoria literal. Não forneça comandos, URLs, valores ou instruções de clique.',userContent:JSON.stringify({goal:i.goal,categories:i.categories,controls:i.controls}),temperature:0,budget:{maxOutputTokens:32}});
       const parsed=answer.ok?browserPlanCategories.safeParse(answer.text.trim()):null;
       if(!allowed()||!parsed?.success||!i.categories.includes(parsed.data)){this.audit(auth,'BROWSER_AGENT_PLAN_API','browser_agent',i.jobId,'FAILED',answer.ok?'resposta inválida ou autorização alterada':answer.errorCode);return {ok:false,error:answer.ok?'INVALID_RESPONSE':answer.errorCode};}
-      this.audit(auth,'BROWSER_AGENT_PLAN_API','browser_agent',i.jobId,'OK',undefined,{category:parsed.data});return {ok:true,category:parsed.data};
+      this.audit(auth,'BROWSER_AGENT_PLAN_API','browser_agent',i.jobId,'OK',undefined,{category:parsed.data,goal:i.goal});return {ok:true,category:parsed.data};
+    });
+    // Read-only personal timeline; browser events are not a heartbeat or a guarantee of progress.
+    this.register('browser.agent.status',(payload,auth)=>{
+      if(!auth||auth.technicalExecutor)throw Error('sessão de usuário necessária');
+      const i=z.object({limit:z.number().int().min(1).max(100).default(50)}).strict().parse(payload??{});
+      return db.rows("SELECT at,entity_id jobId,action,result,reason,CASE WHEN json_valid(after_json) THEN json_extract(after_json,'$.origin') END origin,CASE WHEN json_valid(after_json) THEN json_extract(after_json,'$.count') END count,CASE WHEN json_valid(after_json) THEN json_extract(after_json,'$.goal') END goal,CASE WHEN json_valid(after_json) THEN json_extract(after_json,'$.category') END category FROM audit_log WHERE entity='browser_agent' AND actor_user_id=? AND action GLOB 'BROWSER_AGENT_*' ORDER BY id DESC LIMIT ?",auth.userId,i.limit);
     });
     this.register('browser.agent.event',(payload,auth)=>{
       if(!auth||auth.technicalExecutor)throw Error('sessão de usuário necessária');

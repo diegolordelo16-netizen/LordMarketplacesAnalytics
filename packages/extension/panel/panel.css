@@ -139,3 +139,13 @@ body>section.card{scroll-margin-top:12px}body>section.card[hidden]{display:none}
 :root[data-lord-accent=teal]{--accent:#54d2c1}:root[data-lord-accent=violet]{--accent:#c1a4ff}:root[data-lord-accent=blue]{--accent:#8ebcff}
 :root[data-lord-theme=light][data-lord-accent=teal]{--accent:#08756d}:root[data-lord-theme=light][data-lord-accent=violet]{--accent:#6942b8}:root[data-lord-theme=light][data-lord-accent=blue]{--accent:#1759b0}
 @media(prefers-color-scheme:light){:root[data-lord-theme=auto][data-lord-accent=teal]{--accent:#08756d}:root[data-lord-theme=auto][data-lord-accent=violet]{--accent:#6942b8}:root[data-lord-theme=auto][data-lord-accent=blue]{--accent:#1759b0}}
+
+/* Shared semantic controls; accent selection also applies to primary actions. */
+:root{--lord-font:-apple-system,"Segoe UI",Inter,system-ui,sans-serif;--lord-radius-control:9px;--lord-primary-bg:#364cc3;--lord-primary-hover:#2839a2;--lord-primary-text:#fff}
+:root[data-lord-accent=teal]{--lord-primary-bg:#08756d;--lord-primary-hover:#065951}
+:root[data-lord-accent=violet]{--lord-primary-bg:#6942b8;--lord-primary-hover:#503092}
+:root[data-lord-accent=blue]{--lord-primary-bg:#1759b0;--lord-primary-hover:#12458b}
+body{font-family:var(--lord-font)}
+button.primary{background:var(--lord-primary-bg);border-color:var(--lord-primary-bg);color:var(--lord-primary-text)}
+button.primary:not(:disabled):hover{background:var(--lord-primary-hover);border-color:var(--lord-primary-hover)}
+:is(button,input:not([type=radio]):not([type=checkbox]),select,textarea){border-radius:var(--lord-radius-control)}

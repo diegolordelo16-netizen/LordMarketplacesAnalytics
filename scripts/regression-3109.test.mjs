@@ -658,7 +658,7 @@ test('funil lê apenas contagens explícitas e não converte percentuais em even
 
 test('painel Growth utiliza o escopo da conta e preserva valores ausentes',async()=>{
   const calls=[];
-  const ctx=vm.createContext({state:{accountId:'loja-b'},comparisonPreset:()=>['2025-01-08','2025-01-14','2025-01-01','2025-01-07'],api:async(method,payload)=>{
+  const ctx=vm.createContext({state:{accountId:'loja-b'},renderObservedFunnel:()=>'',comparisonPreset:()=>['2025-01-08','2025-01-14','2025-01-01','2025-01-07'],api:async(method,payload)=>{
     calls.push([method,structuredClone(payload)]);
     if(method==='control.policy.get')return {policy:{paused:false,days:7,modules:{funnel:{enabled:true,level:1}},recoveryPct:[25,50,100],minVisits:100,minOrders:10}};
     return {rows:[{id:'one',accountId:'loja-b',label:'Anúncio B',comparisonQuality:{comparable:true},growthOpportunity:{funnel:{visits:100,orders:10,conversionPct:10},scenarios:[],best:null},funnelDetails:{totalImpressions:200,checkout:12}},{id:'two',accountId:'loja-a',label:'Não exibir',comparisonQuality:{comparable:true},growthOpportunity:{funnel:{},scenarios:[]}}]};
@@ -794,4 +794,16 @@ test('layouts preserve validated filters and all ten named templates',()=>{
   assert.equal(result[0].filters.days,90);assert.equal(result[0].filters.comparisonDays,30);assert.equal(result[0].accountId,'a');
   assert.equal(vm.runInContext('Object.keys(DASH_PRESETS).length',ctx),10);
   assert.equal(vm.runInContext('Object.values(DASH_PRESETS).every(p=>p.length===8&&new Set(p).size===8)',ctx),true);
+});
+
+test('specialized charts preserve unknown observations and do not synthesize stages',()=>{
+ const ctx=vm.createContext({esc:String,brl:String,num:String,pct:String});vm.runInContext(dashboard.slice(dashboard.indexOf('function historyMetricConfig('),dashboard.indexOf('function dt(')),ctx);
+ const heat=vm.runInContext('renderHistoryChart([{date:"2026-11-01",orders:0},{date:"2026-11-03",orders:8}],"orders","heatmap")',ctx);
+ assert.match(heat,/2026-11-02 · Sem observação/);assert.match(heat,/2026-11-01 · 0/);
+ const spark=vm.runInContext('renderHistoryChart([{date:"2026-11-01",orders:0},{date:"2026-11-03",orders:8}],"orders","sparkline")',ctx);
+ assert.equal((spark.match(/M /g)||[]).length,2);
+ const funnel=vm.runInContext('renderObservedFunnel({label:"A",growthOpportunity:{funnel:{visits:10,orders:0}}})',ctx);
+ assert.match(funnel,/Sem observação/);assert.match(funnel,/<strong>0<\/strong>/);
+ assert.equal(vm.runInContext('renderParticipationTreemap([{current:{metrics:{gmv:-10}}}],"gmv",String)',ctx),'');
+ assert.equal(vm.runInContext('renderForecastVisual([{week:1,low:8,value:4,high:9}])',ctx),'');
 });

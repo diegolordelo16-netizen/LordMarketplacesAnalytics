@@ -112,11 +112,31 @@ function sliceHistoryPoints(points, days) {
   const from=dates.reduce((max,date)=>Math.max(max,date),-Infinity)-(n-1)*86400000;
   return points.filter(p=>dateValue(p)>=from);
 }
+function renderHistoryHeatmap(valid,metric,meta){
+  const day=86400000,observed=new Map(valid.map(p=>[p.date,p[metric]]));
+  const start=Date.parse(valid[0].date+'T00:00:00Z'),end=Date.parse(valid.at(-1).date+'T00:00:00Z');
+  const from=Math.max(start,end-365*day),scale=valid.reduce((max,p)=>Math.max(max,Math.abs(p[metric])),1);
+  const cells=[];
+  for(let ms=from;ms<=end;ms+=day){const date=new Date(ms).toISOString().slice(0,10),v=observed.get(date);
+    const label=date+' · '+(v===undefined?'Sem observação':meta.format(v));
+    const level=v===undefined?0:Math.min(5,Math.ceil(Math.abs(v)/scale*5));
+    cells.push('<span tabindex="0" class="lord-heat-cell '+(v===undefined?'missing':v<0?'negative':'positive')+' level-'+level+'" aria-label="'+esc(label)+'" title="'+esc(label)+'">'+esc(date.slice(8,10))+'</span>');
+  }
+  return '<p class="muted small">Mapa diário de observações; intensidade relativa ao maior valor absoluto, negativos em vermelho, ausentes hachurados. Não agrega dias.</p><div class="lord-heatmap" role="group" aria-label="'+esc(meta.label)+'">'+cells.join('')+'</div><details><summary>Valores observados</summary><div class="table-wrap"><table><thead><tr><th>Data UTC</th><th>Valor</th></tr></thead><tbody>'+valid.map(p=>'<tr><td>'+esc(p.date)+'</td><td>'+esc(meta.format(p[metric]))+'</td></tr>').join('')+'</tbody></table></div></details>';
+}
+function renderHistorySparkline(valid,metric,meta){
+  const dates=valid.map(p=>Date.parse(p.date+'T00:00:00Z')),values=valid.map(p=>p[metric]),lo=Math.min(...values),hi=Math.max(...values),span=Math.max(1,hi-lo);
+  const x=i=>5+(dates[i]-dates[0])/Math.max(86400000,dates.at(-1)-dates[0])*230,y=v=>35-(v-lo)/span*30;
+  const path=valid.map((p,i)=>(i&&dates[i]-dates[i-1]===86400000?'L':'M')+' '+x(i)+' '+y(p[metric])).join(' ');
+  return '<div class="lord-spark"><strong>'+esc(meta.format(values.at(-1)))+'</strong><svg viewBox="0 0 240 42" role="img" aria-label="'+esc(meta.label+' de '+valid[0].date+' a '+valid.at(-1).date)+'"><path class="trend-path" stroke="currentColor" d="'+path+'"/>'+valid.map((p,i)=>'<circle cx="'+x(i)+'" cy="'+y(p[metric])+'" r="2" fill="currentColor"><title>'+esc(p.date+' · '+meta.format(p[metric]))+'</title></circle>').join('')+'</svg><p class="muted small">Última observação · '+esc(valid.at(-1).date)+' · '+valid.length+' datas observadas</p></div>';
+}
 function renderHistoryChart(points, metric = 'gmvCents', mode = 'line', days = 'all') {
   const config=historyMetricConfig();
   const selected = Object.hasOwn(config,metric) ? metric : 'gmvCents';
   const meta = config[selected];
   const valid = validHistoryPoints(sliceHistoryPoints(points,days),selected);
+  if(mode==='heatmap'&&valid.length)return renderHistoryHeatmap(valid,selected,meta);
+  if(mode==='sparkline'&&valid.length)return renderHistorySparkline(valid,selected,meta);
   if (mode === 'table' && valid.length) return `<div class="table-wrap lord-history-table"><table><thead><tr><th>Data (UTC)</th><th>${esc(meta.label)}</th></tr></thead><tbody>${valid.map(p=>`<tr><td>${esc(p.date)}</td><td>${esc(meta.format(p[selected]))}</td></tr>`).join('')}</tbody></table></div>`;
   if (valid.length < 2) return `<div class="exec-history-empty"><span class="exec-metric-icon blue" aria-hidden="true"><span class="icon-trend">→</span></span>
     <strong>${valid.length ? esc(meta.format(valid[0][selected])) : 'Sem série para este recorte'}</strong>
@@ -151,6 +171,34 @@ function renderHistoryChart(points, metric = 'gmvCents', mode = 'line', days = '
     <div class="exec-chart-legend"><span class="exec-legend-marker" style="--series: ${meta.color}"></span>${esc(meta.label)} <span>·</span> ${valid.length} dias com dados</div><details class="lord-chart-detail"><summary>Explorar observações por data</summary><div class="table-wrap lord-history-table"><table><thead><tr><th>Data (UTC)</th><th>${esc(meta.label)}</th></tr></thead><tbody>${valid.map(p=>`<tr><td>${esc(p.date)}</td><td>${esc(meta.format(p[selected]))}</td></tr>`).join('')}</tbody></table></div></details>`;
 }
 
+function renderComparisonVisual(rows,metric,format){
+  const visible=rows.filter(r=>[r.current?.metrics?.[metric],r.previous?.metrics?.[metric]].some(v=>typeof v==='number'&&Number.isFinite(v))).slice(0,12);
+  if(!visible.length)return '';
+  const scale=visible.reduce((max,r)=>Math.max(max,...[r.current?.metrics?.[metric],r.previous?.metrics?.[metric]].filter(Number.isFinite).map(Math.abs)),1);
+  const bar=(v,label)=>typeof v==='number'&&Number.isFinite(v)?'<div class="lord-compare-track" aria-label="'+esc(label+': '+format(v))+'"><span class="'+(v<0?'negative':'positive')+'" style="width:'+Math.abs(v)/scale*100+'%"></span><small>'+esc(label+': '+format(v))+'</small></div>':'<small>'+esc(label)+': sem observação</small>';
+  return '<details open><summary>Comparativo visual — até 12 linhas</summary><p class="muted small">Magnitude das observações. O sinal aparece no valor e na cor; comparabilidade deve ser verificada na tabela.</p>'+visible.map(r=>'<div class="lord-compare-row"><strong>'+esc(r.label||r.id)+'</strong>'+bar(r.current?.metrics?.[metric],'Atual')+bar(r.previous?.metrics?.[metric],'Anterior')+'</div>').join('')+'</details>';
+}
+function renderParticipationTreemap(rows,metric,format){
+  if(!['gmv','netRevenue','orders','visits'].includes(metric))return '';
+  const valid=rows.filter(r=>typeof r.current?.metrics?.[metric]==='number'&&Number.isFinite(r.current.metrics[metric])&&r.current.metrics[metric]>0);
+  const total=valid.reduce((sum,r)=>sum+r.current.metrics[metric],0);
+  if(!Number.isFinite(total)||total<=0)return '';
+  let offset=0;
+  const rects=valid.map((r,i)=>{const width=r.current.metrics[metric]/total*1000,x=offset;offset+=width;return '<rect x="'+x+'" y="0" width="'+width+'" height="110" fill="currentColor" opacity="'+(0.35+(i%4)*0.15)+'" stroke="var(--surface)" stroke-width="1"><title>'+esc((r.label||r.id)+': '+format(r.current.metrics[metric]))+'</title></rect>';}).join('');
+  return '<details><summary>Treemap de participação observada</summary><p class="muted small">Somente valores positivos das linhas retornadas; não representa a participação total da loja. Sem dados ausentes ou negativos no denominador.</p><svg class="lord-treemap" viewBox="0 0 1000 110" role="img" aria-label="Área proporcional ao valor observado">'+rects+'</svg><p>'+valid.map(r=>esc(r.label||r.id)+': '+esc(num(r.current.metrics[metric]/total*100,1))+'%').join(' · ')+'</p></details>';
+}
+function renderObservedFunnel(row){
+  const f=row?.growthOpportunity?.funnel||{},d=row?.funnelDetails||{};
+  const stages=[['Impressões totais',d.totalImpressions],['Visitas',f.visits],['Carrinho',d.addToCart],['Checkout',d.checkoutStarts],['Pedidos',f.orders]];
+  const scale=stages.reduce((max,[,v])=>typeof v==='number'&&Number.isFinite(v)&&v>=0?Math.max(max,v):max,1);
+  return '<details><summary>Visualizar etapas: '+esc(row.label||row.id)+'</summary><p class="muted small">Contagens observadas por etapa, não usuários únicos nem coorte comprovada. Não calcula perdas quando as origens são incompatíveis.</p>'+stages.map(([label,v])=>'<div class="lord-funnel-row"><span>'+esc(label)+'</span>'+(typeof v==='number'&&Number.isFinite(v)&&v>=0?'<div class="lord-funnel-track"><span style="width:'+v/scale*100+'%"></span><strong>'+num(v)+'</strong></div>':'<span>Sem observação</span>')+'</div>').join('')+'</details>';
+}
+function renderForecastVisual(points){
+  const valid=(Array.isArray(points)?points:[]).filter(p=>[p.value,p.low,p.high].every(Number.isFinite)&&p.low<=p.value&&p.value<=p.high);
+  if(!valid.length)return '';
+  const lo=Math.min(...valid.map(p=>p.low)),hi=Math.max(...valid.map(p=>p.high)),span=Math.max(1,hi-lo);
+  return '<div class="lord-forecast-visual"><p class="muted small">Estimativa futura e faixa heurística; escala de '+num(lo,2)+' a '+num(hi,2)+'.</p>'+valid.map(p=>'<div class="lord-compare-row"><strong>Semana '+esc(p.week)+'</strong><div class="lord-range-track"><span style="left:'+(p.low-lo)/span*100+'%;width:'+(p.high-p.low)/span*100+'%"></span><i style="left:'+(p.value-lo)/span*100+'%"></i></div><small>'+num(p.low,2)+' – '+num(p.high,2)+' · '+num(p.value,2)+'</small></div>').join('')+'</div>';
+}
 function dt(iso) {
   if (!iso) return '—';
   const d = new Date(iso);
@@ -421,7 +469,7 @@ async function viewExec() {
             <label><span class="sr-only">Métrica do gráfico</span><select id="history-metric" ${history?.error ? 'disabled' : ''}>${Object.entries(historyMetricConfig()).map(([key, metric]) => `<option value="${esc(key)}" ${key === historyMetric ? 'selected' : ''}>${esc(metric.label)}</option>`).join('')}</select></label>
           </header>
           <div class="card-body">
-            <div class="lord-chart-tools"><label>Visualização<select id="history-chart-mode" ${history?.error ? 'disabled' : ''}>${[['line','Linha'],['area','Área'],['bar','Barras'],['table','Tabela']].map(([key,label])=>`<option value="${key}" ${historyMode===key?'selected':''}>${label}</option>`).join('')}</select></label><label>Recorte visual<select id="history-zoom" ${history?.error?'disabled':''}>${[['all','Todo o período'],['7','Últimos 7 dias do recorte'],['14','Últimos 14 dias'],['30','Últimos 30 dias']].map(([key,label])=>`<option value="${key}" ${String(state.historyZoom||'all')===key?'selected':''}>${label}</option>`).join('')}</select></label><button type="button" class="btn" data-act="history-csv" ${history?.error?'disabled':''}>CSV</button><button type="button" class="btn" data-act="history-export" ${history?.error?'disabled':''}>Exportar série JSON</button></div>
+            <div class="lord-chart-tools"><label>Visualização<select id="history-chart-mode" ${history?.error ? 'disabled' : ''}>${[['line','Linha'],['area','Área'],['bar','Barras'],['heatmap','Mapa de calor'],['sparkline','Sparkline'],['table','Tabela']].map(([key,label])=>`<option value="${key}" ${historyMode===key?'selected':''}>${label}</option>`).join('')}</select></label><label>Recorte visual<select id="history-zoom" ${history?.error?'disabled':''}>${[['all','Todo o período'],['7','Últimos 7 dias do recorte'],['14','Últimos 14 dias'],['30','Últimos 30 dias']].map(([key,label])=>`<option value="${key}" ${String(state.historyZoom||'all')===key?'selected':''}>${label}</option>`).join('')}</select></label><button type="button" class="btn" data-act="history-csv" ${history?.error?'disabled':''}>CSV</button><button type="button" class="btn" data-act="history-export" ${history?.error?'disabled':''}>Exportar série JSON</button></div>
             <div id="history-chart" aria-live="polite">${history?.error ? '<div class="empty bad-text">Falha ao carregar o histórico.</div>' : renderHistoryChart(historyPoints, historyMetric, historyMode,state.historyZoom||'all')}</div>
             <p class="exec-chart-caption">Cada ponto é a última observação do dia (UTC). Lacunas indicam dias sem dados.</p>
           </div>
@@ -999,20 +1047,36 @@ async function viewAgents() {
     state.accountId?read('Aprendizado',api('agent.workspace.learning',{accountId:state.accountId})):Promise.resolve(null),
   ]);
   const allowed=method=>Array.isArray(state.allowedMethods)&&state.allowedMethods.includes(method);
-  const [limits,providers,queue,navigation]=await Promise.all([
+  const [limits,providers,queue,navigation,taskRows,browserEvents]=await Promise.all([
     allowed('control.ai.get')?read('Limites efetivos',api('control.ai.get',{accountId:state.accountId||null})):null,
     allowed('ai.providers.overview')?read('Provedores',api('ai.providers.overview',{limit:20})):null,
     read('Fila',api('task.list',{accountId:state.accountId||undefined,summaryOnly:true})),
-    state.accountId?read('Memória de navegação',api('navigation.summary',{accountId:state.accountId})):null
+    state.accountId?read('Memória de navegação',api('navigation.summary',{accountId:state.accountId})):null,
+    read('Tarefas e progresso',api('task.list',{accountId:state.accountId||undefined})),
+    read('Eventos pessoais de navegação',api('browser.agent.status',{limit:50}))
   ]);
   const aiOperations=card('Operação e disponibilidade da IA',`
     <div class="lord-ai-summary"><div class="kpi"><span class="l">Tarefas em execução</span><span class="v">${Array.isArray(queue)?num(queue.find(row=>row.status==='RUNNING')?.total??0):'—'}</span></div><div class="kpi"><span class="l">Tarefas pausadas</span><span class="v">${Array.isArray(queue)?num(queue.find(row=>row.status==='PAUSED')?.total??0):'—'}</span></div><div class="kpi"><span class="l">Rotas observadas</span><span class="v">${Array.isArray(navigation?.routes)?num(navigation.routes.length):'—'}</span></div></div>
     <p class="muted small">A fila é operacional, não um contador de execuções de IA. A disponibilidade do provedor reflete o último resultado conhecido, não uma sondagem ao vivo.</p>
     ${Array.isArray(providers?.credentials)?table(['Provedor','Modelo','Estado registrado'],providers.credentials.map(p=>`<tr><td>${esc(p.provider)}</td><td>${esc(p.model||'—')}</td><td>${esc(({DISABLED:'Desabilitado',COOLDOWN:'Em espera',LOCAL_QUOTA:'Limite local',LAST_OK:'Última chamada OK',UNCERTAIN:'Resultado incerto',LAST_ERROR:'Último erro',UNTESTED:'Não testado'})[p.availability]||'—')}</td></tr>`),'Nenhuma credencial configurada.'):'<p class="muted">Disponibilidade dos provedores não consultada para esta sessão.</p>'}
     <div class="actions"><button class="btn" data-act="nav" data-view="tasks">Pausar, retomar ou cancelar na fila</button><button class="btn" data-act="nav" data-view="browserSync">Rotas e recuperação</button></div>`);
+  const taskOverview=card('Supervisão operacional de tarefas',
+    '<p class="muted small">Progresso registrado por item, incluindo concluídos, falhas e ignorados. Não é progresso de inferência. Ações usam a fila existente e suas permissões.</p>'
+    +'<button type="button" class="btn" data-act="task-refresh">Atualizar progresso</button>'
+    +(Array.isArray(taskRows)?table(['Tarefa','Estado','Progresso','Próxima etapa / controle'],taskRows.slice(0,100).map(t=>{
+      const p=t.progress||{},id=esc(t.id),terminal=['COMPLETED','FAILED','CANCELLED'].includes(t.status);
+      const canPause=['RUNNING','WAITING_BROWSER','PENDING','SCHEDULED'].includes(t.status);
+      const buttons='<div class="actions"><button class="btn tiny" data-act="task-pause" data-id="'+id+'" '+(canPause?'':'disabled')+'>Pausar</button><button class="btn tiny" data-act="task-resume" data-id="'+id+'" '+(t.status==='PAUSED'?'':'disabled')+'>Retomar</button><button class="btn tiny ghost" data-act="task-cancel" data-id="'+id+'" '+(terminal?'disabled':'')+'>Cancelar</button></div>';
+      return '<tr><td>'+esc(t.name||t.kind||t.id)+'</td><td>'+badge(t.status||'—')+'</td><td>'+num(p.finished)+' / '+num(p.total)+(typeof p.percent==='number'?'<br><progress max="100" value="'+Math.max(0,Math.min(100,p.percent))+'" aria-label="Progresso da tarefa"></progress> '+num(p.percent)+'%':'')+'<div class="muted small">Falhas: '+num(p.failed)+' · Pendentes: '+num(p.pending)+'</div></td><td>'+buttons+'</td></tr>';
+    }),'Nenhuma tarefa registrada.'):'<p class="muted">Fila detalhada indisponível.</p>'));
+  const browserTimeline=card('Agente de navegação — eventos e decisões registrados',
+    '<p class="muted small">Eventos pessoais do usuário autenticado, de todas as lojas; não representam um sinal ao vivo. Para comandos do agente de navegação, use o painel da extensão. Nenhum percentual é inferido.</p>'
+    +(Array.isArray(browserEvents)?table(['Data','Execução','Evento','Objetivo / decisão','Resultado','Origem / quantidade'],browserEvents.map(e=>'<tr><td>'+dt(e.at)+'</td><td>'+esc(String(e.jobId||'').slice(0,8))+'</td><td>'+esc(String(e.action||'').replace('BROWSER_AGENT_',''))+'</td><td>'+esc(e.goal||'—')+' / '+esc(e.category||'—')+'</td><td>'+esc(e.result||'—')+' · '+esc(e.reason||'—')+'</td><td>'+esc(e.origin||'—')+' · '+num(e.count)+'</td></tr>'),'Nenhum evento pessoal registrado.'):'<p class="muted">Histórico indisponível.</p>')
+    +'<button type="button" class="btn" data-act="nav" data-view="browserSync">Coletas e memória de navegação</button>');
+  const routing=card('Decisões de roteamento e fallback',Array.isArray(providers?.history)?table(['Data','Tarefa','Credencial','Motivo'],providers.history.map(e=>'<tr><td>'+dt(e.at)+'</td><td>'+esc(e.task)+'</td><td>'+esc(providers.credentials?.find(p=>p.id===e.credential_id)?.label||'—')+'</td><td>'+esc(e.reason)+'</td></tr>'),'Nenhuma decisão registrada.'):'<p class="muted">Consulta não disponível para esta sessão.</p>');
   const b = budget || {};
   const effective=limits?.effective;
-  return aiOperations+card('Política efetiva de IA',effective?`<div class="lord-ai-summary"><div class="kpi"><span class="l">Execução</span><span class="v">${effective.enabled===true?'Habilitada':effective.enabled===false?'Bloqueada':'—'}</span></div><div class="kpi"><span class="l">Modelo fixado</span><span class="v">${esc(effective.model||'Seleção por política')}</span></div><div class="kpi"><span class="l">Teto diário estimado (USD)</span><span class="v">${num(effective.dailyCostLimitUsd,2)}</span></div><div class="kpi"><span class="l">Teto diário de tokens</span><span class="v">${num(effective.dailyTokenLimit)}</span></div></div><p class="muted small">Limites do serviço local; não confirmam a disponibilidade de provedores externos.</p><button class="btn" data-act="nav" data-view="controlCenter">Configurar limites</button>`:'<p class="muted">Política não disponível para a sessão atual.</p>')+agentCommandSummary(runs,budget,memory,recommendations,aiModels,commercialLearning,failures)+card('Orçamento e consumo do Gemini', `
+  return aiOperations+taskOverview+browserTimeline+routing+card('Política efetiva de IA',effective?`<div class="lord-ai-summary"><div class="kpi"><span class="l">Execução</span><span class="v">${effective.enabled===true?'Habilitada':effective.enabled===false?'Bloqueada':'—'}</span></div><div class="kpi"><span class="l">Modelo fixado</span><span class="v">${esc(effective.model||'Seleção por política')}</span></div><div class="kpi"><span class="l">Teto diário estimado (USD)</span><span class="v">${num(effective.dailyCostLimitUsd,2)}</span></div><div class="kpi"><span class="l">Teto diário de tokens</span><span class="v">${num(effective.dailyTokenLimit)}</span></div></div><p class="muted small">Limites do serviço local; não confirmam a disponibilidade de provedores externos.</p><button class="btn" data-act="nav" data-view="controlCenter">Configurar limites</button>`:'<p class="muted">Política não disponível para a sessão atual.</p>')+agentCommandSummary(runs,budget,memory,recommendations,aiModels,commercialLearning,failures)+card('Orçamento e consumo do Gemini', `
     <div class="kpi-grid">
       <div class="kpi"><div class="l">Chamadas (24h)</div><div class="v">${num(b.callsToday)}</div></div>
       <div class="kpi"><div class="l">Tokens entrada</div><div class="v">${num(b.tokensIn)}</div></div>
@@ -2095,7 +2159,7 @@ async function viewCommercialGoals(){
  const f=(v,m)=>v===null||v===undefined?'—':m==='gmv'||m==='netRevenue'?(v/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'}):num(v,2);
  const body=card('Acompanhamento de metas','<p>Recorte cumulativo desde o início até o último dia completo anterior à data de corte, ou fim da meta. Não soma capturas. Projeção linear é apenas cenário de ritmo constante, não previsão. Metas não são aditivas.</p><label>Corte UTC exclusivo<input id="goals-asof" type="date" value="'+esc(asOf)+'"></label><button class="btn" data-act="goals-filter">Consultar</button>'+table(['Meta / período','Alvo','Realizado','Progresso','Esperado até corte','Restante / dia','Projeção linear','Situação / evidência','Ações'],r.rows.map(x=>{
  const g=x.goal,m=g.metric,attrs=' data-account="'+esc(accountId)+'" data-revision="'+esc(cfg.revision)+'" data-id="'+esc(x.id)+'"';
- return '<tr><td>'+esc(g.label)+'<br><small>'+esc(g.from+' / '+g.to+' · '+GOAL_METRICS[m])+'</small></td><td>'+f(g.target,m)+'</td><td>'+f(x.actual,m)+'</td><td>'+esc(x.progressPct===null?'—':num(x.progressPct,2)+'%')+'</td><td>'+f(x.expectedToDate,m)+'</td><td>'+f(x.requiredPerDay,m)+'</td><td>'+f(x.linearProjection,m)+'</td><td>'+esc(GOAL_STATUS[x.status]||x.status)+'<br><small>'+esc(x.evidenceId||'')+' '+esc(x.capturedAt||'')+'</small></td><td><button class="btn" data-act="goals-edit"'+attrs+' data-goal="'+esc(JSON.stringify(g))+'">Editar</button> <button class="btn" data-act="goals-remove"'+attrs+'>Revogar</button></td></tr>';
+ return '<tr><td>'+esc(g.label)+'<br><small>'+esc(g.from+' / '+g.to+' · '+GOAL_METRICS[m])+'</small></td><td>'+f(g.target,m)+'</td><td>'+f(x.actual,m)+'</td><td>'+esc(x.progressPct===null?'—':num(x.progressPct,2)+'%')+(typeof x.progressPct==='number'&&Number.isFinite(x.progressPct)?'<br><progress max="100" value="'+Math.max(0,Math.min(100,x.progressPct))+'" aria-label="Progresso observado da meta"></progress>':'')+'</td><td>'+f(x.expectedToDate,m)+'</td><td>'+f(x.requiredPerDay,m)+'</td><td>'+f(x.linearProjection,m)+'</td><td>'+esc(GOAL_STATUS[x.status]||x.status)+'<br><small>'+esc(x.evidenceId||'')+' '+esc(x.capturedAt||'')+'</small></td><td><button class="btn" data-act="goals-edit"'+attrs+' data-goal="'+esc(JSON.stringify(g))+'">Editar</button> <button class="btn" data-act="goals-remove"'+attrs+'>Revogar</button></td></tr>';
  }),'Nenhuma meta cadastrada.'));
  return policy+edit+body+historyCard;
 }
@@ -2307,7 +2371,7 @@ async function viewGrowthOpportunities() {
     +(growthEnabled(policy,'financial',3)?card('Priorização financeira — cenário histórico', '<p class="muted small">Até 100 resultados ordenados por lucro histórico projetado sobre GMV adicional no cenário configurado. A receita líquida deve coincidir com um registro único do mesmo anúncio e período; todos os custos devem estar confirmados. A proporção histórica inclui custos registrados e Ads históricos, não comprova margem incremental futura. Não desconta o custo extra da ação; valores negativos são preservados. Não autoriza investimento.</p>'+financialRows+tableFinancialNote()):'')
     +(growthEnabled(policy,'simulator',3)?card('Simulador por anúncio',scenarios+'<p class="muted small">Exibindo '+num(shown.length)+' de '+num(scenarioRows.length)+' alternativas. Tráfego e conversão são alternativas, não aditivas.</p>')
     +card('Simulação de contribuição incremental', shown.length?'<div class="form-grid"><label>Cenário<select id="growth-scenario" data-revision="'+esc(result?.policy?.revision||'')+'">'+option+'</select></label><label>Margem incremental estimada (%)<input id="growth-margin" type="number" min="-100" max="100" step="0.01" placeholder="Informe sua premissa"></label><label>Custo adicional da ação (R$)<input id="growth-cost" type="number" min="0" step="0.01" placeholder="Informe inclusive zero"></label></div><button class="btn" data-act="growth-evaluate">Calcular contribuição simulada</button><div id="growth-evaluation" aria-live="polite"></div><p class="muted small">Margem informada deve descontar custos variáveis incrementais, taxas, frete, tributos e devoluções; não duplicar custo da ação. Sem premissas, não estimar contribuição. Estoque deve ser revalidado antes de executar.</p>':'<p>Sem cenários para simular.</p>'):'')
-    +(growthEnabled(policy,'funnel',1)?card('Raio-X do funil observado',funnel+'<p class="muted small">Até 100 anúncios. Impressões orgânicas e pagas e adições ao carrinho são exibidas separadamente apenas com evidência explícita do anúncio. Não somar impressões, inferir usuários únicos ou abandono. Impressões totais e checkout iniciado exigem rótulos específicos do anúncio; ausência permanece indisponível.</p>'):'');
+    +(growthEnabled(policy,'funnel',1)?card('Raio-X do funil observado',funnel+eligible.slice(0,10).map(renderObservedFunnel).join('')+'<p class="muted small">Até 100 anúncios. Impressões orgânicas e pagas e adições ao carrinho são exibidas separadamente apenas com evidência explícita do anúncio. Não somar impressões, inferir usuários únicos ou abandono. Impressões totais e checkout iniciado exigem rótulos específicos do anúncio; ausência permanece indisponível.</p>'):'');
 }
 
 const VIEWS = {
@@ -4206,7 +4270,7 @@ const ACTIONS = {
     const metricLabel = { gmv:'Faturamento bruto', netRevenue:'Receita líquida', orders:'Pedidos', visits:'Visitas', cvr:'Conversão', aov:'Ticket médio', acos:'ACoS', roas:'ROAS', returnRate:'Taxa de devolução' }[metric] || metric;
     const format = (value) => value == null ? '—' : ['gmv','netRevenue','aov'].includes(metric) ? brl(Math.round(value * 100)) : ['cvr','acos','returnRate'].includes(metric) ? pct(value) : metric === 'roas' ? num(value, 2) : num(value);
     const rows = (result.rows || []).filter((row) => row.current?.metrics?.[metric] != null || row.previous?.metrics?.[metric] != null).slice(0, 100);
-    host.innerHTML = `<section class="card"><header><h2>Detalhamento: ${esc(metricLabel)}</h2></header><div class="card-body"><p class="muted small">Últimos ${comparisonDays} dias completos UTC (${esc(result.primary.start.slice(0,10))} a ${esc(result.primary.end.slice(0,10))}) versus os ${comparisonDays} dias anteriores (${esc(result.comparison.start.slice(0,10))} a ${esc(result.comparison.end.slice(0,10))}). Valores ausentes permanecem sem preenchimento.</p>${table(['Anúncio','Atual','Anterior','Variação observada','Variação com filtros compatíveis'], rows.map((row) => { const delta = row.deltaPct?.[metric]; return `<tr><td>${esc(row.label || row.id)}</td><td>${esc(format(row.current?.metrics?.[metric]))}</td><td>${esc(format(row.previous?.metrics?.[metric]))}</td><td>${delta == null ? '—' : `${num(delta,1)}%`}</td><td>${row.verifiedDeltaPct?.[metric] == null ? 'Não comprovada' : `${num(row.verifiedDeltaPct[metric],1)}%`}</td></tr>`; }), 'Sem snapshots suficientes para detalhar este KPI.')}</div></section>`;
+    host.innerHTML = `<section class="card"><header><h2>Detalhamento: ${esc(metricLabel)}</h2></header><div class="card-body"><p class="muted small">Últimos ${comparisonDays} dias completos UTC (${esc(result.primary.start.slice(0,10))} a ${esc(result.primary.end.slice(0,10))}) versus os ${comparisonDays} dias anteriores (${esc(result.comparison.start.slice(0,10))} a ${esc(result.comparison.end.slice(0,10))}). Valores ausentes permanecem sem preenchimento.</p>${renderComparisonVisual(rows,metric,format)}${renderParticipationTreemap(rows,metric,format)}${table(['Anúncio','Atual','Anterior','Variação observada','Variação com filtros compatíveis'], rows.map((row) => { const delta = row.deltaPct?.[metric]; return `<tr><td>${esc(row.label || row.id)}</td><td>${esc(format(row.current?.metrics?.[metric]))}</td><td>${esc(format(row.previous?.metrics?.[metric]))}</td><td>${delta == null ? '—' : `${num(delta,1)}%`}</td><td>${row.verifiedDeltaPct?.[metric] == null ? 'Não comprovada' : `${num(row.verifiedDeltaPct[metric],1)}%`}</td></tr>`; }), 'Sem snapshots suficientes para detalhar este KPI.')}</div></section>`;
     initializeTables(host);
     host.scrollIntoView({ block: 'nearest' });
   },
@@ -4803,7 +4867,7 @@ const ACTIONS = {
       return;
     }
     const pts = (r.points || []).map((p) => `<tr><td>${p.week}</td><td>${num(p.value, 2)}</td><td>${num(p.low, 2)} – ${num(p.high, 2)}</td></tr>`);
-    host.innerHTML = `<p>Modelo linear semanal · ${r.observations.length} observações · Variação estimada por semana: ${num(r.trendPerWeek, 2)} · Erro percentual médio: ${r.mape == null ? 'indisponível' : pct(r.mape)}</p>${table(['Semana futura', 'Estimativa', 'Faixa heurística'], pts)}<p class="muted small">${esc(r.interval)}</p>`;
+    host.innerHTML = `<p>Modelo linear semanal · ${r.observations.length} observações · Variação estimada por semana: ${num(r.trendPerWeek, 2)} · Erro percentual médio: ${r.mape == null ? 'indisponível' : pct(r.mape)}</p>${renderForecastVisual(r.points)}${table(['Semana futura', 'Estimativa', 'Faixa heurística'], pts)}<p class="muted small">${esc(r.interval)}</p>`;
     initializeTables(host);
   },
   'schedule-create': async () => {

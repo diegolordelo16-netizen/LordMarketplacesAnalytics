@@ -136,3 +136,8 @@ O diretório usa o mesmo registro e as mesmas ações de navegação. Não ampli
 ## Auditoria e layouts com filtros
 - A CI gera matriz IPC com referências e políticas; teste de integração verifica a negativa sem sessão de todos os métodos protegidos, sem executar ações externas. Acesso funcional autorizado continua exigindo casos de teste específicos.
 - Layouts nomeados guardam conta ativa, filtros e comparação de 7/30 dias; não aplicam filtros se a loja salva está inativa. Dez modelos, incluindo Comercial e Monitoramento. Testes de regressão e Chromium atualizados.
+
+## Supervisão e gráficos especializados
+- Central de IA: progresso real e controles da fila, histórico pessoal de eventos do agente, objetivos e decisões registrados no planejamento, histórico de fallback sem exposição de chaves.
+- Mapa de calor, sparklines, comparação por anúncio, treemap de participação das linhas positivas retornadas, visualização do funil observado, metas e intervalos de previsão. Dados ausentes permanecem indisponíveis; não há atribuição causal ou coorte presumida.
+- Tokens de foco, controles e cores primárias coerentes no painel e extensão; matriz IPC disponibilizada como artefato da CI. Não certifica ainda cada tela ou componente visual.
