@@ -209,3 +209,15 @@ describe('independent analytical captures',()=>{
   await f.api.browserAgentTick!();expect(f.control.captureCount).toBe(1);
  });
 });
+
+describe('adaptive route ranking',()=>{
+ it('prioritizes successful routes and penalizes repeated no-data without admitting unsafe routes',()=>{
+  const f=fixture(),a=origin+'/sales',b=origin+'/reports',c=origin+'/checkout';
+  const memory=[{url:a,successes:0,failures:3},{url:b,successes:3,failures:0}];
+  expect(f.api.browserAgentPlan!([a,b,c],[origin],[],'ALL',memory,'',null,[a,b,c],[c])).toEqual([b,a]);
+ });
+ it('uses visual corroboration only to rank already observed permitted links',()=>{
+  const f=fixture(),a=origin+'/sales',b=origin+'/reports';
+  expect(f.api.browserAgentPlan!([a,b],[origin],[],'ALL',[],'',null,[a,b],[a,origin+'/checkout'])).toEqual([a,b]);
+ });
+});
