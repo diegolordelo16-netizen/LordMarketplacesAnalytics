@@ -183,6 +183,8 @@ try{
   console.log('Visual audit: 57 modules, 171 screenshots; review flags: '+results.flatMap(r=>r.variants).filter(v=>v.automatedChecks!=='PASS').length);
   console.log('VISUAL_REVIEW_FLAGS '+JSON.stringify(results.flatMap(r=>r.variants.filter(v=>v.automatedChecks!=='PASS').map(v=>({view:r.view,...v})))));
   console.log('VISUAL_UNNAMED_CONTROLS '+JSON.stringify(results.map(r=>({view:r.view,controls:r.variants[0].unnamedControls})).filter(r=>r.controls.length)));
+  assert.deepEqual(results.flatMap(r=>r.variants.filter(v=>v.automatedChecks!=='PASS').map(v=>({view:r.view,mode:v.mode,overflow:v.overflow}))),[],'All 171 visual states must fit the viewport and render content');
+  assert.deepEqual(results.flatMap(r=>r.variants.flatMap(v=>v.unnamedControls.map(control=>({view:r.view,mode:v.mode,...control})))),[],'All visible interactive controls must have an accessible name');
   await page.locator('#nav-groups [data-view=exec]').evaluate(el=>el.click());
   await page.locator('#view[data-render-view=exec][data-render-state=ready]').waitFor();
   await page.setViewportSize({width:390,height:844});
