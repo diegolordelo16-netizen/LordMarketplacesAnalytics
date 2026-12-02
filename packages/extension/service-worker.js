@@ -1809,15 +1809,15 @@ async function automaticVisualDiagnosis(ctx){
   // Pasting an attachment may upload it immediately, before the send button.
   const beforeAttach=await callService('capture.vision.lookup',payload);
   if(!beforeAttach?.ok||!beforeAttach.result?.enabled||!beforeAttach.result.automatic||beforeAttach.result.revision!==ctx.revision||(image&&!beforeAttach.result.screenshotAutomatic)||!await sourceUnchanged())throw Error('autorização ou página alterada antes do anexo');
+  // The attachment itself can transfer data. Fence before the first possible upload.
+  await chrome.storage.local.set({[pendingKey]:{at:Date.now(),tabId}});
+  sent=true;
   const prepared=(await chrome.scripting.executeScript({target:{tabId},func:geminiWebPrepare,args:[bytes]}))[0]?.result;
   if(!prepared?.ok)throw Error('interface ou anexo não reconhecido');
   const check=await callService('capture.vision.lookup',payload);
   if(!check?.ok||!check.result?.enabled||!check.result.automatic||check.result.diagnosis||check.result.revision!==ctx.revision||(image&&!check.result.screenshotAutomatic)||!await chrome.permissions.contains({origins:['https://gemini.google.com/*']})||!await sourceUnchanged()||!await untouchedGeminiTab(tabId))throw Error('autorização ou contexto alterado');
-  // Persist before clicking: an MV3 restart must not repeat an uncertain submission.
-  await chrome.storage.local.set({[pendingKey]:{at:Date.now(),tabId}});
-  sent=true;
   const submit=(await chrome.scripting.executeScript({target:{tabId},func:geminiWebSend}))[0]?.result;
-  if(submit?.sent===false){sent=false;await chrome.storage.local.remove(pendingKey);throw Error('botão de envio não reconhecido');}
+  if(submit?.sent===false)throw Error('botão de envio não reconhecido; anexo possivelmente transferido');
   if(submit?.sent!==true)throw Error('envio não confirmado');
   for(let i=0;i<35;i++){
    await new Promise(r=>setTimeout(r,1000));
