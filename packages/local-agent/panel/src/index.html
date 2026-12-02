@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
+<a class="lord-skip" href="#view-title">Ir para o conteúdo principal</a>
 <div class="shell">
   <aside class="sidebar">
     <div class="brand">
@@ -31,8 +32,9 @@
 
   <main class="main">
     <header class="topbar">
-      <h1 id="view-title" tabindex="-1">Visão executiva</h1>
+      <div class="lord-page-heading"><p class="lord-breadcrumb" id="lord-breadcrumb">Lord Analytics / Painel</p><h1 id="view-title" tabindex="-1">Visão executiva</h1></div>
       <div class="topbar-right">
+        <button type="button" class="btn lord-focus-toggle" id="lord-focus" aria-pressed="false" title="Ocultar navegação para ampliar o painel">Modo foco</button>
         <label class="account">
           <span>Conta ativa</span>
           <select id="account"><option value="">carregando…</option></select>

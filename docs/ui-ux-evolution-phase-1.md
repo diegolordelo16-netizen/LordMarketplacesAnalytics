@@ -93,3 +93,8 @@ O diretório usa o mesmo registro e as mesmas ações de navegação. Não ampli
 - Extensão com busca das seções, seleção, navegação por teclado e Ctrl/Cmd+K; seções ocultas por permissão não entram no índice. Identidade Lord Analytics e leitura do tema autenticado ao abrir a extensão.
 - Teste de persistência ampliado para dois usuários reais no SQLite; não repete escrita de preferências quando o token muda.
 - Validação visual e todos os jobs da CI continuam obrigatórios antes do merge.
+
+## Incremento 6
+- Modo foco, atalho de retorno, skip link, breadcrumb e melhor hierarquia visual responsiva.
+- Resumo de oportunidades no dashboard: recomendações registradas, filtro por estado, ordenação por confiança informada ou recência e encaminhamento para revisão e análise de crescimento. Sem impacto financeiro inventado.
+- Teste Chromium obrigatório na CI contra bundle do serviço e SQLite temporário, sem chamadas externas. Capturas de tela como artefatos; cenários de temas, layout, favoritos, persistência após reload, atalhos e viewport móvel. A execução precisa passar antes da homologação.

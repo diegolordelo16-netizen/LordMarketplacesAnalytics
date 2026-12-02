@@ -2547,13 +2547,37 @@ function mountDashboardWorkspace(host) {
 }
 
 
+
+function renderOpportunityPreview(rows, order = 'recent', status = 'all') {
+  if (!Array.isArray(rows)) return '<p class="muted">Consulta indisponível. Nenhum resultado foi inferido.</p>';
+  const confidence = r => typeof r.confidence === 'number' && Number.isFinite(r.confidence) && r.confidence >= 0 && r.confidence <= 1 ? r.confidence : null;
+  const list = rows.filter(r=>status==='all'||r.status===status).slice();
+  if(order==='confidence')list.sort((a,b)=>(confidence(b)??-1)-(confidence(a)??-1));
+  else list.sort((a,b)=>String(b.created_at||'').localeCompare(String(a.created_at||'')));
+  if(!list.length)return '<p class="muted">Nenhuma recomendação registrada para este filtro.</p>';
+  return '<div class="lord-opportunity-list">'+list.slice(0,6).map(r=>`<article class="lord-opportunity"><div class="lord-opportunity-top"><span class="lord-opportunity-tag">${esc(r.status||'Estado não informado')}</span><span class="muted small">${esc(dt(r.created_at))}</span></div><h3>${esc(r.diagnosis||'Diagnóstico não informado')}</h3><p>${esc(r.action_proposed||'Ação não informada')}</p><div class="lord-opportunity-meta"><span>Confiança informada: <strong>${confidence(r)===null?'—':esc(pct(confidence(r)*100))}</strong></span><span>Impacto financeiro: não apresentado neste resumo</span></div></article>`).join('')+'</div>';
+}
+function mountOpportunityPreview(panel, result) {
+  const section=panel.querySelector('.lord-opportunities');
+  if(!section)return;
+  const order=section.querySelector('[data-opp-order]'),status=section.querySelector('[data-opp-status]'),output=section.querySelector('[data-opp-results]');
+  const rows=Array.isArray(result.value)?result.value:null;
+  const current=status.value;
+  const values=rows?[...new Set(rows.map(r=>r.status).filter(s=>typeof s==='string'&&s))].sort():[];
+  status.replaceChildren(...[['all','Todos os estados'],...values.filter(s=>s!=='all').map(s=>[s,s])].map(([v,label])=>{const option=document.createElement('option');option.value=v;option.textContent=label;return option;}));
+  if(values.includes(current))status.value=current;
+  function render(){output.innerHTML=result.error?'<p class="muted" role="status">'+esc(result.error)+'</p>':renderOpportunityPreview(rows,order.value,status.value);}
+  order.onchange=render;status.onchange=render;render();
+}
+
 function executivePulseMarkup() {
-  return `<section class="card lord-pulse" aria-labelledby="lord-pulse-title"><header><div><h2 id="lord-pulse-title">Central de comando</h2><p class="muted small">Dados operacionais locais · atualização a cada 60 s com o painel aberto.</p></div><button class="btn" type="button" data-pulse-refresh>Atualizar</button></header><div class="lord-pulse-grid" aria-busy="true"><p class="muted" role="status">Consultando fontes…</p></div><p class="lord-pulse-caption muted small" role="status"></p></section>`;
+  return `<section class="card lord-pulse" aria-labelledby="lord-pulse-title"><header><div><h2 id="lord-pulse-title">Central de comando</h2><p class="muted small">Dados operacionais locais · atualização a cada 60 s com o painel aberto.</p></div><button class="btn" type="button" data-pulse-refresh>Atualizar</button></header><div class="lord-pulse-grid" aria-busy="true"><p class="muted" role="status">Consultando fontes…</p></div><p class="lord-pulse-caption muted small" role="status"></p><div class="lord-opportunities"><header><div><h3>Central de oportunidades</h3><p class="muted small">Até 100 recomendações registradas; confira evidências e resultados antes de agir.</p></div><div class="actions"><button type="button" class="btn" data-act="nav" data-view="agents">Revisar recomendações</button><button type="button" class="btn primary" data-act="nav" data-view="growthOpportunities">Análise de crescimento</button></div></header><div class="lord-opp-filters"><label>Ordenação<select data-opp-order><option value="recent">Mais recentes</option><option value="confidence">Confiança informada</option></select></label><label>Estado<select data-opp-status><option value="all">Todos os estados</option></select></label></div><div data-opp-results aria-live="polite"><p class="muted">Consultando recomendações…</p></div></div></section>`;
 }
 async function refreshExecutivePulse(host) {
   const panel = host?.querySelector('.lord-pulse');
   if (!panel || panel.dataset.loading === 'true' || !panel.isConnected) return;
   const accountId = state.accountId;
+  const sessionAtStart = state.token;
   const scope = accountId ? {accountId} : {};
   const grid = panel.querySelector('.lord-pulse-grid'), button = panel.querySelector('[data-pulse-refresh]');
   const caption = panel.querySelector('.lord-pulse-caption');
@@ -2566,7 +2590,7 @@ async function refreshExecutivePulse(host) {
       read(api('agent.recommendations',{...scope,limit:100})), read(api('task.list',scope)),
       accountId ? read(api('navigation.summary',scope)) : Promise.resolve({error:'Selecione uma loja verificada'}),
     ]);
-    if (!panel.isConnected || state.view !== 'exec' || state.accountId !== accountId) return;
+    if (!panel.isConnected || state.view !== 'exec' || state.accountId !== accountId || state.token !== sessionAtStart) return;
     const count = (row, filter) => Array.isArray(row?.value) ? num(filter ? row.value.filter(filter).length : row.value.length) : '—';
     const items = [
       ['Saúde do sistema',health.value?.overall || '—',health.error || 'Diagnóstico local, não comprova APIs externas','systemHealth'],
@@ -2578,6 +2602,7 @@ async function refreshExecutivePulse(host) {
       ['Rotas aprendidas',Array.isArray(nav.value?.routes) ? num(nav.value.routes.length) : '—',nav.error || 'Até 100 rotas registradas da loja','browserSync'],
     ];
     grid.innerHTML = items.map(([label,value,detail,view]) => `<button type="button" class="kpi kpi-drill lord-pulse-item" data-act="nav" data-view="${view}"><span class="l">${esc(label)}</span><span class="v">${esc(value)}</span><span class="muted small">${esc(detail)}</span><span class="kpi-hint">Abrir detalhes →</span></button>`).join('');
+    mountOpportunityPreview(panel,recs);
     caption.textContent = 'Consultado em '+new Date().toLocaleTimeString('pt-BR')+' · '+(accountId ? 'Escopo da loja ativa (saúde e conexão são locais).' : 'Todas as lojas (saúde e conexão são locais).');
   } catch (error) {
     if (panel.isConnected) caption.textContent = 'Falha na atualização: '+error.message;
@@ -2594,6 +2619,8 @@ async function renderView() {
   const isCurrent = () => generation === viewRenderSequence && selectedView === state.view && selectedAccount === state.accountId;
   const view = VIEWS[state.view] || VIEWS.exec;
   $('#view-title').textContent = view.label;
+  const crumb = $('#lord-breadcrumb');
+  if (crumb?.id === 'lord-breadcrumb') crumb.textContent = 'Lord Analytics / '+(workspaceGroups().find(([,keys])=>keys.includes(selectedView))?.[0]||'Painel');
   const host = $('#view');
   host.innerHTML = '<div class="loading" role="status">Carregando…</div>';
   try {
@@ -4751,6 +4778,13 @@ async function bootAccountSelector() {
 async function boot() {
   renderNav();
   const search = $('#nav-search');
+  const focus = $('#lord-focus');
+  function setFocusMode(enabled) {
+    document.body.classList.toggle('lord-focus-mode',enabled);
+    focus?.setAttribute('aria-pressed',String(enabled));
+    if(focus)focus.textContent=enabled?'Sair do modo foco':'Modo foco';
+  }
+  focus?.addEventListener('click',()=>setFocusMode(!document.body.classList.contains('lord-focus-mode')));
   search.addEventListener('input', filterNav);
   search.addEventListener('keydown', event => {
     if (event.isComposing || !search.value.trim()) return;
@@ -4770,11 +4804,13 @@ async function boot() {
   document.addEventListener('keydown', event => {
     if (!event.isComposing && !event.altKey && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
       event.preventDefault();
+      setFocusMode(false);
       if (window.matchMedia('(max-width: 920px)').matches) menu.setAttribute('aria-expanded', 'true');
       search.focus();
       search.select();
       return;
     }
+    if (event.key === 'Escape' && document.body.classList.contains('lord-focus-mode')) { setFocusMode(false); focus?.focus(); return; }
     if (event.key === 'Escape' && menu.getAttribute('aria-expanded') === 'true') {
       menu.setAttribute('aria-expanded', 'false');
       menu.focus();
