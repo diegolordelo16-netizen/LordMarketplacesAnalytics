@@ -1,0 +1,24 @@
+# Lord Director AI 4.2.3 — initial implementation (#79)
+
+Base: 4.2.2 master merge 332c83a883fb714103b2e60be8ae9caf64090755. The approved release remains unchanged.
+D01 inventory reviewed at this baseline:
+
+| Existing engine | Reuse boundary |
+| --- | --- |
+| ai/agents.ts | 14 pure specialists, runAgents, synthesize; analysis.run builds the observed context, agent.run marks user input as simulation |
+| ai/adaptive-operations.ts | provider economics, degradation, quotas, evidence consensus, noncausal observations |
+| ai/evidence-review.ts | evidence validation and correction contract |
+| ai/provider-pool.ts | existing credential rotation and catalog; no new credential store |
+| ai/local-ocr.ts | local OCR and detector, no new remote engine |
+| capture receipt and navigation | verified context/receipt, deduplication and recovery |
+| control/operation-policy.ts | effectivePermission, emergency stop and actor restrictions |
+| control/scoped-limits.ts | scope-specific limits and reservation before controlled action |
+| control/observed-learning.ts | opt-in, verified observations and minimum sample |
+| growth/commercial-goals.ts | existing goal progress for sales/visits; do not reinterpret as profit |
+| growth/strategy-memory.ts | strategy study windows, reconciled profit and guardrails |
+| growth/financial-opportunity.ts | financial opportunities, not guaranteed return |
+| existing task scheduler and Premium panel | controlled execution and user review, no second navigation |
+
+D02 start: director-objectives.ts provides seven goals, bounded weighted specialist selection and opt-in policy validation, reusing the original director. The pure preview does not grant authorization or perform actions, network calls or persistence. Tests cover defaults, bounds, complete specialist mapping, conflicts, confidence and evidence.
+
+Remaining D02: store account/user policy with revision and audit through authenticated IPC; reject inaccessible accounts and revoked permissions. D03-D08 remain pending: persistent plans, leases, evidence reconciliation, routing, financial ranking, learning, Premium panel integration, all real acceptance tests. No production handler currently calls the new preview. Do not expose it to untrusted data as an authorization boundary. Do not bump the distributable version until integration and release checks are complete.
