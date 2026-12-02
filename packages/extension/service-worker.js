@@ -562,7 +562,7 @@ async function captureTabCore(tabId, expected = {}, recovery=null) {
   const listingFingerprint=JSON.stringify((snapshot.initialListingIds??(snapshot.listings??[]).map(row=>String(row.listingId))).sort());
   if(expected.excludedListingIds&&(snapshot.listings??[]).some(row=>expected.excludedListingIds.has(String(row.listingId))))return {ok:false,error:'anúncios já capturados nesta varredura'};
   if ((expected.spaPage!==undefined&&snapshot.spaPage!==expected.spaPage)||(expected.listingFingerprint!==undefined&&listingFingerprint!==expected.listingFingerprint)||(expected.accountId && snapshot.accountId !== expected.accountId) ||
-      (expected.url && snapshot.url !== expected.url) || (expected.filterSignature!==undefined && snapshot.filterSignature!==expected.filterSignature)) {
+      (expected.url && snapshot.url !== expected.url) || (expected.pageKind && snapshot.pageKind !== expected.pageKind) || (expected.filterSignature!==undefined && snapshot.filterSignature!==expected.filterSignature)) {
     return { ok: false, error: 'a conta, página ou filtros mudaram antes da captura' };
   }
   const now = new Date().toISOString();
@@ -2172,7 +2172,7 @@ function browserAgentInspect(allowScroll,allowMenus=false,limit=0,visited=[],nat
 }
 // Explore same-document ARIA tabs only where both the selected and target panels are explicitly linked.
 // No forms, arbitrary selectors, values or commercial actions. Restore the original tab before capture.
-async function browserAgentReadTab(expectedUrl,visited=[]){
+async function browserAgentReadTab(expectedUrl,visited=[],hold=false,restore=null){
  const visible=e=>!!e&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&!e.closest('[hidden],[aria-hidden="true"]');
  const action=/(?:^|[^a-z])(?:edit|editar|alterar|salvar|save|delete|excluir|remove|remover|cancel|cancelar|publish|publicar|create|criar|buy|comprar|checkout|pagar|payment|submit|enviar|confirm|confirmar|approve|aprovar|transfer|transferir|logout|sair|download|export|exportar|update|atualizar|configurar|settings|senha|password)(?:[^a-z]|$)/i;
  const safe=e=>visible(e)&&e.id&&!e.disabled&&!e.form&&!e.closest('form,[contenteditable="true"]')&&!e.matches('a,[href],[data-href],[data-url],[data-route]')&&(!e.matches('button')||e.type==='button')&&e.getAttribute('aria-disabled')!=='true'&&!action.test((e.getAttribute('aria-label')||e.textContent||'').normalize('NFD').replace(/[\u0300-\u036f]/g,''));
@@ -2181,6 +2181,13 @@ async function browserAgentReadTab(expectedUrl,visited=[]){
  for(const group of [...document.querySelectorAll('[role="tablist"]')].filter(visible).slice(0,30)){
   const tabs=[...group.querySelectorAll('[role="tab"][aria-controls][aria-selected]')].filter(e=>e.closest('[role="tablist"]')===group);
   const selected=tabs.filter(e=>e.getAttribute('aria-selected')==='true');
+  if(restore){
+   const original=tabs.find(e=>e.id===restore.original),target=tabs.find(e=>e.id===restore.key);
+   if(!original||!target)continue;
+   if(selected.length!==1||selected[0]!==target||!safe(original)||!safe(target)||!visible(panel(target))||!panel(original))return {ok:false,reason:'TAB_RESTORE_FAILED'};
+   original.click();await new Promise(r=>setTimeout(r,350));
+   return {ok:location.href===expectedUrl&&original.getAttribute('aria-selected')==='true'&&visible(panel(original)),reason:'TAB_RESTORE_FAILED'};
+  }
   if(selected.length!==1||!safe(selected[0])||!visible(panel(selected[0])))continue;
   const original=selected[0],target=tabs.find(e=>e.getAttribute('aria-selected')==='false'&&safe(e)&&panel(e)&&!visited.includes(e.id)&&panel(e)!==panel(original));
   if(!target)continue;
@@ -2191,12 +2198,13 @@ async function browserAgentReadTab(expectedUrl,visited=[]){
    links=[...panel(target).querySelectorAll('a[href]')].filter(e=>visible(e)&&!e.hasAttribute('download')&&!e.closest('form')&&!action.test((e.getAttribute('aria-label')||e.textContent||'').normalize('NFD').replace(/[\u0300-\u036f]/g,''))).slice(0,100).map(e=>e.href);
    ok=true;
   }finally{
-   if(location.href===expectedUrl&&target.getAttribute('aria-selected')==='true'&&safe(original)){original.click();await new Promise(r=>setTimeout(r,350));}
+   if((!hold||!ok)&&location.href===expectedUrl&&target.getAttribute('aria-selected')==='true'&&safe(original)){original.click();await new Promise(r=>setTimeout(r,350));}
   }
+  if(hold&&ok&&location.href===expectedUrl&&target.getAttribute('aria-selected')==='true'&&visible(panel(target)))return {ok:true,opened:true,key:target.id,original:original.id,held:true,links};
   if(!ok||location.href!==expectedUrl||original.getAttribute('aria-selected')!=='true'||!visible(panel(original)))return {ok:false,reason:'TAB_RESTORE_FAILED'};
   return {ok:true,opened:true,key:target.id,links};
  }
- return {ok:true,opened:false,links:[]};
+ return restore?{ok:false,reason:'TAB_RESTORE_FAILED'}:{ok:true,opened:false,links:[]};
 }
 // The model receives only a fixed goal category and observed category/count data.
 // The free-form objective and all URLs remain on this device.
@@ -2319,7 +2327,7 @@ async function browserAgentCommand(action,input={}){
    if(input.goal==='CUSTOM'&&!browserAgentWords(custom).length)throw Error('descreva o objetivo personalizado');
    const maxAi=Number.isInteger(input.maxAi)&&input.maxAi>=0&&input.maxAi<=5?input.maxAi:0;
    if(maxAi&&(input.aiWeb===true||input.aiApi===true)&&input.confirmedExternal!==true)throw Error('confirme o planejamento externo');
-   const job={id:crypto.randomUUID(),ownerId:s.ownerId,status:'RUNNING',goal:input.goal,custom,aiWeb:input.aiWeb===true,aiApi:input.aiApi===true,maxAi,aiUsed:0,menus:input.menus===true,explore:input.explore===true,readRoutes:input.readRoutes===true,readTabs:input.readTabs===true,maxMenus:Number.isInteger(input.maxMenus)&&input.maxMenus>=1&&input.maxMenus<=20?input.maxMenus:6,discovered:[],accountId,maxPages:input.maxPages,scroll:input.scroll===true,queue:[...new Set(seeds)],seeds:[...new Set(seeds)],seen:[],results:[],current:null,tabId:null,attempts:0,startedAt:Date.now()};
+   const job={id:crypto.randomUUID(),ownerId:s.ownerId,status:'RUNNING',goal:input.goal,custom,aiWeb:input.aiWeb===true,aiApi:input.aiApi===true,maxAi,aiUsed:0,menus:input.menus===true,explore:input.explore===true,readRoutes:input.readRoutes===true,readTabs:input.readTabs===true,collectTabs:input.collectTabs===true,maxMenus:Number.isInteger(input.maxMenus)&&input.maxMenus>=1&&input.maxMenus<=20?input.maxMenus:6,discovered:[],accountId,maxPages:input.maxPages,scroll:input.scroll===true,queue:[...new Set(seeds)],seeds:[...new Set(seeds)],seen:[],results:[],current:null,tabId:null,attempts:0,startedAt:Date.now()};
    await browserAgentEvent(job,'START',undefined,job.queue.length);s.job=job;browserAgentLog(s,'START');await browserAgentSave(s);return s;
   }
   if(!s.job)throw Error('nenhum trabalho');
@@ -2373,20 +2381,53 @@ async function browserAgentTick(){
     }
    }
    if((j.scroll||j.menus)&&!inspected?.blocked){await new Promise(r=>setTimeout(r,500));const second=(await chrome.scripting.executeScript({target:{tabId:tab.id},func:browserAgentInspect,args:[false,false,0,[],false,j.readRoutes===true]}))[0]?.result;if(second?.blocked)inspected=second;else if(second)inspected=mergeInspection(inspected,second);}
+   // Persist results independently of the main page. Only a recognized, distinct report/filter
+   // context may be ingested; a different tab label alone is not evidence of data scope.
+   const scope=info=>JSON.stringify([info.pageKind,info.filterSignature]);
+   const eligible=info=>info?.ok&&!info.loginRequired&&!info.challenge&&info.accountId===j.accountId&&info.url===url&&AUTHORIZED_AREA_KINDS.has(info.pageKind)&&typeof info.filterSignature==='string'&&!info.coverageWarnings?.includes('FILTRO_NAO_RECONHECIDO');
+   if(j.tabProgress?.url!==url)j.tabProgress={url,visited:[],results:[],scopes:[]};
+   const progress=j.tabProgress;
    if(j.readTabs===true&&j.accountId&&marketplaceOf(url)&&!inspected?.blocked){
-    const visited=[];
-    for(let pass=0;pass<Math.min(j.maxMenus??6,10);pass++){
+    const visited=progress.visited;
+    for(let pass=0;pass<Math.min(j.maxMenus??6,10)&&visited.length<Math.min(j.maxMenus??6,10);pass++){
      const current=await chrome.tabs.get(tab.id),identity=await readCapturePageInfo(tab.id);
-     if(current.active||current.url!==url||!await browserAgentPermission(origin)||!identity?.ok||identity.accountId!==j.accountId||!AUTHORIZED_AREA_KINDS.has(identity.pageKind)||identity.coverageWarnings?.includes('FILTRO_NAO_RECONHECIDO'))break;
+     if(current.active||current.url!==url||!await browserAgentPermission(origin)||!eligible(identity))break;
      await browserAgentEvent(j,'DISCLOSURE',origin);
-     const result=(await chrome.scripting.executeScript({target:{tabId:tab.id},func:browserAgentReadTab,args:[url,visited]}))[0]?.result;
+     const result=(await chrome.scripting.executeScript({target:{tabId:tab.id},func:browserAgentReadTab,args:[url,visited,j.collectTabs===true]}))[0]?.result;
      if(!result?.ok){await finish('PAUSED',result?.reason??'TAB_INSPECTION_FAILED');return;}
      if(!result.opened)break;
-     visited.push(result.key);
+     if(typeof result.key!=='string'||!result.key||visited.includes(result.key)){await finish('PAUSED','TAB_INSPECTION_FAILED');return;}
      inspected.links=[...(inspected.links??[]),...(result.links??[])];
      inspected.navigationLinks=[...(inspected.navigationLinks??[]),...(result.links??[])];
+     let outcome={state:'DISCOVERED'};
+     if(result.held===true){
+      if(typeof result.original!=='string'||!result.original||result.original===result.key){await finish('PAUSED','TAB_INSPECTION_FAILED');return;}
+      const first=await readCapturePageInfo(tab.id);
+      await new Promise(r=>setTimeout(r,400));
+      const second=await readCapturePageInfo(tab.id),now=await chrome.tabs.get(tab.id);
+      if(!eligible(first)||!eligible(second)||scope(first)!==scope(second)||now.active||now.url!==url||!await browserAgentPermission(origin)){await finish('PAUSED','TAB_CONTEXT_UNVERIFIED');return;}
+      const targetScope=scope(second);
+      if(targetScope===scope(identity)||progress.scopes.includes(targetScope))outcome={state:'SCOPE_NOT_DISTINCT'};
+      else{
+       await browserAgentEvent(j,'CHECK',origin);
+       const verified=await readCapturePageInfo(tab.id),checked=await chrome.tabs.get(tab.id);
+       if(!eligible(verified)||scope(verified)!==targetScope||checked.active||checked.url!==url||!await browserAgentPermission(origin)){await finish('PAUSED','TAB_CONTEXT_UNVERIFIED');return;}
+       j.captureStarted=url;await browserAgentSave(s);
+       const capture=await captureTab(tab.id,{accountId:j.accountId,url:verified.url,pageKind:verified.pageKind,filterSignature:verified.filterSignature});
+       outcome={state:capture.ok?'CAPTURED':capture.queued?'CAPTURE_PENDING':'NO_DATA',pageKind:verified.pageKind,filterSignature:verified.filterSignature};
+       await browserAgentEvent(j,capture.ok?'CAPTURE':capture.queued?'CAPTURE_PENDING':'UNKNOWN',origin);
+       if(capture.queued){progress.results.push(outcome);await finish('PAUSED','CAPTURE_UNCERTAIN');return;}
+       progress.scopes.push(targetScope);progress.results.push(outcome);visited.push(result.key);j.captureStarted=null;await browserAgentSave(s);
+      }
+      await browserAgentEvent(j,'DISCLOSURE',origin);
+      const restoreCheck=await chrome.tabs.get(tab.id);
+      if(restoreCheck.active||restoreCheck.url!==url||!await browserAgentPermission(origin)){await finish('PAUSED','TAB_RESTORE_FAILED');return;}
+      const restoredTab=(await chrome.scripting.executeScript({target:{tabId:tab.id},func:browserAgentReadTab,args:[url,[],false,{key:result.key,original:result.original}]}))[0]?.result;
+      if(!restoredTab?.ok){await finish('PAUSED','TAB_RESTORE_FAILED');return;}
+     }
      const restored=await readCapturePageInfo(tab.id);
-     if(!restored?.ok||restored.accountId!==identity.accountId||restored.pageKind!==identity.pageKind||restored.filterSignature!==identity.filterSignature||restored.url!==identity.url){await finish('PAUSED','TAB_RESTORE_FAILED');return;}
+     if(!eligible(restored)||scope(restored)!==scope(identity)){await finish('PAUSED','TAB_RESTORE_FAILED');return;}
+     if(!visited.includes(result.key)){visited.push(result.key);progress.results.push(outcome);await browserAgentSave(s);}
     }
    }
    const after=await chrome.tabs.get(tab.id);
@@ -2405,7 +2446,7 @@ async function browserAgentTick(){
      // Persist uncertain-write marker; never re-run an ambiguous capture after worker death.
      if(j.captureStarted===url){await finish('PAUSED','CAPTURE_UNCERTAIN');return;}
      j.captureStarted=url;await browserAgentSave(s);
-     const result=await captureTab(tab.id,{accountId:j.accountId,url:info.url,filterSignature:info.filterSignature});
+     const result=await captureTab(tab.id,{accountId:j.accountId,url:info.url,pageKind:info.pageKind,filterSignature:info.filterSignature});
      state=result.ok?'CAPTURED':result.queued?'CAPTURE_PENDING':'NO_DATA';
      await browserAgentEvent(j,result.ok?'CAPTURE':result.queued?'CAPTURE_PENDING':'UNKNOWN',origin);
     }else{state='UNKNOWN';await browserAgentEvent(j,'UNKNOWN',origin);}
@@ -2433,12 +2474,12 @@ async function browserAgentTick(){
    }
    j.strategy=null;
    s.memory=[...s.memory.filter(m=>m.url!==url||m.accountId!==j.accountId),{url,accountId:j.accountId,hash:digest,observations:Math.min(1000000,(previous?.observations??0)+1),changes:(previous?.changes??0)+Number(!!previous&&previous.hash!==digest),captured:state==='CAPTURED',controls,...(learned?{validatedCategory:learned,validatedAt:previous.validatedAt}:{}),lastAt:Date.now()}].slice(-200);
-   j.results.push({url,state,controls,planSource:plan.source,category:plan.category,layoutChanged:!!previous&&previous.hash!==digest});j.seen.push(url);
+   j.results.push({url,state,controls,tabCaptures:progress.results,planSource:plan.source,category:plan.category,layoutChanged:!!previous&&previous.hash!==digest});j.seen.push(url);
    j.queue=browserAgentPlan([...j.queue,...inspected.links,...(inspected.navigationLinks??[])],s.sites,j.seen,j.goal,s.memory.filter(m=>m.accountId===j.accountId),j.custom,plan.category,discovered);
    if(plan.category&&j.queue[0]&&browserAgentPriority(j.queue[0],plan.category)>0)j.strategy={from:url,hash:digest,target:j.queue[0],category:plan.category};
    // Preserve explicitly approved seeds even if the URL is not a recognized read route.
    for(const seed of j.seeds)if(!j.seen.includes(seed)&&!j.queue.includes(seed))j.queue.unshift(seed);
-   await browserAgentClose(j);j.current=null;j.captureStarted=null;j.attempts=0;browserAgentLog(s,state,origin);await browserAgentSave(s);
+   await browserAgentClose(j);j.current=null;j.captureStarted=null;j.tabProgress=null;j.attempts=0;browserAgentLog(s,state,origin);await browserAgentSave(s);
   }catch(e){
    j.attempts++;
    if(j.captureStarted===url||j.attempts>=3){await finish('PAUSED',j.captureStarted===url?'CAPTURE_UNCERTAIN':'RETRY_LIMIT');return;}
