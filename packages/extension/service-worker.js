@@ -2161,7 +2161,7 @@ function browserAgentInspect(allowScroll,allowMenus=false,limit=0,visited=[],nat
    const action=route(form.getAttribute('action')||location.pathname);
    if(!action||!(/\/(?:[^/?#]*\/)*(?:reports?|analytics|dashboard|metrics|metricas|vendas|sales|orders|pedidos|inventory|estoque|ads|publicidade|performance)(?:\/|$)/i.test(new URL(action).pathname)))continue;
    const controls=[...form.elements].filter(e=>!e.disabled&&!['button','submit','reset'].includes(e.type));
-   if(!controls.length||controls.length>12||new Set(controls.map(e=>e.name.toLowerCase())).size!==controls.length||controls.some(e=>!key.test(e.name)||!visible(e)||!safeValue(e.value)||(!e.matches('select:not([multiple]),input[type="date"],input[type="number"],input[type="text"],input[type="search"]'))))continue;
+   if(!controls.length||controls.length>12||controls.some(e=>typeof e.name!=='string'||!key.test(e.name)||!visible(e)||!safeValue(e.value)||!e.matches('select:not([multiple]),input[type="date"],input[type="number"],input[type="text"],input[type="search"]'))||new Set(controls.map(e=>e.name.toLowerCase())).size!==controls.length)continue;
    const add=(changed=null,value=null)=>{const u=new URL(action);u.search='';for(const e of controls)u.searchParams.set(e.name,e===changed?value:e.value);routeLinks.push(u.href);};
    add();
    for(const e of controls.filter(e=>e.matches('select:not([multiple])'))){for(const o of [...e.options].filter(o=>!o.disabled&&safeValue(o.value)&&!actionLabel.test((o.textContent||'').normalize('NFD').replace(/[\u0300-\u036f]/g,''))).slice(0,8)){if(o.value!==e.value)add(e,o.value);if(routeLinks.length>=100)break;}if(routeLinks.length>=100)break;}
