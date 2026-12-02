@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {spawn} from 'node:child_process';
+import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as sleep} from 'node:timers/promises';
 assert.ok(process.env.LORD_PLAYWRIGHT_MODULE,'LORD_PLAYWRIGHT_MODULE is required');
 const {chromium}=await import(pathToFileURL(process.env.LORD_PLAYWRIGHT_MODULE).href);
@@ -50,6 +51,38 @@ try{
  assert.equal(report.ok,true);assert.equal(report.result.heartbeat.ok,true);assert.equal(report.result.http.authenticated,true);
  assert.equal((await status(rotated.result.token)).connected,true);
  assert.equal((await fetch(origin+'/api/prestart/extension',{headers:{authorization:'Bearer '+token}})).status,401);
+ // Regression of the reported seller-summary issue: use an isolated synthetic
+ // seller site, actual packaged content script/worker and actual local SQLite.
+ // No external marketplace request or real account data is involved.
+ const sellerOrigin='https://vendedores.mercadolivre.com.br';
+ await context.route(sellerOrigin+'/**',async route=>{
+   const pathname=new URL(route.request().url()).pathname;
+   const sales=pathname==='/vendas';
+   const body=sales
+     ? '<main><h1>Vendas</h1><div><span>Pedidos confirmados</span><strong>7</strong></div></main>'
+     : '<main><h1>Resumo</h1><div id="metrics"></div><a href="/vendas">Vendas</a></main><script>setTimeout(()=>{document.querySelector("#metrics").innerHTML=\'<section><h3>Vendas brutas</h3><div><strong>R$ 14.321</strong><span>▲ 42%</span></div><p>Últimos 7 dias</p></section>\';},2200)</script>';
+   await route.fulfill({status:200,contentType:'text/html',body:'<!doctype html><html lang="pt-BR"><head><meta charset="UTF-8"></head><body><header><button data-testid="user-name">Loja CI Autônoma</button></header>'+body+'</body></html>'});
+ });
+ const seller=await context.newPage();
+ await seller.goto(sellerOrigin+'/resumo#menu-user');
+ const collection=await page.evaluate(()=>new Promise(resolve=>chrome.runtime.sendMessage({type:'MI_CALL',method:'capture.discoverSellerTabs',payload:{marketplace:'mercado_livre',scan:true}},resolve)));
+ assert.equal(collection?.ok,true,JSON.stringify(collection));
+ const outcome=collection.result.outcomes.find(o=>o.accountHandle==='Loja CI Autônoma');
+ assert.ok(outcome?.accountId,JSON.stringify(collection));
+ assert.ok(outcome.pagesSucceeded>=2,JSON.stringify(outcome));
+ const db=new DatabaseSync(join(data,'marketplace-intelligence.db'),{readOnly:true});
+ try{
+   const snapshots=db.prepare('SELECT page_kind,metrics_json,evidence_json FROM account_snapshots WHERE account_id=?').all(outcome.accountId);
+   const summary=snapshots.find(r=>r.page_kind==='seller_dashboard');
+   const orders=snapshots.find(r=>r.page_kind==='seller_orders');
+   assert.equal(JSON.parse(summary?.metrics_json??'{}').gmv,14321);
+   assert.match(JSON.parse(summary.evidence_json).gmv,/Últimos 7 dias/i);
+   assert.equal(JSON.parse(orders?.metrics_json??'{}').orders,7);
+   const runs=db.prepare('SELECT records_written FROM data_source_runs WHERE account_id=? AND records_written>0').all(outcome.accountId);
+   assert.ok(runs.length>=2,'Successful navigation must persist actual records');
+ }finally{db.close();}
+ await seller.close();
+ console.log('AUTONOMOUS_CAPTURE_EVIDENCE actual extension DOM, delayed seller summary, navigation, IPC and persisted SQLite rows PASS');
  // Do not place credentials in the screenshot artifact.
  await page.locator('#manual-token').fill('');
  await page.locator('#section-search').fill('agente');
