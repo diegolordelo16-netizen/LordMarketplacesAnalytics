@@ -3381,7 +3381,7 @@ export class LocalService {
         const requested=JSON.parse(row.marketplaces_json) as string[];
         if(new Set(i.outcomes.map(o=>o.marketplace)).size!==i.outcomes.length||i.outcomes.some(o=>!requested.includes(o.marketplace)))throw Error('resultado fora do escopo');
         const verified=requested.every(m=>i.outcomes.some(o=>o.marketplace===m&&o.status==='OBSERVED'&&(o.observedCards??0)>0)&&Boolean(db.row('SELECT id FROM competitor_public_search_observations WHERE account_id=? AND own_product_id=? AND marketplace=? AND observed_at>=? LIMIT 1',row.account_id,row.own_product_id,m,row.updated_at)));
-        const remaining=row.cycles_remaining-1;
+        const remaining=verified?row.cycles_remaining-1:row.cycles_remaining;
         const status=verified?(remaining>0?'QUEUED':'OBSERVED'):'NOT_VERIFIED';
         db.db.prepare('UPDATE competitor_autonomous_jobs SET status=?,cycles_remaining=?,due_at=?,lease_hash=NULL,lease_until=NULL,result_json=?,updated_at=? WHERE id=?').run(status,remaining,new Date(Date.now()+row.interval_minutes*60000).toISOString(),JSON.stringify(i.outcomes),now,i.id);
         this.audit(auth,'COMPETITOR_AUTONOMOUS_FINISH','competitor_job',i.id,verified?'OK':'FAILED');
