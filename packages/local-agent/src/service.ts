@@ -56,7 +56,7 @@ import { revenueDrivers } from './growth/revenue-drivers';
 import { growthOpportunity } from './growth/growth-opportunity';
 import { financialOpportunity } from './growth/financial-opportunity';
 import {directorPriority} from './ai/director-priority';
-import {collectionById,collectionAllowed,queueCollection,claimCollection,reviewCollection,captureKeyFor,collectionAnalysisInput,reconcileCollection,collectionIdSchema,collectionFinishSchema,type CollectionRow} from './ai/director-collections';
+import {collectionById,collectionAllowed,queueCollection,claimCollection,reviewCollection,captureKeyFor,collectionAnalysisInput,reconcileCollection,collectionFinishSchema,type CollectionRow} from './ai/director-collections';
 import { adsPolicySchema,adsPolicyKey,readAdsPolicy,hourlyBucketsSchema,hourlyStudy,adsIntelligence } from './growth/ads-intelligence';
 import { contentPolicySchema,contentPolicyKey,readContentPolicy,contentIntelligence } from './growth/content-intelligence';
 import { portfolioPolicySchema,portfolioKey,readPortfolio,portfolioMatrix } from './growth/portfolio-matrix';
@@ -1884,7 +1884,7 @@ export class LocalService {
       const i=z.object({jobId:z.string().uuid(),ownerId:z.string().max(200).optional(),event:z.enum(['START','STATUS','CHECK','OPEN','INSPECT','PLAN_WEB','PLAN_API','PLAN_LOCAL','PLAN_UNKNOWN','DISCLOSURE','CAPTURE','CAPTURE_PENDING','UNKNOWN','BLOCKED','PAUSED','RESUME','STOP','COMPLETE','RETRY','SITE_GRANT','SITE_REVOKE']),origin:z.string().url().max(253).optional(),count:z.number().int().min(0).max(500).optional()}).strict().parse(payload);
       if(i.ownerId&&i.ownerId!==auth.userId)throw Error('responsável pela navegação mudou');
       const directorJob=collectionById(db,i.jobId);
-      if(directorJob&&!['STATUS','STOP','PAUSED'].includes(i.event)&&(!directorCollectionAllowed(directorJob,auth)||(directorJob.status!=='CLAIMED'&&!(directorJob.status==='RECONCILED'&&['CAPTURE','COMPLETE'].includes(i.event)))))throw Error('coleta Director revogada ou encerrada');
+      if(directorJob&&!['STATUS','STOP','PAUSED'].includes(i.event)&&(!directorCollectionAllowed(directorJob,auth)||(i.origin&&i.origin!==new URL(directorJob.url).origin)||(directorJob.status!=='CLAIMED'&&!((directorJob.status==='RECONCILED'||directorJob.status==='REVIEW'&&directorJob.reason==='NO_MATCHING_LISTING_WINDOW')&&['CHECK','CAPTURE','COMPLETE'].includes(i.event)))))throw Error('coleta Director revogada ou encerrada');
       if(i.origin){const u=new URL(i.origin);if(u.protocol!=='https:'||u.origin!==i.origin||u.port||u.username||u.password)throw Error('origem HTTPS exata necessária');}
       if(this.readEmergency().paused&&!['STATUS','STOP','PAUSED','SITE_REVOKE'].includes(i.event))throw Error('parada de emergência ativa');
       this.audit(auth,'BROWSER_AGENT_'+i.event,'browser_agent',i.jobId,'OK',undefined,{origin:i.origin??null,count:i.count??null});
@@ -6251,14 +6251,14 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
       const actor=directorActor(auth),i=receiptContext.extend({jobId:z.string().uuid(),pageKind:z.literal('seller_listings')}).strict().parse(payload);
       const row=collectionById(db,i.jobId);
       if(!row||row.user_id!==actor.userId||row.account_id!==i.accountId||row.url!==i.url||captureKeyFor(row,i.pageKind,i.filterSignature)!==i.captureKey)throw Error('recibo fora do trabalho Director');
-      if(row.status==='RECONCILED'&&row.capture_key===i.captureKey)return {ok:true,replayed:true,status:row.status};
+      if((row.status==='RECONCILED'||row.status==='REVIEW'&&row.reason==='NO_MATCHING_LISTING_WINDOW')&&row.capture_key===i.captureKey)return {ok:true,replayed:true,status:row.status};
       if(row.status!=='CLAIMED'||!directorCollectionAllowed(row,actor)||!row.claimed_at||Date.now()-Date.parse(row.claimed_at)>30*60000)throw Error('coleta não autorizada ou expirada');
       const receipts=receiptStatus(i);
       if(!i.methods.includes('capture.ingest')||receipts.some(x=>!x.confirmed||!x.at||x.at<row.claimed_at!))throw Error('recibos novos e completos necessários');
       const request=collectionAnalysisInput(db,row);
       const snapshot=db.row<{id:string;captured_at:string;source_class:string;evidence_json:string}>("SELECT id,captured_at,source_class,evidence_json FROM listing_snapshots WHERE account_id=? AND listing_id=? ORDER BY captured_at DESC,id DESC LIMIT 1",i.accountId,request.listingId);
       const evidence=snapshot?parseJsonObject(snapshot.evidence_json):{};
-      if(!snapshot||snapshot.source_class!=='A_PRIMARY_UI'||snapshot.captured_at<row.claimed_at||evidence.receiptCaptureKey!==i.captureKey||observedWindow(evidence)?.days!==request.days){reviewCollection(db,actor,row,'NO_MATCHING_LISTING_WINDOW');return {ok:true,status:'REVIEW'};}
+      if(!snapshot||snapshot.source_class!=='A_PRIMARY_UI'||snapshot.captured_at<row.claimed_at||evidence.receiptCaptureKey!==i.captureKey||observedWindow(evidence)?.days!==request.days){db.db.prepare('UPDATE director_collections SET capture_key=? WHERE id=?').run(i.captureKey,row.id);reviewCollection(db,actor,row,'NO_MATCHING_LISTING_WINDOW');return {ok:true,status:'REVIEW'};}
       const rules=scopeRecords(db),scope=resolveOperationScope(request.accountId,request.listingId);
       if(request.agents.some(agentKey=>effectiveScope(rules,{...scope,agentKey}).rule.denied.includes('AGENT')))throw Error('especialista bloqueado');
       const result=runObservedAnalysis({mode:'360',...request},actor,true);

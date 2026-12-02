@@ -2332,16 +2332,17 @@ function browserAgentMemory(s,j){
  return s.memory.filter(m=>m.accountId===j.accountId&&(!m.goal||m.goal===j.goal)&&Number.isFinite(m.lastAt)&&m.lastAt<=Date.now()&&Date.now()-m.lastAt<=30*86400000);
 }
 async function browserAgentRemember(s,j,p){
+ if(j.directorJob){
+  if(p.pageKind!=='seller_listings')throw Error('página de coleta Director divergente');
+  const outcome=await callService('director.collection.receipt',{jobId:j.id,accountId:j.accountId,origin:new URL(p.url).origin,url:p.url,pageKind:p.pageKind,filterSignature:p.filterSignature,captureKey:p.captureKey,methods:p.methods});
+  if(!outcome?.ok||outcome.result?.ok!==true)throw Error('reconciliação Director pendente');
+ }
  if(typeof p.hash!=='string'||!(/^[a-f0-9]{64}$/).test(p.hash))return;
  const previous=browserAgentMemory(s,j).find(m=>m.url===p.url&&m.filterSignature===p.filterSignature);
  const same=previous?.hash===p.hash;
  s.memory=[...s.memory.filter(m=>m.url!==p.url||m.accountId!==j.accountId||m.goal!==j.goal||m.filterSignature!==p.filterSignature),{url:p.url,accountId:j.accountId,goal:j.goal,filterSignature:p.filterSignature,hash:p.hash,observations:Math.min(1000000,(previous?.observations??0)+1),changes:(previous?.changes??0)+Number(!!previous&&!same),captured:true,successes:Math.min(100,(same?previous?.successes??0:0)+1),failures:same?previous?.failures??0:0,controls:browserAgentControls(p.controls),...(same&&previous.validatedCategory?{validatedCategory:previous.validatedCategory,validatedAt:previous.validatedAt}:{}),lastAt:Date.now()}].slice(-200);
  if(j.accountId&&browserAgentReceipt({captureKey:p.captureKey,receiptMethods:p.methods},p.captureKey)){
   try{
-   if(j.directorJob&&p.pageKind==='seller_listings'){
-    const outcome=await callService('director.collection.receipt',{jobId:j.id,accountId:j.accountId,origin:new URL(p.url).origin,url:p.url,pageKind:p.pageKind,filterSignature:p.filterSignature,captureKey:p.captureKey,methods:p.methods});
-    if(!outcome?.ok||outcome.result?.ok!==true)throw Error('reconciliação Director pendente');
-   }
    const saved=await callService('navigation.experience.record',{accountId:j.accountId,origin:new URL(p.url).origin,url:p.url,goal:j.goal,filterSignature:p.filterSignature,hash:p.hash,captureKey:p.captureKey,methods:p.methods});
    if(!saved?.ok||saved.result?.ok!==true)browserAgentLog(s,'MEMORY_SYNC_PENDING',new URL(p.url).origin);
   }catch{browserAgentLog(s,'MEMORY_SYNC_PENDING',new URL(p.url).origin);}

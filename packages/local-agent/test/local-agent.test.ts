@@ -5166,3 +5166,55 @@ describe('Director collection scope and receipt boundary',()=>{
   expect((await call('director.collection.receipt',{jobId:'123e4567-e89b-42d3-a456-426614174099',accountId:'other',origin:'https://vendedores.mercadolivre.com.br',url:'https://vendedores.mercadolivre.com.br/anuncios',pageKind:'seller_listings',filterSignature:'',captureKey:'a'.repeat(64),methods:['capture.ingest']})).ok).toBe(false);
  });
 });
+
+describe('Director collection — real SQLite and capture receipts',()=>{
+ const accountId='director-capture',listingId='director-capture-list',external='MLB123456789',origin='https://vendedores.mercadolivre.com.br',url=origin+'/anuncios';
+ const period=()=>{const day=86400000;return 'start_date='+new Date(Date.now()-30*day).toISOString().slice(0,10)+'|end_date='+new Date(Date.now()-day).toISOString().slice(0,10);};
+ async function setup(){
+  seedImportAccount(accountId);
+  const at=new Date().toISOString();
+  db.db.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(listingId,accountId,'mercado_livre',external,'Fixture','ACTIVE',at,at);
+  const captureKey='a'.repeat(64);
+  const base={accountId,marketplace:'mercado_livre',pageKind:'seller_listings',url,sourceClass:'A_PRIMARY_UI',referenceAt:at,collectedAt:at,method:'content_script_dom',filterSignature:'period=unknown',listings:[{listingId:external,price:100}]};
+  expect((await call('capture.ingest',{...base,captureKey})).result).toMatchObject({ok:true});
+  expect((await call('navigation.observe',{accountId,origin,route:'/anuncios',pageKind:'seller_listings'})).ok).toBe(true);
+  expect((await call('navigation.experience.record',{accountId,origin,url,goal:'LISTINGS',filterSignature:base.filterSignature,captureKey,methods:['capture.ingest'],hash:'b'.repeat(64)})).result).toMatchObject({ok:true});
+  const policy={enabled:true,automatic:true,collectEvidence:true,objectives:[{goal:'PROFIT',weight:90}],maxSpecialists:1};
+  const config=await call('director.policy.set',{accountId,expectedRevision:null,policy,confirmed:true});expect(config.ok).toBe(true);
+  const revision=(config.result as {revision:string}).revision;
+  const p=await call('director.plan.create',{accountId,expectedRevision:revision,requestId:'123e4567-e89b-42d3-a456-426614174099',listingIds:[listingId],days:30,automatic:true,confirmed:true});expect(p.ok).toBe(true);
+  const plan=p.result as {id:string;steps:{id:string}[]};
+  const first=await call('director.plan.step',{accountId,planId:plan.id,stepId:plan.steps[0]!.id,confirmed:true});expect(first.ok,JSON.stringify(first.error)).toBe(true);
+  expect(first.result).toMatchObject({plan:{collections:[{status:'QUEUED'}]}});
+  const claim=await call('director.collection.claim',{});expect(claim.ok).toBe(true);
+  const job=(claim.result as {job:{id:string;accountId:string;url:string}}).job;
+  expect(job).toMatchObject({accountId,url});
+  return {base,plan,job,revision,policy};
+ }
+ it('claims once, matches the new capture and reanalyzes only once across SQLite reopen',async()=>{
+  const {base,plan,job}=await setup();
+  expect((await call('director.collection.claim',{})).result).toEqual({job:null});
+  const filterSignature=period(),captureKey=(await import('node:crypto')).createHash('sha256').update(JSON.stringify([job.id,accountId,url,'seller_listings',filterSignature])).digest('hex');
+  const input={jobId:job.id,accountId,origin,url,pageKind:'seller_listings',filterSignature,captureKey,methods:['capture.ingest']};
+  expect((await call('director.collection.receipt',input)).ok).toBe(false);
+  await new Promise(resolve=>setTimeout(resolve,5));
+  const at=new Date().toISOString();
+  const capture=await call('capture.ingest',{...base,captureKey,filterSignature,collectedAt:at,referenceAt:at,evidence:{filtersAndPeriod:filterSignature},listings:[{listingId:external,price:100,visits:200,orders:10,gmv:1000,netRevenue:900}]});
+  expect(capture.result).toMatchObject({ok:true,listingsIngested:1});
+  db.close();db=new LocalDatabase({file:join(dir,'test.db')});db.migrate();service=build();
+  const result=await call('director.collection.receipt',input);expect(result.ok,JSON.stringify(result.error)).toBe(true);
+  expect(result.result).toMatchObject({status:'RECONCILED',replayed:false});
+  expect((await call('director.collection.receipt',input)).result).toMatchObject({status:'RECONCILED',replayed:true});
+  expect((await call('director.collection.finish',{jobId:job.id,status:'NO_DATA'})).result).toMatchObject({status:'RECONCILED'});
+  const detail=await call('director.plan.get',{accountId,planId:plan.id});
+  expect(detail.result).toMatchObject({collections:[{status:'RECONCILED',snapshot_id:expect.any(String),result:{analyses:[{contextEvidence:{windowVerified:true}}]}}]});
+  expect(db.row<{n:number}>('SELECT COUNT(*) n FROM agent_runs WHERE account_id=?',accountId)?.n).toBe(2);
+ });
+ it('blocks further navigation after policy revocation and does not re-dispatch an uncertain job',async()=>{
+  const {job,revision,policy}=await setup();
+  expect((await call('director.policy.set',{accountId,expectedRevision:revision,policy:{...policy,collectEvidence:false},confirmed:true})).ok).toBe(true);
+  expect((await call('browser.agent.event',{jobId:job.id,event:'OPEN',origin})).ok).toBe(false);
+  expect((await call('director.collection.claim',{})).result).toEqual({job:null});
+  expect(db.row('SELECT status FROM director_collections WHERE id=?',job.id)).toMatchObject({status:'REVIEW'});
+ });
+});

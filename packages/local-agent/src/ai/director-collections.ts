@@ -14,7 +14,7 @@ function event(db:LocalDatabase,actor:Actor|null,row:CollectionRow,action:string
 }
 export function collectionAllowed(db:LocalDatabase,row:CollectionRow){
  const cfg=readDirectorPolicy(db,row.user_id,row.account_id);
- return cfg.revision===row.policy_revision&&cfg.policy.enabled&&cfg.policy.automatic&&cfg.policy.collectEvidence&&!!db.row("SELECT a.id FROM accounts a JOIN marketplaces m ON m.id=a.marketplace AND m.enabled=1 WHERE a.id=? AND a.is_active=1 AND a.verified_by_user=1",row.account_id)&&!!db.row("SELECT id FROM director_plans WHERE id=? AND user_id=? AND account_id=? AND status<>'CANCELLED'",row.plan_id,row.user_id,row.account_id);
+ return (!row.claimed_at||Date.now()-Date.parse(row.claimed_at)<=30*60000)&&cfg.revision===row.policy_revision&&cfg.policy.enabled&&cfg.policy.automatic&&cfg.policy.collectEvidence&&!!db.row("SELECT a.id FROM accounts a JOIN marketplaces m ON m.id=a.marketplace AND m.enabled=1 WHERE a.id=? AND a.is_active=1 AND a.verified_by_user=1",row.account_id)&&!!db.row("SELECT id FROM director_plans WHERE id=? AND user_id=? AND account_id=? AND status<>'CANCELLED'",row.plan_id,row.user_id,row.account_id);
 }
 export function queueCollection(db:LocalDatabase,userId:string,accountId:string,planId:string,stepId:string,url:string,revision:string){
  if(!db.row("SELECT id FROM director_plans WHERE id=? AND user_id=? AND account_id=? AND automatic=1 AND status<>'CANCELLED'",planId,userId,accountId))return;
