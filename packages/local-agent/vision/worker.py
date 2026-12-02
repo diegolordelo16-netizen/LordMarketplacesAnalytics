@@ -60,7 +60,17 @@ def recognize(data):
             lines.append({"text":text[:500],"confidence":score,"box":points})
             if len(lines) >= 300:
                 break
-    return {"engine":"rapidocr-paddle-v5-latin","width":width,"height":height,"elapsedMs":round((time.monotonic()-started)*1000),"lines":lines}
+    result={"engine":"rapidocr-paddle-v5-latin","width":width,"height":height,"elapsedMs":round((time.monotonic()-started)*1000),"lines":lines}
+    if "--omni" in sys.argv:
+        try:
+            from PIL import Image
+            from omni_runtime import detect_onnx,fuse
+            result["regions"]=fuse(detect_onnx(Image.fromarray(cv2.cvtColor(image,cv2.COLOR_BGR2RGB)),ROOT),lines)
+            result["detectorStatus"]="OK"
+        except Exception:
+            result["regions"]=[]
+            result["detectorStatus"]="UNAVAILABLE"
+    return result
 
 if __name__ == "__main__":
     try:
