@@ -153,10 +153,10 @@
       if(!dom.isVisible(label)||dom.normalizeLabel(label.innerText??label.textContent??'')!=='vendas brutas')continue;
       for(let card=label.parentElement,depth=0;card&&depth<3;card=card.parentElement,depth++){
         if(!dom.isVisible(card))break;
-        const raw=String(card.innerText??'').replace(/\\u00a0/g,' ').trim();
+        const raw=String(card.innerText??'').replace(/\u00a0/g,' ').trim();
         if(raw.length>250)break;
-        const period=raw.match(/\\b(?:últimos|ultimos)\\s+(\\d{1,3})\\s+dias\\b/i);
-        const amounts=[...raw.matchAll(/R\\$\\s*([\\d.]+(?:,\\d{1,2})?)(?![\\d.,])/g)];
+        const period=raw.match(/(?:^|\s)((?:últimos|ultimos)\s+(\d{1,3})\s+dias)\b/i);
+        const amounts=[...raw.matchAll(/R\$\s*([\d.]+(?:,\d{1,2})?)(?![\d.,])/g)];
         if(amounts.length>1)break;
         if(!period||amounts.length!==1)continue;
         const value=dom.parseNumberPtBr('R$ '+amounts[0][1]);
