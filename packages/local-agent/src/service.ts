@@ -56,6 +56,7 @@ import { revenueDrivers } from './growth/revenue-drivers';
 import { growthOpportunity } from './growth/growth-opportunity';
 import { financialOpportunity } from './growth/financial-opportunity';
 import {directorPriority} from './ai/director-priority';
+import {directorObservationSchema,compareDirectorObservations} from './ai/director-learning';
 import {collectionById,collectionAllowed,queueCollection,claimCollection,reviewCollection,captureKeyFor,collectionAnalysisInput,reconcileCollection,collectionFinishSchema,type CollectionRow} from './ai/director-collections';
 import { adsPolicySchema,adsPolicyKey,readAdsPolicy,hourlyBucketsSchema,hourlyStudy,adsIntelligence } from './growth/ads-intelligence';
 import { contentPolicySchema,contentPolicyKey,readContentPolicy,contentIntelligence } from './growth/content-intelligence';
@@ -135,6 +136,7 @@ type Handler = (payload: unknown, auth: AuthContext | null) => unknown | Promise
  * significa acesso livre: o dispatcher nega por padrão.
  */
 const METHOD_PERMISSION: Record<string, Permission> = {
+  'director.learning.observe': 'use_gemini_workspace',
   'director.collection.claim': 'execute_task',
   'director.collection.receipt': 'execute_task',
   'director.collection.finish': 'execute_task',
@@ -6172,8 +6174,9 @@ export class LocalService {
         for(const key of available){const runId=randomUUID();reserveOperation(auth,{...scope,agentKey:key},'AGENT',0,runId,operationalRules);runIds.set(key,runId);}
         const recs = runAgents(available, ctx);
         let cachedLearning=learningCache.get(listing.account_id);
-        if(!cachedLearning){const report=observedLearning(db,listing.account_id,readLearningPolicy(db,listing.account_id).policy);cachedLearning={report,observed:new Map(report.groups.map(g=>[g.key,g]))};learningCache.set(listing.account_id,cachedLearning);}
+        if(!cachedLearning){const report=observedLearning(db,listing.account_id,readLearningPolicy(db,listing.account_id).policy,new Date(),forDirector);cachedLearning={report,observed:new Map(report.groups.map(g=>[g.key,g]))};learningCache.set(listing.account_id,cachedLearning);}
         const {report:learning,observed}=cachedLearning;
+        const recommendationRefs:Array<{id:string;agentKey:AgentKey;action:string}>=[];
         for(const rec of recs){
           const history=observed.get(learningActionKey(rec.agentKey,rec.actionProposed));
           if(history&&history.status!=='INSUFFICIENT'){
@@ -6183,7 +6186,7 @@ export class LocalService {
           }
           const actionKey=createHash('sha256').update(rec.actionProposed).digest('hex');
           const learned=db.row<{id:string;uses:number;success_rate:number|null}>('SELECT id,uses,success_rate FROM validated_playbooks WHERE account_id=? AND agent_key=? AND action_key=? AND observation_status=?',listing.account_id,rec.agentKey,actionKey,'OBSERVED_PATTERN');
-          if(learned&&learned.uses>=3&&learned.success_rate!==null&&learned.success_rate>=0.75){rec.evidence.push({label:'Playbook observacional desta loja',value:JSON.stringify({id:learned.id,attempts:learned.uses,successRate:learned.success_rate}),sourceClass:'F_USER_INPUT'});rec.facts.push('Há resultados registrados para a mesma estratégia nesta loja; isso não demonstra causalidade nem autoriza execução automática.');}
+          if(!forDirector&&learned&&learned.uses>=3&&learned.success_rate!==null&&learned.success_rate>=0.75){rec.evidence.push({label:'Playbook observacional desta loja',value:JSON.stringify({id:learned.id,attempts:learned.uses,successRate:learned.success_rate}),sourceClass:'F_USER_INPUT'});rec.facts.push('Há resultados registrados para a mesma estratégia nesta loja; isso não demonstra causalidade nem autoriza execução automática.');}
 if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...e,sourceClass:String(profit!.source_class??'F_USER_INPUT')}));}rec.impactRange=null;}
         const summary = synthesize(recs, ctx);
         if(learning.status==='LIMIT_EXCEEDED')summary.notes.push('Aprendizado observacional não aplicado: excesso de registros na janela; reduza o período.');
@@ -6196,8 +6199,10 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
         for (const rec of recs) {
           const runId = runIds.get(rec.agentKey);
           if (!runId) continue;
+          const recommendationId=randomUUID();
+          if(forDirector)recommendationRefs.push({id:recommendationId,agentKey:rec.agentKey,action:rec.actionProposed});
           db.db.prepare(`INSERT INTO agent_recommendations (id,agent_run_id,account_id,listing_id,diagnosis,evidence_json,window,facts_json,hypotheses_json,confidence,missing_data_json,impact_range_json,risk,guardrail_metric,action_proposed,alternative,requires_approval,required_permission,verification_criteria,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-            .run(randomUUID(), runId, listing.account_id, listing.id, rec.diagnosis, JSON.stringify(rec.evidence), rec.window, JSON.stringify(rec.facts), JSON.stringify(rec.hypotheses), rec.confidence, JSON.stringify(rec.missingData), rec.impactRange ? JSON.stringify(rec.impactRange) : null, rec.risk, rec.guardrailMetric, rec.actionProposed, rec.alternative, rec.requiresApproval ? 1 : 0, rec.requiredPermission, rec.verificationCriteria, 'PROPOSTA', nowIso());
+            .run(recommendationId, runId, listing.account_id, listing.id, rec.diagnosis, JSON.stringify(rec.evidence), rec.window, JSON.stringify(rec.facts), JSON.stringify(rec.hypotheses), rec.confidence, JSON.stringify(rec.missingData), rec.impactRange ? JSON.stringify(rec.impactRange) : null, rec.risk, rec.guardrailMetric, rec.actionProposed, rec.alternative, rec.requiresApproval ? 1 : 0, rec.requiredPermission, rec.verificationCriteria, 'PROPOSTA', nowIso());
         }
         const priority=forDirector?directorPriority({context:ctx,snapshotId:verified?snapshot?.id??null:null,capturedAt:snapshot?.captured_at??null,windowVerified:verified,records,observedRevenue:{gmv:p?.revenue_profit.gmv??null,netRevenue:p?.revenue_profit.netRevenue??null},summary}):null;
         let directorRouting:unknown=null;
@@ -6208,7 +6213,7 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
           const canNavigate=this.permitted(auth,'execute_task')&&!this.readEmergency().paused;
           directorRouting={goal,requiresEvidence:priority.tier==='COLLECT_EVIDENCE'||priority.tier==='RECONCILE_FINANCE',verifiedRouteCount:routes.length,latestReceiptAt:routes.map(r=>r.receiptAt).sort().at(-1)??null,dom:canNavigate?'EXISTING_BROWSER_AGENT':'NOT_AUTHORIZED',ocr:canNavigate&&visual.enabled&&localOcrAvailable()?'AVAILABLE':'UNAVAILABLE_OR_DISABLED',onnx:canNavigate&&visual.enabled&&localOmniAvailable()?'AVAILABLE':'UNAVAILABLE_OR_DISABLED',geminiWeb:canNavigate&&visual.enabled&&visual.automatic&&ai.enabled?'POLICY_PERMITS':'DISABLED',apiFallback:canNavigate&&visual.enabled&&visual.apiFallback&&ai.enabled&&gemini.hasKey()?'POLICY_PERMITS':'DISABLED_OR_NO_KEY',next:'AUTHORIZED_EXTENSION_HANDOFF',externalCallsMade:0,learning:{status:learning.status,causalProof:false,appliedGroups:recs.filter(r=>observed.get(learningActionKey(r.agentKey,r.actionProposed))?.status==='CAUTION').length}};
         }
-        return { listingId:listing.id,accountId:listing.account_id,marketplace:listing.marketplace,missingData:missing,recommendationCount:recs.length,recommendations:recs,disabledAgents:selected.filter(key=>!available.includes(key)),director:summary,...(forDirector?{directorPriority:priority,directorRouting}:{}),contextEvidence:{snapshotId:verified?snapshot?.id??null:null,capturedAt:snapshot?.captured_at??null,windowVerified:verified,period:{start,end},realizedProfitId:validProfit?profit?.id??null:null,marginPct:margin,returnReasonGroups:reasons.length,externalSeo} };
+        return { listingId:listing.id,accountId:listing.account_id,marketplace:listing.marketplace,missingData:missing,recommendationCount:recs.length,recommendations:recs,disabledAgents:selected.filter(key=>!available.includes(key)),director:summary,...(forDirector?{directorPriority:priority,directorRouting,recommendationRefs}:{}),contextEvidence:{snapshotId:verified?snapshot?.id??null:null,capturedAt:snapshot?.captured_at??null,windowVerified:verified,period:{start,end},realizedProfitId:validProfit?profit?.id??null:null,marginPct:margin,returnReasonGroups:reasons.length,externalSeo} };
       });
       this.audit(auth, 'ANALYSIS_RUN', 'analysis', null, 'OK', `${i.mode}: ${analyses.length} anúncios`);
       return { ok: true, mode: i.mode, scope: i.catalogProductId ? 'catalog_product' : i.listingId ? 'listing' : i.accountId ? 'account' : 'all_accounts', catalogProductId: i.catalogProductId ?? null, agents: selected, listingCount: analyses.length, totalMatched: listingRows.length, truncated, limit: requestedLimit,offset,nextOffset:truncated?offset+targets.length:null,analyses };
@@ -6265,6 +6270,30 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
       if(!result.ok||result.listingCount!==1)throw Error('reanálise não confirmada');
       reconcileCollection(db,actor,row,i.captureKey,snapshot.id,result);
       return {ok:true,status:'RECONCILED',replayed:false};
+    }));
+    this.register('director.learning.observe',(payload,auth)=>db.transaction(()=>{
+      const actor=directorActor(auth),i=directorObservationSchema.parse(payload);
+      const plan=getDirectorPlan(db,actor,{accountId:i.accountId,planId:i.planId});
+      if(!getDirectorPolicy(db,actor,i.accountId).policy.enabled)throw Error('Director desativado');
+      type RefResult={analyses?:Array<{listingId:string;recommendationRefs?:Array<{id:string}>;contextEvidence?:{snapshotId:string|null}}>};
+      const results=[...plan.steps.map(x=>x.result),...plan.collections.map(x=>x.result)].flatMap(result=>(result as RefResult|undefined)?.analyses??[]);
+      const matching=results.find(x=>x.recommendationRefs?.some(r=>r.id===i.recommendationId));
+      if(!matching||matching.contextEvidence?.snapshotId!==i.beforeSnapshotId)throw Error('recomendação e baseline não pertencem ao recibo deste plano');
+      const rec=db.row<{listing_id:string;created_at:string;agent_key:string;action_proposed:string}>('SELECT r.listing_id,r.created_at,a.agent_key,r.action_proposed FROM agent_recommendations r JOIN agent_runs a ON a.id=r.agent_run_id WHERE r.id=? AND r.account_id=?',i.recommendationId,i.accountId);
+      if(!rec||rec.listing_id!==matching.listingId)throw Error('recomendação fora do anúncio');
+      const policy=readLearningPolicy(db,i.accountId).policy;
+      if(!policy.enabled||!policy.sources.includes('A_PRIMARY_UI'))throw Error('política de aprendizado não permite observação primária');
+      const prior=db.row<{id:string;user_id:string;account_id:string;plan_id:string;before_snapshot_id:string;after_snapshot_id:string;metric:string;applied_at:string}>('SELECT * FROM director_verified_outcomes WHERE recommendation_id=?',i.recommendationId);
+      if(prior){if(prior.user_id!==actor.userId||prior.account_id!==i.accountId||prior.plan_id!==i.planId||prior.before_snapshot_id!==i.beforeSnapshotId||prior.after_snapshot_id!==i.afterSnapshotId||prior.metric!==i.metric||prior.applied_at!==i.appliedAt)throw Error('observação já registrada com outro contexto');return {ok:true,id:prior.id,replayed:true,causalProof:false};}
+      const observation=compareDirectorObservations(db,i,rec.listing_id,rec.created_at,observedWindow,policy.minSampleSize);
+      const handler=this.handlers.get('agent.feedback');
+      if(!handler)throw Error('motor de aprendizado indisponível');
+      const result=handler({recommendationId:i.recommendationId,decision:observation.improved?'IMPLEMENTADO':'FALHOU',reason:'Observação Director conciliada por snapshots; implementação declarada pelo usuário, sem causalidade.',outcome:{success:observation.improved,measuredAt:observation.measuredAt,baseline:{[i.metric]:observation.baseline},after:{[i.metric]:observation.observed},sampleSize:observation.sample,source:observation.source}},actor);
+      if(!result||typeof result!=='object'||result instanceof Promise||!('ok' in result)||result.ok!==true||!('feedbackId' in result)||typeof result.feedbackId!=='string')throw Error('feedback não confirmado');
+      const id=randomUUID();
+      db.db.prepare('INSERT INTO director_verified_outcomes(id,recommendation_id,feedback_id,user_id,account_id,listing_id,plan_id,before_snapshot_id,after_snapshot_id,action_key,applied_at,metric,baseline_value,after_value,sample_size,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(id,i.recommendationId,result.feedbackId,actor.userId,i.accountId,rec.listing_id,i.planId,i.beforeSnapshotId,i.afterSnapshotId,learningActionKey(rec.agent_key,rec.action_proposed),i.appliedAt,i.metric,observation.baseline,observation.observed,observation.sample,nowIso());
+      this.audit(actor,'DIRECTOR_OBSERVATION','director',id,'OK',undefined,{accountId:i.accountId,planId:i.planId,recommendationId:i.recommendationId,causalProof:false});
+      return {ok:true,id,replayed:false,observation,causalProof:false};
     }));
     this.register('director.plan.cancel',(payload,auth)=>cancelDirectorPlan(db,directorActor(auth),directorPlanSchema.extend({confirmed:z.literal(true)}).strict().parse(payload)));
 
