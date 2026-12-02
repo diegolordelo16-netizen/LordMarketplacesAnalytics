@@ -1,4 +1,4 @@
-import {deflateSync} from 'node:zlib';
+import {deflateSync,inflateSync} from 'node:zlib';
 import {z} from 'zod';
 
 const kinds=['TABLE','ROW','HEADING','CHART','PANEL','TAB'] as const;
@@ -15,4 +15,39 @@ export function renderVisionImage(input:unknown):string{
  for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){if(x-x0>1&&x1-x>1&&y-y0>1&&y1-y>1)continue;const p=y*stride+1+x*3;raw[p]=color[0]!;raw[p+1]=color[1]!;raw[p+2]=color[2]!;}}
  const header=Buffer.alloc(13);header.writeUInt32BE(w);header.writeUInt32BE(h,4);header[8]=8;header[9]=2;
  return Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),chunk('IHDR',header),chunk('IDAT',deflateSync(raw)),chunk('IEND',Buffer.alloc(0))]).toString('base64');
+}
+
+/** Accept bounded browser RGB/RGBA PNGs, verify chunks and strip all metadata. */
+export function validateVisionScreenshot(input:string):string{
+ if(!/^[A-Za-z0-9+/]+={0,2}$/.test(input)||input.length>1_400_000)throw Error('PNG inválido ou grande demais');
+ const bytes=Buffer.from(input,'base64');
+ if(bytes.toString('base64')!==input||bytes.length<57||!bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])))throw Error('PNG inválido');
+ let offset=8,header:Buffer|null=null,ended=false,dataEnded=false;const data:Buffer[]=[];
+ while(offset<bytes.length){
+  if(offset+12>bytes.length)throw Error('PNG truncado');
+  const size=bytes.readUInt32BE(offset),end=offset+12+size;
+  if(end>bytes.length)throw Error('PNG truncado');
+  const type=bytes.toString('ascii',offset+4,offset+8),body=bytes.subarray(offset+8,end-4);
+  if(crc32(bytes.subarray(offset+4,end-4))!==bytes.readUInt32BE(end-4))throw Error('CRC PNG inválido');
+  if(!header&&type!=='IHDR')throw Error('Cabeçalho PNG ausente');
+  if(type==='IHDR'){
+   if(header||offset!==8||size!==13)throw Error('Cabeçalho PNG inválido');
+   header=body;const width=body.readUInt32BE(0),height=body.readUInt32BE(4);
+   if(!width||!height||width>1280||height>1280||width*height>921600||body[8]!==8||![2,6].includes(body[9]!)||body[10]!==0||body[11]!==0||body[12]!==0)throw Error('Dimensões ou formato PNG não suportado');
+  }else if(type==='IDAT'){
+   if(dataEnded)throw Error('Dados PNG fora de ordem');data.push(body);
+  }else if(type==='IEND'){
+   if(size||!data.length||end!==bytes.length)throw Error('Final PNG inválido');ended=true;
+  }else{
+   if(!/^[a-z][A-Za-z]{3}$/.test(type)||['acTL','fcTL','fdAT'].includes(type))throw Error('Chunk PNG não suportado');
+   if(data.length)dataEnded=true;
+  }
+  offset=end;
+ }
+ if(!header||!ended||!data.length)throw Error('PNG incompleto');
+ const stride=header.readUInt32BE(0)*(header[9]===6?4:3)+1,height=header.readUInt32BE(4);
+ const pixels=inflateSync(Buffer.concat(data),{maxOutputLength:stride*height});
+ if(pixels.length!==stride*height)throw Error('Pixels PNG incompletos');
+ for(let y=0;y<height;y++)if(pixels[y*stride]!>4)throw Error('Filtro PNG inválido');
+ return Buffer.concat([bytes.subarray(0,8),chunk('IHDR',header),chunk('IDAT',deflateSync(pixels)),chunk('IEND',Buffer.alloc(0))]).toString('base64');
 }

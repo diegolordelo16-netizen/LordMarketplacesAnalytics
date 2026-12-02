@@ -8,7 +8,8 @@ import { SecretStore, hashPassword, loadMachineSecret } from '../src/security/se
 import { GeminiClient } from '../src/ai/gemini-client';
 import {chatProviderTransport,retryAfterDelay,type Credential} from '../src/ai/provider-pool';
 import {parseModelCatalog,discoverModels} from '../src/ai/model-catalog';
-import {renderVisionImage} from '../src/ai/vision-image';
+import {renderVisionImage,validateVisionScreenshot} from '../src/ai/vision-image';
+import vm from 'node:vm';
 import { KnowledgeBase } from '../src/ai/knowledge-base';
 import { AutoUpgradeEngine, applyUnifiedDiff, extractTargetPaths, validatePatchSyntax } from '../src/ai/auto-upgrade';
 import { matchedSeoEvidence } from '../src/ai/agent-evidence';
@@ -4438,4 +4439,76 @@ it('4.0.6 adaptive controls are opt-in and reject invalid scheduling',async()=>{
  expect((await call('ai.providers.benchmark.schedule',{id:'legacy',task:'arithmetic',intervalMinutes:1,confirmed:true})).ok).toBe(false);
  expect((await call('ai.providers.adaptive.set',{policy:{costOptimization:true,recovery:true,qualityFloor:90,degradationPoints:20,minimumSamples:5},confirmed:true})).ok).toBe(true);
  expect((await call('ai.providers.adaptive.set',{policy:{costOptimization:true,recovery:true,qualityFloor:101,degradationPoints:20,minimumSamples:5},confirmed:true})).ok).toBe(false);
+});
+
+
+describe('4.0.10 — recuperação visual com screenshot',()=>{
+ it('preserva opções automáticas ao alterar a API e invalida diagnósticos não comprovados ao ativar imagem',async()=>{
+  const accountId='screenshot-policy',origin='https://vendedores.mercadolivre.com.br';seedImportAccount(accountId);
+  const ctx={accountId,origin,layoutHash:'a'.repeat(64),pageKind:'seller_listings'};
+  const first=await call('capture.vision.set',{accountId,origin,expectedRevision:null,enabled:true,automatic:true,confirmed:true});
+  await call('capture.vision.remember',{...ctx,diagnosis:'UNSUPPORTED_LAYOUT',confirmed:true});
+  const second=await call('capture.vision.set',{accountId,origin,expectedRevision:(first.result as any).revision,enabled:true,apiFallback:true,screenshotAutomatic:true,confirmed:true});
+  expect(second.result).toMatchObject({automatic:true,apiFallback:true,screenshotAutomatic:true});
+  expect((await call('capture.vision.lookup',ctx)).result).toMatchObject({diagnosis:null});
+  const third=await call('capture.vision.set',{accountId,origin,expectedRevision:(second.result as any).revision,enabled:true,apiFallback:false,confirmed:true});
+  expect(third.result).toMatchObject({automatic:true,apiFallback:false,screenshotAutomatic:true});
+ });
+ it('valida PNG, corrupção, tamanho, truncamento e não aceita texto como imagem',()=>{
+  const png=renderVisionImage([{kind:'TABLE',x:0,y:0,w:100,h:100}]);expect(validateVisionScreenshot(png)).toBe(png);
+  expect(()=>validateVisionScreenshot('not an image')).toThrow();
+  expect(()=>validateVisionScreenshot(png.slice(0,-8))).toThrow();
+  const broken=Buffer.from(png,'base64');broken[30]=broken[30]!^1;
+  expect(()=>validateVisionScreenshot(broken.toString('base64'))).toThrow();
+  expect(()=>validateVisionScreenshot('a'.repeat(1_400_004))).toThrow();
+ });
+ it('API exige autorização de imagem e revisão; envia imagem real sem persistir os pixels',async()=>{
+  const accountId='screenshot-api',origin='https://vendedores.mercadolivre.com.br';seedImportAccount(accountId);
+  const ctx={accountId,origin,layoutHash:'a'.repeat(64),pageKind:'seller_listings'},png=renderVisionImage([{kind:'CHART',x:0,y:0,w:100,h:100}]);
+  const first=await call('capture.vision.set',{accountId,origin,expectedRevision:null,enabled:true,apiFallback:true,confirmed:true});
+  const input={...ctx,layout:[],screenshotPng:png,expectedRevision:(first.result as any).revision};
+  expect((await call('capture.vision.api',input)).ok).toBe(false);
+  const second=await call('capture.vision.set',{accountId,origin,expectedRevision:input.expectedRevision,enabled:true,screenshotAutomatic:true,confirmed:true});
+  expect((await call('capture.vision.api',input)).ok).toBe(false);
+  input.expectedRevision=(second.result as any).revision;
+  await call('gemini.setKey',{apiKey:'AIzaSyTesteChaveComTamanhoSuficiente123'});
+  const spy=vi.spyOn(GeminiClient.prototype,'call').mockResolvedValue({ok:true,text:'TABLE_LAYOUT_CHANGED',tokensIn:100,tokensOut:5,costUsd:0.001,model:'gemini-2.5-flash-lite',latencyMs:1});
+  try{
+   expect((await call('capture.vision.api',input)).result).toMatchObject({ok:true,diagnosis:'TABLE_LAYOUT_CHANGED'});
+   expect(spy).toHaveBeenCalledWith(expect.objectContaining({visionPng:png}));
+   expect(JSON.stringify(db.rows('SELECT * FROM settings'))).not.toContain(png);
+   expect(JSON.stringify(db.rows('SELECT * FROM audit_log'))).not.toContain(png);
+  }finally{spy.mockRestore();}
+ });
+ it('integra falha, Gemini Web, leitor semântico, ingestão real e reutilização sem nova consulta',async()=>{
+  const accountId='recovery-integration',origin='https://vendedores.mercadolivre.com.br';seedImportAccount(accountId);
+  const config=await call('capture.vision.set',{accountId,origin,expectedRevision:null,enabled:true,automatic:true,confirmed:true});
+  const ctx={accountId,origin,url:origin+'/anuncios',tabId:1,windowId:1,pageKind:'seller_listings',layoutHash:'b'.repeat(64),filterSignature:'',revision:(config.result as any).revision,layout:[]};
+  const source=readFileSync(new URL('../../extension/service-worker.js',import.meta.url),'utf8');
+  const cut=(a:string,b:string)=>source.slice(source.indexOf(a),source.indexOf(b,source.indexOf(a)));
+  let webQueries=0,accept=true;
+  const snapshot={accountId,marketplace:'mercado_livre',pageKind:'seller_listings',url:ctx.url,filterSignature:'',listings:[]};
+  const store:Record<string,any>={};
+  const sandbox=vm.createContext({URL,crypto,TextEncoder,setTimeout:(f:()=>void)=>f(),visionRunning:false,GEMINI_VISION_URL:'https://gemini.google.com/app',ctx,
+   readCapturePageInfo:async()=>({ok:true,...ctx}),visualContext:async()=>ctx,
+   prepareVisualFallback:async()=>({...ctx,...(await call('capture.vision.lookup',{accountId,origin,pageKind:ctx.pageKind,layoutHash:ctx.layoutHash})).result as object}),
+   callService:async(method:string,payload:unknown)=>method==='capture.ingest'&&!accept?{ok:false,error:{message:'service failure'}}:call(method,payload),
+   callHttp:async()=>{throw Error('API should not run');},
+   geminiLayoutPng:async()=>[1,2],geminiWebPrepare:function prepare(){},geminiWebSend:function send(){},geminiWebRead:function read(){},parseGeminiVisionAnswer:(v:unknown)=>v==='TABLE_LAYOUT_CHANGED'?v:null,waitForTabComplete:async()=>{},
+   chrome:{permissions:{contains:async()=>true},storage:{local:{get:async(k:string|null)=>k?{[k]:store[k]}:{...store},set:async(o:object)=>Object.assign(store,o),remove:async(k:string)=>{delete store[k];}}},
+    tabs:{get:async()=>({active:false,url:'https://gemini.google.com/app'}),create:async()=>({id:9}),remove:async()=>{},sendMessage:async(_id:number,args:any)=>({ok:true,snapshot:{...snapshot,...(args.visionProfile==='SEMANTIC_TABLE'?{visionProfile:'SEMANTIC_TABLE',listings:[{listingId:'MLB123456',price:123.45,stockAvailable:7}]}:{listings:[]})}})},
+    scripting:{executeScript:async({func}:{func:Function})=>{if(func.name==='send'){webQueries++;return [{result:{sent:true}}];}return [{result:func.name==='prepare'?{ok:true}:'TABLE_LAYOUT_CHANGED'}];}}},
+   captureAccepted:(r:any)=>r?.ok&&r.result?.ok!==false,enqueue:async()=>{},acknowledgeCapture:async()=>{},ensureAccount:async()=>{},recordDiagnostic:async()=>{},captureDiagnostic:()=>'',observeLayout:async()=>{},
+  });
+  vm.runInContext(cut('async function readCaptureWithVision(','function explicitListingTable(')+cut('async function automaticVisualDiagnosis(','async function learnCapturedRoute('),sandbox);
+  const first=await vm.runInContext('captureTab(1)',sandbox);
+  expect(first.ok).toBe(true);expect(first.visual.automaticResult).toContain('aprendido');expect(webQueries).toBe(1);
+  expect((await call('capture.vision.lookup',{accountId,origin,pageKind:ctx.pageKind,layoutHash:ctx.layoutHash})).result).toMatchObject({rule:'SEMANTIC_TABLE'});
+  expect(db.row('SELECT records_written,status FROM data_source_runs WHERE id=?',first.res.result.runId)).toMatchObject({status:'OK',records_written:1});
+  expect((await vm.runInContext('captureTab(1)',sandbox)).ok).toBe(true);expect(webQueries).toBe(1);
+  // Failed ingestion must not turn a fresh diagnostic into a learned rule.
+  ctx.layoutHash='c'.repeat(64);delete store['mi.vision.auto.attempts'];accept=false;
+  expect((await vm.runInContext('captureTab(1)',sandbox)).ok).toBe(false);
+  expect((await call('capture.vision.lookup',{accountId,origin,pageKind:ctx.pageKind,layoutHash:ctx.layoutHash})).result).toMatchObject({rule:null});
+ });
 });

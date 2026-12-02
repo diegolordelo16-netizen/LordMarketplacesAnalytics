@@ -117,6 +117,16 @@ Administração > Saúde de conexão e descoberta automática de modelos. O oper
 - A memória local guarda URL autorizada e hash estrutural, contagem de observações e alterações; até 200 registros. Até 300 eventos locais, trilha central autenticada por usuário, incluindo origem e ação. O serviço revalida sessão e parada de emergência antes das etapas. Pausa/parada ocorre entre etapas em andamento. Uma página por ciclo do heartbeat; três tentativas de leitura no máximo, expiração em 24 horas; capturas de resultado incerto não são repetidas automaticamente. A fila de captura existente continua responsável pela entrega de itens persistidos.
 - Limitações: sem navegação por qualquer botão arbitrário, páginas protegidas, formulários ou autenticação. A inspeção genérica não é um interpretador visual universal. Paginação avançada e filtros complexos permanecem no fluxo de coleta anterior. Homologação no navegador real e com credenciais reais continua necessária.
 
+### 4.0.10 — Recuperação visual de capturas
+
+Quando a leitura falha, a extensão pode enviar a imagem visível da loja ao Gemini Web, validar um leitor local e tentar salvar novamente. O leitor só é memorizado após uma captura confirmada pelo serviço; uma classificação do Gemini, sozinha, não conta como aprendizado. O painel informa o resultado dessa validação. Confirmar um diagnóstico manual também dispara a tentativa de recuperação.
+
+Na extensão, confirme a loja e ative **Gemini Web automático** e **imagem automática da loja**. Essa preferência é guardada por loja, sem pedir revisão a cada captura. É necessário estar conectado ao Gemini no mesmo perfil do Chrome. A captura real depende da aba comercial ativa e da permissão `activeTab` concedida pelo ícone da extensão; abas em segundo plano ou sem permissão usam o mapa estrutural, sem mudar o foco. Imagens reais podem conter dados comerciais ou pessoais. Elas são reduzidas a até 1.280 pixels por lado, 921.600 pixels no total e 1 MB, mantidas somente em memória e não guardadas nos logs ou no banco.
+
+O fallback da API é opcional, usa a mesma imagem e respeita orçamento, revisão da configuração e limites existentes. Se o envio Web ocorreu ou ficou incerto, a API não repete a consulta. Um marcador persistente impede novo envio daquele layout por 24 horas mesmo se o worker reiniciar. Mudanças de conta, página ou configuração interrompem o fluxo. Alternar a API preserva as outras preferências.
+
+O aprendizado reaproveita leitores locais de tabela/grid e nova tentativa de leitura; não instala código, seletores ou valores produzidos pelo modelo. Layouts sem leitor validado continuam identificados como não recuperados. A integração Web depende da interface do Gemini e permanece experimental; os testes automatizados usam páginas e respostas de teste, sem comprovar a sessão real do operador.
+
 ### 4.0.9 — Planejamento assistido e reconhecimento dinâmico
 
 - Objetivo personalizado local, priorização de palavras da rota e categorias observadas; não envia texto livre ao modelo. Reconhecimento DOM de menus, botões, campos e filtros, com dimensões quantizadas e contagem sem valores. Expansão opt-in de um disclosure de navegação inequívoco por página, sem clicar formulários, ações comerciais ou alterar filtros automaticamente.

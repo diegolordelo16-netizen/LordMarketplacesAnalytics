@@ -12,7 +12,7 @@
         <span class="dot" id="status-dot" aria-hidden="true"></span>
         <strong>Marketplace Intelligence</strong>
       </div>
-      <span class="version" id="version">v4.0.9</span>
+      <span class="version" id="version">v4.0.10</span>
     </header>
 
     <section class="card">
@@ -34,9 +34,11 @@
 
     <section class="card">
       <h2>Gemini — diagnóstico visual</h2>
-      <p class="hint">Prioridade Gemini web. Ative para a loja confirmada. Falha sem dados prepara imagem estrutural. No modo automático experimental, somente mapas geométricos sem textos são enviados; screenshot original continua exigindo revisão.</p>
+      <p class="hint">Quando a captura falhar, o Gemini pode analisar a imagem e orientar uma nova leitura. Ative para a loja confirmada. A imagem automática usa somente a aba ativa; sem ela, enviamos um mapa estrutural sem textos.</p>
+      <p id="vision-settings" class="hint" role="status">Verificando configuração da loja…</p>
       <button id="vision-enable">Ativar / desativar nesta loja</button>
       <button id="vision-auto">Ativar / desativar Gemini Web automático (experimental)</button>
+      <button id="vision-screenshot-auto">Ativar / desativar imagem automática da loja</button>
       <button id="vision-api">Ativar / desativar fallback API Gemini</button>
       <p class="hint">Web primeiro; API somente se o envio web ainda não ocorreu e o fallback estiver autorizado. Regras locais são reaproveitadas após captura comprovada.</p>
       <div id="vision-work" hidden>
@@ -48,7 +50,7 @@
         <button id="vision-prompt">Copiar instrução de diagnóstico</button>
         <label for="vision-answer">Resultado revisado do Gemini</label>
         <select id="vision-answer"><option value="">Selecione</option><option value="TABLE_LAYOUT_CHANGED">Estrutura da tabela mudou</option><option value="LABELS_CHANGED">Rótulos mudaram</option><option value="CHART_ONLY">Gráfico sem tabela legível</option><option value="EMPTY_OR_LOADING">Página vazia/carregando</option><option value="UNSUPPORTED_LAYOUT">Layout não suportado</option></select>
-        <button id="vision-remember">Confirmar e memorizar diagnóstico</button>
+        <button id="vision-remember">Confirmar diagnóstico e tentar recuperar</button>
         <button id="vision-clear">Descartar imagens locais</button>
       </div>
       <p id="vision-config-status" class="hint" role="status"></p>
