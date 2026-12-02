@@ -134,11 +134,15 @@ async function pingOnce(){
  mark('http',diag?.http?.authenticated?'ok':diag?.http?.ok?'warn':'bad',diag?.http?.authenticated?'autenticado':diag?.http?.ok?'sessão recusada':'sem resposta');
  mark('native',diag?.nativeHost?.ok?'ok':'warn',diag?.nativeHost?.ok?'respondendo':'indisponível');
  mark('token',authenticated?'ok':token?'warn':'bad',authenticated?'validado':token?'não validado':'sem token');
- setStatus(authenticated,authenticated?'ok':diag?.http?.ok?'warn':'bad',authenticated?'conectado ao serviço local':res?.error?.message??'sessão local indisponível');
- const detail=$('service-detail');if(detail)detail.textContent=authenticated?'':res?.error?.message??'';
+ const confirmed=authenticated&&diag?.http?.authenticated===true&&diag?.heartbeat?.ok===true;
+ const reason=diag?.heartbeat?.code??'NOT_CHECKED';
+ const messages={NOT_CHECKED:'sinal de vida ainda não verificado',HTTP_UNAVAILABLE:'serviço HTTP não encontrado',SESSION_MISSING:'sessão local ausente',SESSION_REJECTED:'sessão HTTP recusada',ORIGIN_REJECTED:'ID da extensão não autorizado pelo serviço local',HEARTBEAT_REJECTED:'servidor rejeitou o diagnóstico; consulte service.log',HEARTBEAT_UNCONFIRMED:'servidor não confirmou o sinal de vida',HEARTBEAT_TRANSPORT_FAILED:'falha de transporte do sinal de vida'};
+ const explanation=messages[reason]??('falha de comunicação: '+reason);
+ setStatus(confirmed,confirmed?'ok':authenticated||diag?.http?.ok?'warn':'bad',confirmed?'conectado ao serviço local':authenticated?'sessão válida; comunicação não confirmada':res?.error?.message??'sessão local indisponível');
+ const detail=$('service-detail');if(detail)detail.textContent=confirmed?'':authenticated?explanation:res?.error?.message??explanation;
  const out=$('stability-out');
  if(out){const s=diag?.stability;out.textContent=s?'Fila: '+s.queueDepth+' · Eventos recentes: '+Object.entries(s.counts).map(([k,v])=>k+': '+v).join(' | '):'Sem diagnóstico disponível.';}
- return authenticated;
+ return confirmed;
 }
 
 let visionContextCurrent=null,visionOriginal=null;
@@ -645,10 +649,11 @@ async function saveManual() {
     return;
   }
   out.textContent = `Credenciais guardadas (porta ${port}). Testando…`;
+  if(pingWork)await pingWork;
   const ok = await ping();
   out.textContent = ok
-    ? `Conectado ao serviço local na porta ${port}.`
-    : 'Credenciais guardadas, mas o serviço ainda não autenticou. Confira a porta e o token.';
+    ? `Conectado ao serviço local na porta ${lastDiagnosis?.http?.port??port}; sinal de vida confirmado.`
+    : 'Credenciais guardadas, mas a comunicação ainda não foi confirmada. Consulte o diagnóstico acima.';
 }
 
 chrome.runtime.onMessage.addListener((message) => {
@@ -896,6 +901,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   await loadSyncSchedules();
   await loadSyncAccounts();
   await loadRecentSyncBatches();
+  // Recover the visible connection indicator without requiring a manual click.
+  setInterval(()=>{if(document.visibilityState==='visible')void ping();},30000);
 });
 
 async function renderBrowserAgent(){

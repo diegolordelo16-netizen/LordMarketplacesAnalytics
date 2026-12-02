@@ -77,9 +77,28 @@ try{
   assert.equal((await health.json()).version,version);
   assert.ok(!readFileSync(join(data,'panel-url.txt'),'utf8').includes('token='));
   const base='http://127.0.0.1:'+port;
+  // Verify the running installed service serves the exact current premium layout,
+  // rather than a stale installed copy or pre-upgrade UI.
+  for(const [route,name] of [['/app','index.html'],['/app.css','app.css'],['/app.js','app.js'],['/prestart.js','prestart.js']]){
+    const response=await fetch(base+route,{signal:AbortSignal.timeout(5000)});
+    assert.equal(response.status,200,'Installed panel route '+route);
+    const expected=readFileSync(join('packages','local-agent','panel','src',name));
+    const actual=Buffer.from(await response.arrayBuffer());
+    assert.ok(actual.equals(expected),'Installed panel asset differs from current source: '+name);
+  }
+  console.log('INSTALLED_PREMIUM_LAYOUT_EVIDENCE exact HTML, CSS, JS and prestart assets PASS');
   const session=await fetch(base+'/api/token',{headers:{'sec-fetch-site':'same-origin'},signal:AbortSignal.timeout(3000)});
   assert.equal(session.ok,true);const token=(await session.json()).result.token;
   assert.ok(token);
+  const nativeSession=(credential)=>{
+    const payload=Buffer.from(JSON.stringify({id:'ci-native-session',protocolVersion:1,method:'auth.session',payload:{token:credential}}));
+    const header=Buffer.alloc(4);header.writeUInt32LE(payload.length);
+    const result=run('cmd.exe',['/d','/s','/c','""'+manifest.path+'" '+manifest.allowed_origins[0]+' --parent-window=0"'],{input:Buffer.concat([header,payload]),encoding:null,windowsVerbatimArguments:true,timeout:30000});
+    const frame=result.stdout;assert.ok(frame.length>=4);assert.equal(frame.length,frame.readUInt32LE(0)+4);
+    return JSON.parse(frame.subarray(4).toString('utf8'));
+  };
+  assert.equal(nativeSession(token).result?.ok,true,'Installed native host must validate the same local HTTP session');
+  console.log('INSTALLED_NATIVE_SESSION_EVIDENCE authenticated native messaging PASS');
   const ipc=async(method,payload)=>{
     const response=await fetch(base+'/api/ipc',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({id:'ci-installed-ocr',protocolVersion:1,method,payload,token}),signal:AbortSignal.timeout(55000)});
     return response.json();

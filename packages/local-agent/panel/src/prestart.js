@@ -200,7 +200,7 @@
       const diagState = !diag ? 'warn' : diag.http?.ok && diag.token ? 'ok' : diag.http?.ok ? 'warn' : 'bad';
       out.insertAdjacentHTML(
         'beforeend',
-        `<div class="ps-line"><span class="ps-dot ok"></span> host nativo: ${esc(hostCheck?.detail ?? '—')}</div>
+        `<div class="ps-line"><span class="ps-dot ${status?.connected && diag?.nativeHost?.ok ? 'ok' : 'warn'}"></span> host nativo: ${esc(hostCheck?.detail ?? '—')} · ${status?.connected && diag?.nativeHost?.ok ? 'respondendo' : status?.connected && diag?.nativeHost ? 'sem resposta (HTTP disponível)' : 'comunicação ainda não confirmada'}</div>
          <div class="ps-line"><span class="ps-dot ${extState}"></span> extensão: ${
            status?.connected ? 'conectada (ping recebido)' : 'sem ping da extensão ainda'
          }</div>

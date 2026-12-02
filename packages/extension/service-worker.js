@@ -191,7 +191,7 @@ async function syncSession(port, force = false) {
   const target = port || (await discoverPort());
   if (!target) return;
   try {
-    const res = await fetchWithTimeout(`http://127.0.0.1:${target}/api/token`, { method: 'GET' }, 2000);
+    const res = await fetchWithTimeout(`http://127.0.0.1:${target}/api/token`, { method: 'POST', cache:'no-store', headers:{'content-type':'application/json'}, body:'{}' }, 2000);
     if (!res.ok) return;
     const body = await res.json();
     const token = body?.result?.token;
@@ -202,36 +202,50 @@ async function syncSession(port, force = false) {
 }
 
 let heartbeatWork=null;
+let heartbeatStatus={ok:false,code:'NOT_CHECKED',port:0,receivedAt:null};
 async function pingPrestart(extra={}){
  if(heartbeatWork)return heartbeatWork;
  heartbeatWork=pingPrestartOnce(extra).finally(()=>{heartbeatWork=null;});
  return heartbeatWork;
 }
 async function pingPrestartOnce(extra = {}) {
+  let port=0;
+  const fail=async(code)=>{
+    if(heartbeatStatus.code!==code||heartbeatStatus.port!==port)console.warn('[heartbeat]',code,'porta',port);
+    heartbeatStatus={ok:false,code,port,receivedAt:null};
+    await recordDiagnostic('DISCONNECTED');
+    return false;
+  };
   try {
-    const port = await discoverPort();
-    if (!port) {await recordDiagnostic('DISCONNECTED');return false;}
+    port=await discoverPort();
+    if(!port)return fail('HTTP_UNAVAILABLE');
     await syncSession(port);
-    const diag = await diagnoseLight(port);
+    const diag=await diagnoseLight(port);
     const stability=await diagnosticSummary();
-    const send = async () => {
-      const token = await sessionToken();
-      if (!token) return null;
-      return fetchWithTimeout(`http://127.0.0.1:${port}/api/prestart/ping`, {
-        method: 'POST', cache: 'no-store',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
-        body: JSON.stringify({version:chrome.runtime.getManifest().version,marketplace:extra.marketplace??'',tabTitle:extra.tabTitle??'',diagnosis:{...diag,stability:{counts:stability.counts,queueDepth:stability.queueDepth}}}),
+    const send=async()=>{
+      const token=await sessionToken();
+      if(!token)return null;
+      return fetchWithTimeout(`http://127.0.0.1:${port}/api/prestart/ping`,{
+        method:'POST',cache:'no-store',
+        headers:{'content-type':'application/json',authorization:`Bearer ${token}`},
+        body:JSON.stringify({version:chrome.runtime.getManifest().version,marketplace:extra.marketplace??'',tabTitle:String(extra.tabTitle??'').slice(0,300),diagnosis:{...diag,token:true,stability:{counts:stability.counts,queueDepth:stability.queueDepth}}}),
       });
     };
-    let res = await send();
-    if (res?.status === 401) {
-      await syncSession(port, true);
-      res = await send();
+    let res=await send();
+    if(!res||res.status===401){
+      await syncSession(port,true);
+      res=await send();
     }
-    if (res?.ok) {await learnPort(port);await recordDiagnostic('CONNECTED');return true;}
-    await recordDiagnostic('DISCONNECTED');return false;
-  } catch {
-    await recordDiagnostic('DISCONNECTED');return false;
+    if(!res)return fail('SESSION_MISSING');
+    if(!res.ok)return fail(res.status===401?'SESSION_REJECTED':res.status===403?'ORIGIN_REJECTED':res.status===500?'HEARTBEAT_REJECTED':'HTTP_'+res.status);
+    const ack=await res.json().catch(()=>null);
+    if(ack?.ok!==true||ack.result?.ok!==true||typeof ack.result.receivedAt!=='string'||!Number.isFinite(Date.parse(ack.result.receivedAt)))return fail('HEARTBEAT_UNCONFIRMED');
+    heartbeatStatus={ok:true,code:'CONNECTED',port,receivedAt:ack.result.receivedAt};
+    await learnPort(port);
+    await recordDiagnostic('CONNECTED');
+    return true;
+  }catch{
+    return fail('HEARTBEAT_TRANSPORT_FAILED');
   }
 }
 
@@ -271,7 +285,6 @@ void chrome.alarms.get('mi.heartbeat').then((alarm) => {
     if (!alarm) chrome.alarms.create('mi.flush', { periodInMinutes: 5 });
   });
 });
-void pingPrestart();
 
 chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
   if (info.status !== 'complete' || !tab?.url) return;
@@ -1613,7 +1626,7 @@ async function diagnose() {
     http: { ok: false, port: 0, error: '' },
     token: false,
   };
-  report.nativeHost = await probeNativeHost();
+  report.nativeHost = lastNativeProbe && Date.now()-lastNativeProbe.at<60_000 ? lastNativeProbe.result : await probeNativeHost();
   const port = await discoverPort();
   report.http.port = port;
   if (port) {
@@ -1628,10 +1641,15 @@ async function diagnose() {
     await syncSession(port);
     const check=async()=>{const token=await sessionToken();if(!token)return null;return fetchWithTimeout(`http://127.0.0.1:${port}/api/prestart/extension`,{headers:{authorization:`Bearer ${token}`},cache:'no-store'},2000).catch(()=>null);};
     let checked=await check();
-    if(checked?.status===401){await syncSession(port,true);checked=await check();}
-    report.http.authenticated=checked?.ok===true;
+    if(checked?.status===401){await syncSession(port,true);await pingPrestart();checked=await check();}
+    const body=checked?.ok ? await checked.json().catch(()=>null):null;
+    report.http.authenticated=body?.ok===true;
+    // The current HTTP service must confirm the very heartbeat we sent, not an old tab or process.
+    report.heartbeat={...heartbeatStatus,ok:heartbeatStatus.ok&&heartbeatStatus.port===port&&body?.result?.connected===true&&typeof body.result.lastSeenAt==='string'&&Date.parse(body.result.lastSeenAt)>=Date.parse(heartbeatStatus.receivedAt??'')};
+    if(!report.heartbeat.ok&&report.heartbeat.code==='CONNECTED')report.heartbeat.code='HEARTBEAT_UNCONFIRMED';
     report.token=Boolean(await sessionToken());
   }
+  report.heartbeat??={...heartbeatStatus,ok:false};
   return report;
 }
 
@@ -2877,8 +2895,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return;
       }
       if (message.method === 'session.set') {
-        await chrome.storage.local.set({ [SESSION_KEY]: { token: message.payload?.token, at: Date.now() } });
-        sendResponse({ ok: true });
+        const token=typeof message.payload?.token==='string'?message.payload.token.trim():'';
+        if(!token||token.length>512)throw Error('token local inválido');
+        await chrome.storage.local.set({ [SESSION_KEY]: { token, at: Date.now() } });
+        // A previous in-flight heartbeat may use the old token; confirm again after it finishes.
+        if(heartbeatWork)await heartbeatWork;
+        await pingPrestart();
+        sendResponse({ok:true,result:{heartbeat:{...heartbeatStatus}}});
         return;
       }
       const res = await callService(message.method, message.payload);
@@ -2889,3 +2912,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   })();
   return true;
 });
+
+// Start after port, native probe and all other lexical bindings are initialized.
+void pingPrestart();
