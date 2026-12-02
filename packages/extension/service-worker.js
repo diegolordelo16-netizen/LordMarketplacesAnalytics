@@ -2037,6 +2037,14 @@ function collectPublicCompetitorCards(){
     const amount=Number(hit[1].replace(/\./g,''))*100+Number(hit[2]||0);
     return Number.isSafeInteger(amount)?amount:null;
   };
+  const performance=card=>{
+    const labels=[...new Set([...card.querySelectorAll('span,small,p,[aria-label]')].filter(visible).flatMap(el=>[text(el),el.getAttribute('aria-label')||'']).map(v=>v.replace(/\s+/g,' ').trim()).filter(v=>v&&v.length<=100))];
+    const sold=labels.flatMap(v=>{const m=v.match(/^(?:mais de\s+|\+\s*)?(\d{1,3}(?:\.\d{3})+|\d+)(?:\s*(mil))?\s+(?:vendidos?|vendidas?|comprados?|compradas?)(?:\s+no mês passado)?$/i);if(!m)return [];const n=Number(m[1].replace(/\./g,''))*(m[2]?1000:1);return Number.isSafeInteger(n)&&n<=1000000000?[{n,v}]:[];});
+    const ratingValues=[...new Set(labels.flatMap(v=>{const m=v.match(/^(?:avaliação\s*[:\-]?\s*)?([0-5](?:[,.]\d{1,2})?)\s*(?:de 5|estrelas)$/i);const n=m?Number(m[1].replace(',','.')):NaN;return Number.isFinite(n)&&n<=5?[n]:[];}))];
+    const reviewValues=[...new Set(labels.flatMap(v=>{const m=v.match(/^(\d{1,3}(?:\.\d{3})+|\d+)\s+avaliações$/i);const n=m?Number(m[1].replace(/\./g,'')):NaN;return Number.isSafeInteger(n)&&n<=1000000000?[n]:[];}))];
+    const distinct=[...new Map(sold.map(r=>[r.v,r])).values()];
+    return {soldLowerBound:distinct.length===1?distinct[0].n:null,soldEvidence:distinct.length===1?distinct[0].v:null,rating:ratingValues.length===1?ratingValues[0]:null,reviews:reviewValues.length===1?reviewValues[0]:null};
+  };
   for(const card of cards){
     if(candidates.length>=20)break;
     const titleEl=card.querySelector(mp==='mercado_livre'?'.poly-component__title, .ui-search-item__title':mp==='amazon'?'h2':'[data-sqe="name"]');
@@ -2052,7 +2060,7 @@ function collectPublicCompetitorCards(){
       if(!id||seen.has(id)||(mp==='amazon'&&card.getAttribute('data-asin')!==id))continue;
       seen.add(id);url.search='';url.hash='';
       const adLabel=[...card.querySelectorAll('span,small')].some(el=>/^(patrocinad[oa]|sponsored)$/i.test(text(el)));const sponsored=adLabel?true:null;
-      candidates.push({externalId:id,title,url:url.href,priceCents:getPrice(card),sponsored,observedOrder:candidates.length+1});
+      candidates.push({externalId:id,title,url:url.href,priceCents:getPrice(card),sponsored,observedOrder:candidates.length+1,...performance(card)});
       break;
     }
   }
