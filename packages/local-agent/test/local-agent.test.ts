@@ -4644,3 +4644,32 @@ describe('Exhaustive registered IPC authorization boundary',()=>{
     }
   });
 });
+
+describe('Registered IPC role boundary — every forbidden method',()=>{
+  it('rejects disallowed methods for both existing roles, before dispatch',async()=>{
+    const handlers=(service as unknown as {handlers:Map<string,unknown>}).handlers;
+    const registered=[...handlers.keys()];
+    const exempt=new Set(['ping','auth.bootstrap','auth.login','auth.session','auth.logout']);
+    for(const role of ['operador','visualizador'] as const){
+      const email=role+'-audit@local.test',password='senha-audit-role-123';
+      expect((await call('user.upsert',{email,displayName:role,role,password})).ok).toBe(true);
+      const login=await call('auth.login',{email,password},false);
+      expect(login.ok).toBe(true);
+      const roleToken=(login.result as {token:string}).token;
+      const send=(method:string,payload:unknown={})=>service.handle({id:'role-audit',protocolVersion:1,method,payload,token:roleToken});
+      const session=await send('auth.session',{token:roleToken,includePermissions:true});
+      const allowed=new Set((session.result as {allowedMethods:string[]}).allowedMethods);
+      const forbidden=registered.filter(m=>!exempt.has(m)&&!allowed.has(m));
+      expect(forbidden.length).toBeGreaterThan(0);
+      for(const method of forbidden){
+        const original=handlers.get(method);
+        const unreachable=vi.fn(()=>({ok:true}));
+        handlers.set(method,unreachable);
+        try{
+          expect((await send(method)).error?.code,method+' / '+role).toBe('FORBIDDEN');
+          expect(unreachable,method).not.toHaveBeenCalled();
+        }finally{handlers.set(method,original);}
+      }
+    }
+  });
+});

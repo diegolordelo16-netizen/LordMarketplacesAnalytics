@@ -141,3 +141,7 @@ O diretório usa o mesmo registro e as mesmas ações de navegação. Não ampli
 - Central de IA: progresso real e controles da fila, histórico pessoal de eventos do agente, objetivos e decisões registrados no planejamento, histórico de fallback sem exposição de chaves.
 - Mapa de calor, sparklines, comparação por anúncio, treemap de participação das linhas positivas retornadas, visualização do funil observado, metas e intervalos de previsão. Dados ausentes permanecem indisponíveis; não há atribuição causal ou coorte presumida.
 - Tokens de foco, controles e cores primárias coerentes no painel e extensão; matriz IPC disponibilizada como artefato da CI. Não certifica ainda cada tela ou componente visual.
+
+## Validação de fechamento 4.2.1
+- Testes reais de autorização por papel percorrem cada método proibido, verificando que o handler não é executado. Referências de testes são adicionadas à matriz IPC, sem confundi-las com cobertura funcional.
+- Chromium percorre os 57 módulos com banco temporário, valida renderização, classificação persistida e rascunhos, controles de gráficos e Central de IA. O relatório por módulo é anexado à CI. Os dados sem evidência são sintéticos e isolados. Corrigida junção de itens por conta na fila. A execução da CI e a validação individual de ações autorizadas continuam necessárias antes de declarar homologação integral.

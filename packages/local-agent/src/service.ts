@@ -2686,7 +2686,7 @@ export class LocalService {
       return tasks.list(undefined, i.accountId).map((task) => {
         const items = db.rows<Record<string, unknown>>(
           `SELECT i.*,l.external_id,l.title AS listing_title FROM task_items i
-             JOIN listings l ON l.id=i.listing_id WHERE i.task_id=? AND (? IS NULL OR i.account_id=?) ORDER BY i.order_index`,
+             JOIN listings l ON l.id=i.listing_id AND l.account_id=i.account_id WHERE i.task_id=? AND (? IS NULL OR i.account_id=?) ORDER BY i.order_index`,
           task.id, i.accountId ?? null, i.accountId ?? null,
         ).map(({ draft_claim_token: _claimToken, ...item }) => item);
         const approvals = db.rows<{ id: string; item_id: string; status: string; expires_at: string }>(

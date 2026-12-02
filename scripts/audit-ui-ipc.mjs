@@ -29,6 +29,10 @@ assert.deepEqual(missing.filter(method=>!Object.hasOwn(exceptions,method)),[],'I
 for(const method of Object.keys(exceptions))assert.ok(methods.includes(method),'stale exception '+method);
 console.log('IPC inventory: '+methods.length+' registered, '+(methods.length-missing.length)+' with literal references, '+missing.length+' classified without references; no unclassified methods. Static references do not prove runtime accessibility.');
 
-const matrix=methods.map(method=>({method,policy:policies.get(method)||(publicMethods.includes(method)?'PUBLIC':'SESSION'),references:surfaces.flatMap((file,i)=>sources[i].split('\n').flatMap((line,n)=>line.includes("'"+method+"'")||line.includes('"'+method+'"')?[{file,line:n+1}]:[])),classification:exceptions[method]||'literal reference; runtime functionality not implied'}));
+const integrationTest=read('packages/local-agent/test/local-agent.test.ts');
+const regressionTest=read('scripts/regression-3109.test.mjs');
+const smokeTest=read('scripts/smoke-local-features.mjs');
+const testSources=[['local-agent.test.ts',integrationTest],['regression-3109.test.mjs',regressionTest],['smoke-local-features.mjs',smokeTest]];
+const matrix=methods.map(method=>({method,testReferences:testSources.flatMap(([file,source])=>source.split('\n').flatMap((line,n)=>line.includes("'"+method+"'")||line.includes('"'+method+'"')?[{file,line:n+1}]:[])),policy:policies.get(method)||(publicMethods.includes(method)?'PUBLIC':'SESSION'),references:surfaces.flatMap((file,i)=>sources[i].split('\n').flatMap((line,n)=>line.includes("'"+method+"'")||line.includes('"'+method+'"')?[{file,line:n+1}]:[])),classification:exceptions[method]||'literal reference; runtime functionality not implied'}));
 mkdirSync(new URL('../ui-audit-artifacts/',import.meta.url),{recursive:true});
 writeFileSync(new URL('../ui-audit-artifacts/ipc-matrix.json',import.meta.url),JSON.stringify(matrix,null,2)+'\n');

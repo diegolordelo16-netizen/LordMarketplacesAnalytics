@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 const playwrightPath=process.env.LORD_PLAYWRIGHT_MODULE;
 assert.ok(playwrightPath,'LORD_PLAYWRIGHT_MODULE is required');
@@ -90,6 +91,9 @@ try{
   await page.locator('#nav-search').fill('agentes de ia');
   await page.locator('#nav-result-items [data-view=agents]').click();
   await page.getByRole('heading',{name:'Central de inteligência artificial',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Supervisão operacional de tarefas',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Agente de navegação — eventos e decisões registrados',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Decisões de roteamento e fallback',exact:true}).waitFor();
   await page.keyboard.press('Control+k');
   await page.locator('#nav-search').fill('financeiro');
   assert.ok(await page.locator('#nav-result-items [data-view=finance]').isVisible());
@@ -103,6 +107,62 @@ try{
   await page.locator('[data-custom=reset]').click();
   await page.locator('[data-custom=save]').click();
   await page.getByText('Preferências carregadas.',{exact:true}).waitFor();
+  // Seed only the isolated temporary database. All UI writes go through real IPC.
+  const fixture=new DatabaseSync(join(data,'marketplace-intelligence.db'));
+  try{
+    fixture.exec('PRAGMA busy_timeout=5000;');
+    const at=new Date().toISOString();
+    fixture.prepare('INSERT INTO accounts (id,marketplace,external_ref,display_name,handle,detection_confidence,verified_by_user,is_active,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)').run('premium-e2e','mercado_livre','seller-premium','Loja CI','ci',1,1,1,at,at);
+    fixture.prepare('INSERT INTO agent_runs(id,agent_key,account_id,started_at,status) VALUES(?,?,?,?,?)').run('premium-run','seo_demand','premium-e2e',at,'OK');
+    fixture.prepare('INSERT INTO agent_recommendations(id,agent_run_id,account_id,diagnosis,evidence_json,confidence,status,created_at) VALUES(?,?,?,?,?,?,?,?)').run('premium-opp','premium-run','premium-e2e','Oportunidade sintética CI','[]',.8,'PROPOSTA',at);
+  }finally{fixture.close();}
+  await page.reload();
+  await page.locator('#view[data-render-view=exec][data-render-state=ready]').waitFor();
+  await page.locator('.lord-pulse-grid[aria-busy=false]').waitFor();
+  const opportunity=page.locator('.lord-opportunity').filter({hasText:'Oportunidade sintética CI'});
+  await opportunity.getByText('Classificação pessoal',{exact:true}).click();
+  await opportunity.locator('[data-opp-field=priority]').selectOption('HIGH');
+  await opportunity.locator('[data-opp-field=category]').fill('SEO CI');
+  await page.locator('[data-opp-query]').fill('não corresponde');
+  await page.locator('[data-opp-query]').clear();
+  assert.equal(await opportunity.locator('[data-opp-field=priority]').inputValue(),'HIGH');
+  assert.equal(await opportunity.locator('[data-opp-field=category]').inputValue(),'SEO CI');
+  const classificationResponse=page.waitForResponse(res=>res.url().endsWith('/api/ipc')&&res.request().postDataJSON()?.method==='agent.opportunity.classify');
+  await opportunity.getByRole('button',{name:'Salvar classificação',exact:true}).click();
+  assert.equal((await (await classificationResponse).json()).ok,true);
+  await page.locator('.lord-pulse-grid[aria-busy=false]').waitFor();
+  await page.reload();
+  await page.locator('#view[data-render-view=exec][data-render-state=ready]').waitFor();
+  await page.locator('.lord-pulse-grid[aria-busy=false]').waitFor();
+  await opportunity.getByText('Classificação pessoal',{exact:true}).click();
+  assert.equal(await opportunity.locator('[data-opp-field=priority]').inputValue(),'HIGH');
+  assert.equal(await opportunity.locator('[data-opp-field=category]').inputValue(),'SEO CI');
+  await opportunity.locator('[data-opp-field=category]').fill('descartar');
+  await opportunity.getByRole('button',{name:'Descartar alterações',exact:true}).click();
+  await opportunity.getByText('Classificação pessoal',{exact:true}).click();
+  assert.equal(await opportunity.locator('[data-opp-field=category]').inputValue(),'SEO CI');
+  for(const mode of ['line','area','bar','heatmap','sparkline','table']){
+    await page.locator('#history-chart-mode').selectOption(mode);
+    assert.ok(await page.locator('#history-chart').isVisible());
+  }
+  await page.locator('#history-chart-mode').selectOption('line');
+  // Exercise each registered navigation target and check actual render completion.
+  const targets=await page.locator('#nav-groups [data-view]').evaluateAll(els=>[...new Set(els.map(el=>el.dataset.view))]);
+  assert.equal(targets.length,57);
+  const results=[];
+  for(const key of targets.filter(k=>k!=='exec')){
+    await page.locator('#nav-groups [data-view="'+key+'"]').evaluate(el=>{el.closest('details')?.setAttribute('open','');el.click();});
+    const view=page.locator('#view[data-render-view="'+key+'"]');
+    await view.waitFor({state:'attached'});
+    await page.waitForFunction(k=>{const el=document.querySelector('#view');return el?.dataset.renderView===k&&['ready','error'].includes(el.dataset.renderState);},key);
+    const status=await view.getAttribute('data-render-state');
+    results.push({view:key,status,...(status==='error'?{error:await view.innerText()}:{} )});
+  }
+  const {writeFileSync}=await import('node:fs');
+  writeFileSync(join(output,'module-render-matrix.json'),JSON.stringify(results,null,2));
+  assert.deepEqual(results.filter(r=>r.status!=='ready'),[],'Every registered legacy screen must render against the real isolated service');
+  await page.locator('#nav-groups [data-view=exec]').evaluate(el=>el.click());
+  await page.locator('#view[data-render-view=exec][data-render-state=ready]').waitFor();
   await page.setViewportSize({width:390,height:844});
   await page.keyboard.press('Control+k');
   assert.ok(await page.locator('#nav-search').isVisible());

@@ -2864,6 +2864,8 @@ async function renderView() {
   const crumb = $('#lord-breadcrumb');
   if (crumb?.id === 'lord-breadcrumb') crumb.textContent = 'Lord Analytics / '+(workspaceGroups().find(([,keys])=>keys.includes(selectedView))?.[0]||'Painel');
   const host = $('#view');
+  host.dataset.renderState='loading';
+  host.dataset.renderView=selectedView;
   host.innerHTML = '<div class="loading" role="status">Carregando…</div>';
   try {
     const content = await view.render();
@@ -2880,12 +2882,13 @@ async function renderView() {
       }
     }
     initializeTables(host);
-    if (['agents','tasks','competition'].includes(selectedView)) applyAgentActionPermissions(host);
+    applyAgentActionPermissions(host);
     if (state.view === 'competition') await loadRelations();
     if (state.view === 'browserSync') await showBrowserSyncBatch();
+    if(isCurrent())host.dataset.renderState='ready';
     return isCurrent();
   } catch (err) {
-    if (isCurrent()) host.innerHTML = `<div class="empty bad-text">${esc(err.message)}</div>`;
+    if (isCurrent()){host.dataset.renderState='error';host.innerHTML = `<div class="empty bad-text" role="alert">${esc(err.message)}</div>`;}
     return false;
   }
 }
