@@ -39,3 +39,38 @@ describe('4.0.7 extension recovery',()=>{
   expect(JSON.stringify(result)).not.toContain('private');
  });
 });
+
+describe('authenticated heartbeat acknowledgment and recovery',()=>{
+ function fixture(statuses:number[],initialToken:string|null='stale-session'){
+  let token=initialToken,refreshes=0;
+  const requests:Array<{token:string;body:unknown}>=[],events:string[]=[];
+  const h={api:{} as Record<string,(...a:any[])=>any>,console:{warn:()=>{}},Date,chrome:{runtime:{getManifest:()=>({version:'4.2.2'})}},
+   discoverPort:async()=>47811,sessionToken:async()=>token,syncSession:async(_port:number,force:boolean)=>{if(force){refreshes++;token='fresh-session';}},
+   diagnoseLight:async()=>({version:'4.2.2',http:{ok:true,port:47811},nativeHost:{ok:false},token:!!token,mode:'light'}),
+   diagnosticSummary:async()=>({counts:{CAPTURE_OK:1},queueDepth:0}),learnPort:async()=>{},recordDiagnostic:async(code:string)=>{events.push(code);},
+   fetchWithTimeout:async(_url:string,opts:any)=>{
+    requests.push({token:opts.headers.authorization,body:JSON.parse(opts.body)});
+    const status=statuses.shift()??200;
+    return {status,ok:status===200,json:async()=>status===200?{ok:true,result:{ok:true,receivedAt:'2026-12-02T19:00:00.000Z'}}:{}};
+   }};
+  runInNewContext(cut('let heartbeatWork=null;','chrome.runtime.onStartup.addListener')+'Object.assign(api,{pingPrestart,status:()=>heartbeatStatus});',h);
+  return {api:h.api,requests,events,refreshes:()=>refreshes};
+ }
+ it('recovers stale token once, confirms the server acknowledgment and emits sparse counters',async()=>{
+  const f=fixture([401,200]);expect(await f.api.pingPrestart!()).toBe(true);
+  expect(f.refreshes()).toBe(1);expect(f.requests.map(r=>r.token)).toEqual(['Bearer stale-session','Bearer fresh-session']);
+  expect(f.requests[1]!.body).toMatchObject({diagnosis:{stability:{counts:{CAPTURE_OK:1},queueDepth:0}}});
+  expect(f.api.status!()).toMatchObject({ok:true,code:'CONNECTED',port:47811});expect(f.events).toEqual(['CONNECTED']);
+ });
+ it('does not retry rejected origins or report green after a rejected diagnostic',async()=>{
+  for(const [status,code] of [[403,'ORIGIN_REJECTED'],[500,'HEARTBEAT_REJECTED']] as const){
+   const f=fixture([status]);expect(await f.api.pingPrestart!()).toBe(false);
+   expect(f.refreshes()).toBe(0);expect(f.requests).toHaveLength(1);expect(f.api.status!()).toMatchObject({ok:false,code});
+  }
+ });
+ it('bounds retries and recovers a missing session',async()=>{
+  const f=fixture([401,401]);expect(await f.api.pingPrestart!()).toBe(false);expect(f.refreshes()).toBe(1);
+  expect(f.api.status!()).toMatchObject({ok:false,code:'SESSION_REJECTED'});
+  const g=fixture([200],null);expect(await g.api.pingPrestart!()).toBe(true);expect(g.refreshes()).toBe(1);
+ });
+});
