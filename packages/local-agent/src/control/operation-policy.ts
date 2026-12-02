@@ -9,6 +9,7 @@ export const restrictionRecordSchema=z.object({revision:z.string().uuid(),denied
 
 // Stop new work; keep evidence/receipts, cancellation and read-only history available for reconciliation.
 export const STOPPED_METHODS=new Set([
+ 'capture.vision.local',
  'control.browser.preflight','task.create','task.createByFilter','task.resume','task.runNow','task.claimNext','task.approvePublish','task.claimNextPublish','task.rollbackPrepare','task.recoverDraft','audit.rollback',
  'sync.createAll','sync.retryFailed','sync.claimBrowserRequest','sync.claimScheduled','sync.claimAccount','sync.schedule.create',
  'campaign.change.prepare','campaign.change.review','campaign.budget.claim','offer.variation.prepare','offer.variation.review','offer.variation.update','offer.variation.delete','listing.change.prepare','listing.change.review','listing.browser.claim',
