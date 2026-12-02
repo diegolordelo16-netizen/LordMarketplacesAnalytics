@@ -2400,7 +2400,8 @@ function normalizeDashboardPrefs(raw) {
   const order = list(raw?.order);
   return { theme: ['light','dark','auto'].includes(raw?.theme) ? raw.theme : 'light',
     order: [...order, ...DASH_PRESETS.executive.filter(key => !order.includes(key))],
-    hidden: list(raw?.hidden), compact: list(raw?.compact) };
+    hidden: list(raw?.hidden), compact: list(raw?.compact),
+    favorites: Array.isArray(raw?.favorites) ? [...new Set(raw.favorites.filter(key => typeof key === 'string' && /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(key)))].slice(0,57) : [] };
 }
 function moveDashboardWidget(order, from, to) {
   if (!order.includes(from) || !order.includes(to) || from === to) return [...order];
@@ -2408,6 +2409,7 @@ function moveDashboardWidget(order, from, to) {
   next.splice(order.indexOf(to), 0, from);
   return next;
 }
+let recentViews = [];
 let dashboardPrefs = normalizeDashboardPrefs(null);
 let dashboardPrefsAvailable = false, dashboardPrefsDirty = false;
 function applyDashboardTheme() { document.documentElement.dataset.lordTheme = dashboardPrefs.theme; }
@@ -2428,6 +2430,26 @@ function mountDashboardWorkspace(host) {
   const body = toolbar.querySelector('.lord-custom-body'), list = toolbar.querySelector('.lord-custom-list');
   const status = find('status'), save = find('save'), theme = find('theme'), preset = find('preset');
   const shells = new Map(); let saving = false, dragging = '';
+  const quick = document.createElement('section'); quick.className = 'card lord-quick';
+  executive.insertBefore(quick, toolbar);
+  const favorites = new Map();
+  for (const nav of directory.querySelectorAll('.workspace-module')) {
+    const key = nav.dataset.view;
+    if (!Object.hasOwn(VIEWS,key)) continue;
+    const wrap = document.createElement('div'); wrap.className = 'lord-module-wrap';
+    nav.replaceWith(wrap); wrap.append(nav);
+    const star = document.createElement('button'); star.type = 'button'; star.className = 'btn lord-star';
+    star.setAttribute('aria-label','Favoritar '+VIEWS[key].label); star.title = 'Adicionar ou remover favorito'; wrap.append(star); favorites.set(key,star);
+    star.addEventListener('click', () => {
+      dashboardPrefs.favorites = dashboardPrefs.favorites.includes(key) ? dashboardPrefs.favorites.filter(k => k !== key) : [...dashboardPrefs.favorites,key];
+      changed(false); body.hidden = false; find('open').setAttribute('aria-expanded','true');
+    });
+  }
+  function renderQuick() {
+    const links = keys => keys.filter(k => Object.hasOwn(VIEWS,k) && k !== 'exec').map(k => `<button type="button" class="btn" data-act="nav" data-view="${esc(k)}">${esc(VIEWS[k].label)}</button>`).join('');
+    quick.innerHTML = `<header><h2>Acesso rápido</h2></header><div class="card-body"><strong>Favoritos</strong><div class="actions">${links(dashboardPrefs.favorites) || '<span class="muted small">Marque a estrela ao lado de um módulo no catálogo.</span>'}</div><strong>Recentes nesta sessão</strong><div class="actions">${links(recentViews) || '<span class="muted small">Nenhum módulo visitado ainda.</span>'}</div></div>`;
+    for (const [key,star] of favorites) { const on = dashboardPrefs.favorites.includes(key); star.textContent = on ? '★' : '☆'; star.setAttribute('aria-pressed',String(on)); }
+  }
   for (const [key, widget] of widgets) {
     const shell = document.createElement('div'); shell.className = 'lord-widget'; shell.dataset.widget = key;
     shell.append(widget); shells.set(key, shell);
@@ -2438,7 +2460,7 @@ function mountDashboardWorkspace(host) {
       shell.hidden = dashboardPrefs.hidden.includes(key);
       shell.classList.toggle('compact', dashboardPrefs.compact.includes(key)); grid.append(shell);
     }
-    theme.value = dashboardPrefs.theme; applyDashboardTheme();
+    theme.value = dashboardPrefs.theme; applyDashboardTheme(); renderQuick();
     save.disabled = saving || !dashboardPrefsAvailable || !dashboardPrefsDirty;
     status.textContent = !dashboardPrefsAvailable ? 'Preferências temporárias: armazenamento por usuário indisponível.' : dashboardPrefsDirty ? 'Alterações ainda não salvas.' : 'Preferências carregadas.';
   }
@@ -2496,7 +2518,56 @@ function mountDashboardWorkspace(host) {
     catch (error) { toast('Não foi possível salvar: '+error.message,'bad'); }
     finally { saving = false; sync(); }
   });
+  executive.addEventListener('click', event => {
+    const href = event.target.closest('a[href^="#exec-"]')?.getAttribute('href');
+    if (!href) return;
+    const target = document.getElementById(href.slice(1));
+    const shell = target?.closest('.lord-widget');
+    if (!shell?.hidden) return;
+    dashboardPrefs.hidden = dashboardPrefs.hidden.filter(key => key !== shell.dataset.widget);
+    changed(); // explícita navegação restaura a visibilidade; salvar continua opcional
+  });
   sync(); renderControls();
+}
+
+
+function executivePulseMarkup() {
+  return `<section class="card lord-pulse" aria-labelledby="lord-pulse-title"><header><div><h2 id="lord-pulse-title">Central de comando</h2><p class="muted small">Dados operacionais locais · atualização a cada 60 s com o painel aberto.</p></div><button class="btn" type="button" data-pulse-refresh>Atualizar</button></header><div class="lord-pulse-grid" aria-busy="true"><p class="muted" role="status">Consultando fontes…</p></div><p class="lord-pulse-caption muted small" role="status"></p></section>`;
+}
+async function refreshExecutivePulse(host) {
+  const panel = host?.querySelector('.lord-pulse');
+  if (!panel || panel.dataset.loading === 'true' || !panel.isConnected) return;
+  const accountId = state.accountId;
+  const scope = accountId ? {accountId} : {};
+  const grid = panel.querySelector('.lord-pulse-grid'), button = panel.querySelector('[data-pulse-refresh]');
+  const caption = panel.querySelector('.lord-pulse-caption');
+  panel.dataset.loading = 'true'; grid.setAttribute('aria-busy','true'); button.disabled = true;
+  const read = promise => Promise.resolve(promise).then(value => ({value}), error => ({error: error.message || 'Consulta indisponível'}));
+  try {
+    const [health,ext,budget,runs,recs,tasks,nav] = await Promise.all([
+      read(api('control.health.get',{integrity:false})), read(prestartRoute('/api/prestart/extension')),
+      read(api('agent.budget',scope)), read(api('agent.runs',scope)),
+      read(api('agent.recommendations',{...scope,limit:100})), read(api('task.list',scope)),
+      accountId ? read(api('navigation.summary',scope)) : Promise.resolve({error:'Selecione uma loja verificada'}),
+    ]);
+    if (!panel.isConnected || state.view !== 'exec' || state.accountId !== accountId) return;
+    const count = (row, filter) => Array.isArray(row?.value) ? num(filter ? row.value.filter(filter).length : row.value.length) : '—';
+    const items = [
+      ['Saúde do sistema',health.value?.overall || '—',health.error || 'Diagnóstico local, não comprova APIs externas','systemHealth'],
+      ['Extensão',ext.value ? (ext.value.connected === true ? 'Conectada' : ext.value.connected === false ? 'Sem sinal' : '—') : '—',ext.error || ('Último sinal: '+dt(ext.value?.lastSeenAt)),'browserSync'],
+      ['Chamadas Gemini',num(budget.value?.callsToday),budget.error || 'Chamadas registradas nas últimas 24 h','agents'],
+      ['Execuções de IA',count(runs),runs.error || 'Até 100 execuções recentes registradas','agents'],
+      ['Recomendações',count(recs),recs.error || 'Até 100 recomendações recentes, não total histórico','growthOpportunities'],
+      ['Tarefas em execução',count(tasks,t => t.status === 'RUNNING'),tasks.error || 'Estado RUNNING na fila local','tasks'],
+      ['Rotas aprendidas',Array.isArray(nav.value?.routes) ? num(nav.value.routes.length) : '—',nav.error || 'Até 100 rotas registradas da loja','browserSync'],
+    ];
+    grid.innerHTML = items.map(([label,value,detail,view]) => `<button type="button" class="kpi kpi-drill lord-pulse-item" data-act="nav" data-view="${view}"><span class="l">${esc(label)}</span><span class="v">${esc(value)}</span><span class="muted small">${esc(detail)}</span><span class="kpi-hint">Abrir detalhes →</span></button>`).join('');
+    caption.textContent = 'Consultado em '+new Date().toLocaleTimeString('pt-BR')+' · '+(accountId ? 'Escopo da loja ativa (saúde e conexão são locais).' : 'Todas as lojas (saúde e conexão são locais).');
+  } catch (error) {
+    if (panel.isConnected) caption.textContent = 'Falha na atualização: '+error.message;
+  } finally {
+    panel.dataset.loading = 'false'; grid.setAttribute('aria-busy','false'); button.disabled = false;
+  }
 }
 
 let viewRenderSequence = 0;
@@ -2513,7 +2584,16 @@ async function renderView() {
     const content = await view.render();
     if (!isCurrent()) return false;
     host.innerHTML = content;
-    if (selectedView === 'exec') mountDashboardWorkspace(host);
+    if (selectedView === 'exec') {
+      mountDashboardWorkspace(host);
+      const executive = host.querySelector('.executive');
+      if (executive) {
+        const pulse = document.createElement('div'); pulse.innerHTML = executivePulseMarkup();
+        executive.insertBefore(pulse.firstElementChild,executive.querySelector('.lord-quick'));
+        executive.querySelector('[data-pulse-refresh]')?.addEventListener('click',() => refreshExecutivePulse(host));
+        void refreshExecutivePulse(host);
+      }
+    }
     initializeTables(host);
     if (state.view === 'competition') await loadRelations();
     if (state.view === 'browserSync') await showBrowserSyncBatch();
@@ -3454,6 +3534,7 @@ const ACTIONS = {
   nav: (d) => {
     if (!Object.hasOwn(VIEWS, d.view)) return;
     state.view = d.view;
+    if (d.view !== 'exec') recentViews = [d.view,...recentViews.filter(key => key !== d.view)].slice(0,6);
     $('#nav-search').value = '';
     $('.nav-toggle').setAttribute('aria-expanded', 'false');
     renderNav();
@@ -4712,6 +4793,7 @@ async function boot() {
   $('#account').addEventListener('change', () => { selectAccount($('#account').value); renderView(); });
 
   await renderView();
+  setInterval(() => { if (state.view === 'exec' && !document.hidden) void refreshExecutivePulse($('#view')); },60000);
   setInterval(async () => {
     const detail = $('#browser-sync-detail');
     if (state.view !== 'browserSync' || detail?.dataset.active !== 'true' || loadingSyncProgress) return;

@@ -737,3 +737,9 @@ test('preferências normalizam chaves e mantêm todos os widgets, com ordem aces
   assert.deepEqual(result.hidden,['history']);assert.deepEqual(result.compact,['forecast']);
   assert.equal(vm.runInContext('moveDashboardWidget(["history","alerts","forecast"],"history","forecast").join(",")',ctx),'alerts,forecast,history');
 });
+
+test('favoritos são únicos, limitados e não aceitam identificadores inválidos',()=>{
+  const code=dashboard.slice(dashboard.indexOf('const DASH_WIDGETS ='),dashboard.indexOf('function mountDashboardWorkspace('));
+  const ctx=vm.createContext({});vm.runInContext(code,ctx);
+  assert.equal(vm.runInContext('normalizeDashboardPrefs({favorites:["agents","agents","<script>","finance"]}).favorites.join(",")',ctx),'agents,finance');
+});

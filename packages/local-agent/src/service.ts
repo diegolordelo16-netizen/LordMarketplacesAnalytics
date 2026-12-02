@@ -1249,7 +1249,7 @@ export class LocalService {
     // Preferences belong to the authenticated actor, never a user ID supplied by the client.
     const dashboardWidget = z.enum(['history','shortcuts','extra','missions','alerts','diagnostics','financial','forecast']);
     const widgetList = z.array(dashboardWidget).max(8).refine(items => new Set(items).size === items.length, 'widgets duplicados');
-    const uiPreferencesSchema = z.object({theme:z.enum(['light','dark','auto']),order:widgetList,hidden:widgetList,compact:widgetList}).strict();
+    const uiPreferencesSchema = z.object({theme:z.enum(['light','dark','auto']),order:widgetList,hidden:widgetList,compact:widgetList,favorites:z.array(z.string().regex(/^[A-Za-z][A-Za-z0-9]{0,63}$/)).max(57).refine(items=>new Set(items).size===items.length,'favoritos duplicados').optional()}).strict();
     this.register('ui.preferences.get', (payload, auth) => {
       z.object({}).strict().parse(payload ?? {});
       if (!auth) throw Error('sessão necessária');

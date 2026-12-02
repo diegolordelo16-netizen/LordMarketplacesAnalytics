@@ -77,3 +77,9 @@ O diretório usa o mesmo registro e as mesmas ações de navegação. Não ampli
 - Oito widgets reais com ordenação por arraste ou teclado, visibilidade e duas larguras. Filtros, KPIs centrais e diretório permanecem fixos. Quatro modelos. Temas claro, escuro, sistema.
 - Persistência SQLite por identidade autenticada, validação estrita e auditoria. Bloqueia leitura e escrita genérica de preferências.
 - Requer CI e revisão visual, especialmente contraste das telas antigas. Não equivale a concluir as quinze etapas.
+
+## Incremento 3
+- Acesso rápido com favoritos persistidos e histórico recente da sessão. Estrelas funcionais no catálogo.
+- Central de comando com sete fontes de leitura reais, atualização manual e a cada 60 segundos enquanto visível; erros e limites das consultas explícitos. Não interpreta ausência de registros como zero e não declara saúde externa.
+- Links internos para widgets ocultos restauram sua visibilidade no painel.
+- A navegação permanece sujeita à autorização do backend. A cobertura de todas as permissões de interface e revisão visual ainda requer validação.
