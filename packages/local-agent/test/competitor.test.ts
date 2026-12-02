@@ -320,3 +320,39 @@ describe('indicadores do painel', () => {
     expect(stats.precisionPct === null || typeof stats.precisionPct === 'number').toBe(true);
   });
 });
+
+
+describe('catálogo capturado e pesquisa independente com evidências',()=>{
+  it('importa anúncio real sem duplicar e mantém referência de pesquisa separada',async()=>{
+    const now=new Date().toISOString();
+    const snapshot={accountId,marketplace:'mercado_livre',pageKind:'seller_listings',url:'https://vendedores.mercadolivre.com.br/anuncios',sourceClass:'A_PRIMARY_UI',referenceAt:now,collectedAt:now,method:'test',listings:[{listingId:'MLB777777',title:'Capacete de teste autônomo',price:139.90}]};
+    const first=await call('capture.ingest',snapshot);
+    expect(first.ok).toBe(true);
+    const own=await call('competitor.ownProduct.list',{accountId});
+    const item=own.find((p:any)=>p.external_id==='MLB777777');
+    expect(item?.listing_id).toBeTruthy();
+    expect(item.price_cents).toBe(13990);
+    await call('capture.ingest',{...snapshot,collectedAt:new Date(Date.now()+1000).toISOString()});
+    expect((await call('competitor.ownProduct.list',{accountId})).filter((p:any)=>p.external_id==='MLB777777')).toHaveLength(1);
+    const reference=await call('competitor.ownProduct.upsert',{accountId,marketplace:'mercado_livre',title:item.title,brand:'Marca Teste',researchOnly:true});
+    expect(reference.id).not.toBe(item.id);
+    const plan=await call('competitor.searchPlan',{accountId,ownProductId:reference.id,marketplaces:['mercado_livre']});
+    expect(plan.links.find((r:any)=>r.kind==='TITLE').term).toContain('Marca Teste');
+    const listed=(await call('competitor.ownProduct.list',{accountId})).find((p:any)=>p.id===reference.id);
+    expect(listed.research_only).toBe(1);
+    expect(listed.listing_id).toBeNull();
+    const candidates=[
+      {externalId:'MLB888881',title:'Capacete Marca Teste A',url:'https://produto.mercadolivre.com.br/MLB-888881-capacete',priceCents:15000,sponsored:true,observedOrder:1,soldLowerBound:100,soldEvidence:'+100 vendidos',rating:4.8,reviews:30},
+      {externalId:'MLB888882',title:'Capacete Marca Teste B',url:'https://produto.mercadolivre.com.br/MLB-888882-capacete',priceCents:13000,sponsored:null,observedOrder:2,soldLowerBound:1000,soldEvidence:'+1 mil vendidos',rating:null,reviews:null},
+      {externalId:'MLB888883',title:'Capacete Marca Teste C',url:'https://produto.mercadolivre.com.br/MLB-888883-capacete',priceCents:12000,sponsored:null,observedOrder:3,soldLowerBound:null,soldEvidence:null}
+    ];
+    const payload={accountId,ownProductId:reference.id,marketplace:'mercado_livre',sourceUrl:'https://lista.mercadolivre.com.br/capacete',observedAt:new Date().toISOString(),candidates};
+    expect((await call('competitor.capturePublicSearch',payload)).observedCards).toBe(3);
+    const ranking=(await call('competitor.stats',{accountId,ownProductId:reference.id})).publicRanking;
+    expect(ranking.map((r:any)=>r.sold_lower_bound)).toEqual([1000,100,null]);
+    expect(ranking[0].observed_order).toBe(2);
+    expect(ranking[1].rating).toBe(4.8);
+    expect(ranking[0].relation_status).toBe('PENDENTE');
+    await expect(call('competitor.capturePublicSearch',{...payload,candidates:[{...candidates[0],soldLowerBound:9999}]})).rejects.toThrow();
+  });
+});
