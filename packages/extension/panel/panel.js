@@ -649,6 +649,7 @@ async function saveManual() {
     return;
   }
   out.textContent = `Credenciais guardadas (porta ${port}). Testando…`;
+  if(pingWork)await pingWork;
   const ok = await ping();
   out.textContent = ok
     ? `Conectado ao serviço local na porta ${lastDiagnosis?.http?.port??port}; sinal de vida confirmado.`
@@ -900,6 +901,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   await loadSyncSchedules();
   await loadSyncAccounts();
   await loadRecentSyncBatches();
+  // Recover the visible connection indicator without requiring a manual click.
+  setInterval(()=>{if(document.visibilityState==='visible')void ping();},30000);
 });
 
 async function renderBrowserAgent(){
