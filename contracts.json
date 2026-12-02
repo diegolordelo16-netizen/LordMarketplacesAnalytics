@@ -193,6 +193,14 @@
     "accountId": "active detected account",
     "confirmed": true
   },
+  "capture.receipt.status": {
+    "accountId": "active verified account",
+    "origin": "authorized origin",
+    "url": "exact capture URL",
+    "filterSignature": "exact observed filter",
+    "captureKey": "sha256",
+    "methods": ["capture.ingest", "voc.ingestBatch"]
+  },
   "capture.vision.get": {
     "accountId": "active verified account",
     "origin": "authorized origin"
