@@ -255,7 +255,7 @@ describe('token quando a URL perde o ?token=', () => {
       const post=await fetch(`${started.url}api/token`,{method:'POST',headers:{origin:`chrome-extension://${extensionId}`,'content-type':'application/json'},body:'{}'});
       expect(post.status).toBe(200);
       expect(await post.json()).toMatchObject({ok:true,result:{token:started.token}});
-      for(const headers of [{'content-type':'application/json',origin:'chrome-extension://pppppppppppppppppppppppppppppppp'},{'content-type':'application/json'}]){
+      for(const headers of [new Headers({'content-type':'application/json',origin:'chrome-extension://pppppppppppppppppppppppppppppppp'}),new Headers({'content-type':'application/json'})]){
         const rejected=await fetch(`${started.url}api/token`,{method:'POST',headers,body:'{}'});
         expect(rejected.status).toBe(403);expect(await rejected.text()).not.toContain(started.token);
       }
