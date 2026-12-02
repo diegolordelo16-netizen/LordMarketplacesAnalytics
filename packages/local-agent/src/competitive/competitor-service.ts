@@ -28,6 +28,7 @@ import type { LocalDatabase } from '../db/database';
 
 const ownProductInput = z.object({
   accountId: z.string().min(1),
+  researchOnly: z.boolean().default(false),
   marketplace: z.string().min(1),
   /** Vínculo com anúncio do catálogo, quando existir. */
   listingId: z.string().optional().nullable(),
@@ -162,11 +163,19 @@ export class CompetitorService {
   upsertOwnProduct(raw: unknown): { id: string } {
     const input = ownProductInput.parse(raw);
     const now = new Date().toISOString();
+    if(input.researchOnly){
+      if(!this.db.row('SELECT id FROM accounts WHERE id=? AND is_active=1',input.accountId)||input.listingId||input.externalId||input.url)throw Error('Referência de pesquisa exige conta ativa e não pode alterar anúncio.');
+      const prior=this.db.row<{id:string}>('SELECT id FROM own_products WHERE account_id=? AND marketplace=? AND research_only=1 AND title=? AND COALESCE(brand,\'\')=?',input.accountId,input.marketplace,input.title,input.brand??'');
+      if(prior)return {id:prior.id};
+      const id=randomUUID();
+      this.db.db.prepare('INSERT INTO own_products(id,account_id,marketplace,title,brand,model,research_only,created_at,updated_at) VALUES(?,?,?,?,?,?,1,?,?)').run(id,input.accountId,input.marketplace,input.title,input.brand??null,input.model??null,now,now);
+      return {id};
+    }
     const existing = this.db.row<{ id: string }>(
-      'SELECT id FROM own_products WHERE account_id = ? AND marketplace = ? AND title = ?',
+      'SELECT id FROM own_products WHERE account_id = ? AND marketplace = ? AND research_only=0 AND title = ? AND (? IS NULL OR listing_id=?) AND (? IS NULL OR external_id=?) ORDER BY CASE WHEN listing_id IS NULL THEN 0 ELSE 1 END LIMIT 1',
       input.accountId,
       input.marketplace,
-      input.title,
+      input.title,input.listingId??null,input.listingId??null,input.externalId??null,input.externalId??null,
     );
     const id = existing?.id ?? randomUUID();
     if (existing) {
@@ -720,6 +729,22 @@ export class CompetitorService {
           : `precisão sobre ${reviewed} decisões humanas`,
       feedbackEvents: feedback?.n ?? 0,
       learningRules: rules,
+      publicRanking: input.ownProductId ? this.db.rows(`
+        WITH latest AS (
+          SELECT obs.*,c.url,r.similarity_pct,r.relation_kind,r.status AS relation_status,
+                 ROW_NUMBER() OVER(PARTITION BY obs.marketplace,obs.candidate_id ORDER BY obs.observed_at DESC,obs.id DESC) AS rn
+          FROM competitor_public_search_observations obs
+          JOIN own_products o ON o.id=obs.own_product_id AND o.account_id=obs.account_id
+          JOIN competitor_candidates c ON c.id=obs.candidate_id AND c.own_product_id=o.id
+          LEFT JOIN competitor_relations r ON r.own_product_id=o.id AND r.candidate_id=c.id
+          WHERE o.id=? AND (? IS NULL OR o.account_id=?)
+            AND NOT (c.marketplace=o.marketplace AND c.external_id=COALESCE(o.external_id,''))
+            AND COALESCE(r.status,'PENDENTE')<>'REJEITADO'
+        )
+        SELECT marketplace,title,url,observed_at,observed_order,price_cents,sponsored,sold_lower_bound,sold_evidence,rating,reviews,similarity_pct,relation_kind,relation_status
+        FROM latest WHERE rn=1
+        ORDER BY marketplace,(sold_lower_bound IS NULL),sold_lower_bound DESC,observed_order ASC,title ASC LIMIT 500
+      `,input.ownProductId,input.accountId??null,input.accountId??null):[],
       monitoringActive: this.db.row<{ n: number }>(
         `SELECT COUNT(*) AS n FROM competitor_relations r JOIN own_products o ON o.id = r.own_product_id
          ${filter ? `${filter} AND` : 'WHERE'} r.status = 'APROVADO' AND r.monitoring_state = 'ATIVO'`,
