@@ -102,3 +102,10 @@ O diretório usa o mesmo registro e as mesmas ações de navegação. Não ampli
 ## Versão candidata 4.2.0
 - Versionamento sincronizado no pacote, lockfile, serviço, manifesto, interface da extensão e instalador. Não publicar a release enquanto a revisão não estiver homologada. A série 4.1.3 do PR #75 permanece independente.
 - Runner do teste Chromium fixado em Ubuntu 24.04 após falha de dependências no Ubuntu 26.04; não desabilita o teste.
+
+## Incremento 7 — CI e central de IA
+- CI 46905122391 passou os cinco jobs (Chromium, Windows, TypeScript/testes/builds, Vision CPU e OmniParser).
+- Central de IA com indicadores reais, falhas explícitas e atalhos para aprendizado, APIs e fila; permissões efetivas consultadas da sessão e aplicadas aos controles de agentes, mantendo a autorização do backend.
+- Oportunidades mostram risco, critérios e intervalo financeiro somente quando registrado e válido, distinguindo estimativa de realizado.
+- Consulta periódica da fila usa agregação SQL por estado, sem carregar itens e aprovações de cada tarefa.
+- Novos testes de permissões, valores ausentes, estimativas e navegação real até central de IA. Ainda requer homologação desta revisão; não representa cobertura funcional integral de todos os 408 métodos.

@@ -68,6 +68,10 @@ try{
   assert.equal(await page.locator('.sidebar').isVisible(),false);
   await page.keyboard.press('Control+k');
   assert.equal(await page.locator('#nav-search').evaluate(el=>el===document.activeElement),true);
+  await page.locator('#nav-search').fill('agentes de ia');
+  await page.locator('#nav-result-items [data-view=agents]').click();
+  await page.getByRole('heading',{name:'Central de inteligência artificial',exact:true}).waitFor();
+  await page.keyboard.press('Control+k');
   await page.locator('#nav-search').fill('financeiro');
   assert.ok(await page.locator('#nav-result-items [data-view=finance]').isVisible());
   await page.locator('#nav-result-items [data-view=finance]').click();

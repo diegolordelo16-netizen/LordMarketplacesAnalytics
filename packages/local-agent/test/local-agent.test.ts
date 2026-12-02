@@ -4537,5 +4537,9 @@ describe('Dashboard preferences — isolated authenticated persistence',()=>{
     expect((await secondCall('ui.preferences.set',different)).ok).toBe(true);
     expect((await secondCall('ui.preferences.get',{})).result).toEqual(different);
     expect((await call('ui.preferences.get',{})).result).toEqual(prefs);
+    const session=await secondCall('auth.session',{token:secondToken,includePermissions:true});
+    expect(session.result).toMatchObject({ok:true,role:'visualizador',allowedMethods:expect.arrayContaining(['agent.runs','task.list'])});
+    expect((session.result as {allowedMethods:string[]}).allowedMethods).not.toContain('analysis.run');
+    expect((await secondCall('task.list',{summaryOnly:true})).result).toEqual([]);
   });
 });

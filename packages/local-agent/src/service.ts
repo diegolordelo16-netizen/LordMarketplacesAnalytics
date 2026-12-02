@@ -936,10 +936,11 @@ export class LocalService {
     });
 
     this.register('auth.session', (payload) => {
-      const schema = z.object({ token: z.string() });
+      const schema = z.object({ token: z.string(), includePermissions:z.boolean().optional() });
       const input = schema.parse(payload);
       const session = this.resolveSession(input.token);
-      return session ? { ok: true, role: session.role } : { ok: false, error: 'sessão inválida ou expirada' };
+      if(!session)return {ok:false,error:'sessão inválida ou expirada'};
+      return {ok:true,role:session.role,...(input.includePermissions?{allowedMethods:Object.entries(METHOD_PERMISSION).filter(([,permission])=>this.permitted(session,permission)).map(([method])=>method)}:{})};
     });
 
     this.register('auth.logout', (payload, auth) => {
@@ -2670,7 +2671,8 @@ export class LocalService {
     });
 
     this.register('task.list', (payload) => {
-      const i = z.object({ accountId: z.string().optional() }).parse(payload ?? {});
+      const i = z.object({ accountId: z.string().optional(), summaryOnly:z.boolean().default(false) }).parse(payload ?? {});
+      if(i.summaryOnly)return db.rows<{status:string;total:number}>(`SELECT t.status,COUNT(*) total FROM tasks t WHERE (? IS NULL OR EXISTS (SELECT 1 FROM task_items i WHERE i.task_id=t.id AND i.account_id=?)) GROUP BY t.status`,i.accountId??null,i.accountId??null);
       return tasks.list(undefined, i.accountId).map((task) => {
         const items = db.rows<Record<string, unknown>>(
           `SELECT i.*,l.external_id,l.title AS listing_title FROM task_items i

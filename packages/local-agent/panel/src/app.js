@@ -164,7 +164,7 @@ async function api(method, payload = {}) {
       state.token = fresh;
       // Never replay a personal preference write under a different session.
       dashboardPrefs = normalizeDashboardPrefs(null);
-      dashboardPrefsAvailable = false; dashboardPrefsDirty = false; recentViews = [];
+      dashboardPrefsAvailable = false; dashboardPrefsDirty = false; recentViews = []; state.allowedMethods=null;
       applyDashboardTheme();
       if (method === 'ui.preferences.set') throw Error('Sessão mudou. Recarregue o painel antes de salvar preferências.');
       res = await call(fresh);
@@ -941,18 +941,49 @@ async function viewObservedLearning(){
  const p=config.policy;
  return card('Aprendizado observacional por loja','<p>Resultados informados e medidos; não demonstram causalidade nem autorizam alterações. Quando habilitado, o Director suspende a sugestão final se houver histórico desfavorável suficiente da mesma ação.</p><div id="learning-editor" data-account="'+esc(accountId)+'" data-revision="'+esc(config.revision||'')+'"><label><input id="learning-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar aprendizado observacional</label><div class="form-grid">'+LEARNING_FIELDS.map(([k,t])=>'<label>'+esc(t)+'<input type="number" id="learning-'+k+'" value="'+esc(p[k])+'"></label>').join('')+'</div>'+LEARNING_SOURCES.map(s=>'<label><input type="checkbox" data-learning-source="'+s+'" '+(p.sources.includes(s)?'checked':'')+'> '+esc(s)+'</label>').join('')+'<button class="btn" data-act="learning-save">Salvar política</button></div><p>Estado: '+esc(report.status)+' · Grupos: '+num(report.totalGroups)+' · Observações excluídas: '+num(report.excluded)+'</p>'+table(['Agente','Estratégia','Observações','Positivas','Desfavoráveis','% observado','Classificação'],report.groups.map(g=>'<tr><td>'+esc(g.agentKey)+'</td><td>'+esc(g.action)+'</td><td>'+num(g.observations)+'</td><td>'+num(g.successes)+'</td><td>'+num(g.failures)+'</td><td>'+num(g.observedSuccessPct,1)+'%</td><td>'+esc(g.status)+'</td></tr>'),'Sem observações elegíveis.')+'<p class="muted small">Até 100 grupos exibidos. Último feedback por recomendação; amostras não somadas. Taxa observada não é probabilidade de sucesso.</p>');
 }
+function applyAgentActionPermissions(host) {
+  const actions={'agent-run':'analysis.run','agent-all':'analysis.run','analysis-run':'analysis.run','debate':'agent.workspace.ask','agent-feedback':'agent.feedback','agent-feedback-implemented':'agent.feedback'};
+  for(const button of host.querySelectorAll('[data-act]')){
+    const method=actions[button.dataset.act];
+    if(!method||!Array.isArray(state.allowedMethods)||state.allowedMethods.includes(method))continue;
+    button.disabled=true;button.title='Ação não permitida para o usuário atual';button.setAttribute('aria-description',button.title);
+  }
+}
+function reportedConfidence(value) {
+  return typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=1?pct(value*100):'—';
+}
+function reportedImpact(raw) {
+  let data;
+  try { data=typeof raw==='string'?JSON.parse(raw):raw; } catch { return '—'; }
+  if(!data||data.unit!=='BRL_PER_PERIOD'||!Number.isSafeInteger(data.lowCents)||!Number.isSafeInteger(data.highCents)||data.highCents<data.lowCents)return '—';
+  return brl(data.lowCents)+' a '+brl(data.highCents)+' / período (estimativa)';
+}
+function agentCommandSummary(runs,budget,memory,recommendations,models,learning,failures) {
+  const count = value=>Array.isArray(value)?num(value.length):'—';
+  const items=[
+    ['Execuções recentes',count(runs),'Até 100 registros'],
+    ['Recomendações recentes',count(recommendations),'Até 100 registros'],
+    ['Memória operacional',count(memory),'Itens retornados pela consulta'],
+    ['Modelos de texto',count(models),'Credenciais habilitadas para texto'],
+    ['Chamadas Gemini',num(budget?.callsToday),'Últimas 24 h'],
+    ['Aprendizado',learning?.enabled===true?'Ativo':learning?.enabled===false?'Desativado':'—','Política da loja selecionada'],
+  ];
+  return card('Central de inteligência artificial','<div class="lord-ai-summary">'+items.map(([label,value,detail])=>'<div class="kpi"><span class="l">'+esc(label)+'</span><span class="v">'+esc(value)+'</span><span class="muted small">'+esc(detail)+'</span></div>').join('')+'</div><div class="actions"><button class="btn" data-act="nav" data-view="admin">APIs e limites</button><button class="btn" data-act="nav" data-view="observedLearning">Aprendizado</button><button class="btn" data-act="nav" data-view="browserSync">Navegação e recuperação</button><button class="btn" data-act="nav" data-view="tasks">Fila de tarefas</button></div>'+ (failures.length?'<p class="muted small" role="status">Consultas indisponíveis: '+esc(failures.join(' · '))+'. Ausente não significa zero.</p>':''));
+}
 async function viewAgents() {
+  const failures=[];
+  const read=(name,promise)=>promise.catch(error=>{failures.push(name+': '+error.message);return null;});
   const [runs, budget, memory, recommendations,debates,aiModels,commercialLearning] = await Promise.all([
-    api('agent.runs', {accountId:state.accountId||undefined}).catch(() => []),
-    api('agent.budget', {accountId:state.accountId||undefined}).catch(() => null),
-    api('agent.memory', {accountId:state.accountId||undefined}).catch(() => []),
-    api('agent.recommendations', { accountId: state.accountId || undefined, limit: 100 }).catch(() => []),
-    state.accountId?api('agent.workspace.history',{accountId:state.accountId}).catch(()=>[]):Promise.resolve([]),
-    api('agent.workspace.models',{}).catch(()=>[]),
-    state.accountId?api('agent.workspace.learning',{accountId:state.accountId}).catch(()=>null):Promise.resolve(null),
+    read('Execuções',api('agent.runs', {accountId:state.accountId||undefined})),
+    read('Consumo',api('agent.budget', {accountId:state.accountId||undefined})),
+    read('Memória',api('agent.memory', {accountId:state.accountId||undefined})),
+    read('Recomendações',api('agent.recommendations', { accountId: state.accountId || undefined, limit: 100 })),
+    state.accountId?read('Debates',api('agent.workspace.history',{accountId:state.accountId})):Promise.resolve(null),
+    read('Modelos',api('agent.workspace.models',{})),
+    state.accountId?read('Aprendizado',api('agent.workspace.learning',{accountId:state.accountId})):Promise.resolve(null),
   ]);
   const b = budget || {};
-  return card('Orçamento e consumo do Gemini', `
+  return agentCommandSummary(runs,budget,memory,recommendations,aiModels,commercialLearning,failures)+card('Orçamento e consumo do Gemini', `
     <div class="kpi-grid">
       <div class="kpi"><div class="l">Chamadas (24h)</div><div class="v">${num(b.callsToday)}</div></div>
       <div class="kpi"><div class="l">Tokens entrada</div><div class="v">${num(b.tokensIn)}</div></div>
@@ -1001,7 +1032,7 @@ async function viewAgents() {
       <td>${esc(m.confidence || '—')}</td><td>${dt(m.created_at)}</td></tr>`),
     'Memória vazia.'))
   + card('Feedback e resultados das recomendações', table(['Diagnóstico','Ação sugerida','Confiança','Status','Registrar resultado'],
-    (recommendations || []).map((r) => `<tr><td>${esc(r.diagnosis || '—')}</td><td>${esc(r.action_proposed || '—')}</td><td>${pct((Number(r.confidence)||0)*100)}</td><td>${badge(r.status || 'PROPOSTA')}</td><td><div class="actions"><button class="btn tiny" data-act="agent-feedback" data-id="${esc(r.id)}" data-decision="ACEITO">Aceitar</button><button class="btn tiny ghost" data-act="agent-feedback" data-id="${esc(r.id)}" data-decision="REJEITADO">Rejeitar</button><button class="btn tiny" data-act="agent-feedback-implemented" data-id="${esc(r.id)}">Implementada</button><button class="btn tiny ghost" data-act="agent-feedback" data-id="${esc(r.id)}" data-decision="FALHOU">Falhou</button></div></td></tr>`),
+    (recommendations || []).map((r) => `<tr><td>${esc(r.diagnosis || '—')}</td><td>${esc(r.action_proposed || '—')}</td><td>${esc(reportedConfidence(r.confidence))}</td><td>${badge(r.status || 'PROPOSTA')}</td><td><div class="actions"><button class="btn tiny" data-act="agent-feedback" data-id="${esc(r.id)}" data-decision="ACEITO">Aceitar</button><button class="btn tiny ghost" data-act="agent-feedback" data-id="${esc(r.id)}" data-decision="REJEITADO">Rejeitar</button><button class="btn tiny" data-act="agent-feedback-implemented" data-id="${esc(r.id)}">Implementada</button><button class="btn tiny ghost" data-act="agent-feedback" data-id="${esc(r.id)}" data-decision="FALHOU">Falhou</button></div></td></tr>`),
     'Nenhuma recomendação para a conta selecionada.'));
 }
 
@@ -2555,7 +2586,7 @@ function renderOpportunityPreview(rows, order = 'recent', status = 'all') {
   if(order==='confidence')list.sort((a,b)=>(confidence(b)??-1)-(confidence(a)??-1));
   else list.sort((a,b)=>String(b.created_at||'').localeCompare(String(a.created_at||'')));
   if(!list.length)return '<p class="muted">Nenhuma recomendação registrada para este filtro.</p>';
-  return '<div class="lord-opportunity-list">'+list.slice(0,6).map(r=>`<article class="lord-opportunity"><div class="lord-opportunity-top"><span class="lord-opportunity-tag">${esc(r.status||'Estado não informado')}</span><span class="muted small">${esc(dt(r.created_at))}</span></div><h3>${esc(r.diagnosis||'Diagnóstico não informado')}</h3><p>${esc(r.action_proposed||'Ação não informada')}</p><div class="lord-opportunity-meta"><span>Confiança informada: <strong>${confidence(r)===null?'—':esc(pct(confidence(r)*100))}</strong></span><span>Impacto financeiro: não apresentado neste resumo</span></div></article>`).join('')+'</div>';
+  return '<div class="lord-opportunity-list">'+list.slice(0,6).map(r=>`<article class="lord-opportunity"><div class="lord-opportunity-top"><span class="lord-opportunity-tag">${esc(r.status||'Estado não informado')}</span><span class="muted small">${esc(dt(r.created_at))}</span></div><h3>${esc(r.diagnosis||'Diagnóstico não informado')}</h3><p>${esc(r.action_proposed||'Ação não informada')}</p><div class="lord-opportunity-meta"><span>Confiança informada: <strong>${confidence(r)===null?'—':esc(pct(confidence(r)*100))}</strong></span><span>Impacto informado: ${esc(reportedImpact(r.impact_range_json))}</span></div><details><summary>Risco e critérios de verificação</summary><p><strong>Risco:</strong> ${esc(r.risk||'Não informado')}</p><p><strong>Validação:</strong> ${esc(r.verification_criteria||'Não informada')}</p><p class="muted small">A estimativa não representa resultado realizado.</p></details></article>`).join('')+'</div>';
 }
 function mountOpportunityPreview(panel, result) {
   const section=panel.querySelector('.lord-opportunities');
@@ -2587,7 +2618,7 @@ async function refreshExecutivePulse(host) {
     const [health,ext,budget,runs,recs,tasks,nav] = await Promise.all([
       read(api('control.health.get',{integrity:false})), read(prestartRoute('/api/prestart/extension')),
       read(api('agent.budget',scope)), read(api('agent.runs',scope)),
-      read(api('agent.recommendations',{...scope,limit:100})), read(api('task.list',scope)),
+      read(api('agent.recommendations',{...scope,limit:100})), read(api('task.list',{...scope,summaryOnly:true})),
       accountId ? read(api('navigation.summary',scope)) : Promise.resolve({error:'Selecione uma loja verificada'}),
     ]);
     if (!panel.isConnected || state.view !== 'exec' || state.accountId !== accountId || state.token !== sessionAtStart) return;
@@ -2598,7 +2629,7 @@ async function refreshExecutivePulse(host) {
       ['Chamadas Gemini',num(budget.value?.callsToday),budget.error || 'Chamadas registradas nas últimas 24 h','agents'],
       ['Execuções de IA',count(runs),runs.error || 'Até 100 execuções recentes registradas','agents'],
       ['Recomendações',count(recs),recs.error || 'Até 100 recomendações recentes, não total histórico','agents'],
-      ['Tarefas em execução',count(tasks,t => t.status === 'RUNNING'),tasks.error || 'Estado RUNNING na fila local','tasks'],
+      ['Tarefas em execução',Array.isArray(tasks.value)?num(tasks.value.find(t=>t.status==='RUNNING')?.total??0):'—',tasks.error || 'Estado RUNNING na fila local','tasks'],
       ['Rotas aprendidas',Array.isArray(nav.value?.routes) ? num(nav.value.routes.length) : '—',nav.error || 'Até 100 rotas registradas da loja','browserSync'],
     ];
     grid.innerHTML = items.map(([label,value,detail,view]) => `<button type="button" class="kpi kpi-drill lord-pulse-item" data-act="nav" data-view="${view}"><span class="l">${esc(label)}</span><span class="v">${esc(value)}</span><span class="muted small">${esc(detail)}</span><span class="kpi-hint">Abrir detalhes →</span></button>`).join('');
@@ -2638,6 +2669,7 @@ async function renderView() {
       }
     }
     initializeTables(host);
+    if (selectedView === 'agents') applyAgentActionPermissions(host);
     if (state.view === 'competition') await loadRelations();
     if (state.view === 'browserSync') await showBrowserSyncBatch();
     return isCurrent();
@@ -4849,6 +4881,7 @@ async function boot() {
     dashboardPrefsAvailable = true;
     applyDashboardTheme();
   } catch { /* no persistence without a verified session */ }
+  try { const session=await api('auth.session',{token:state.token,includePermissions:true}); state.allowedMethods=session?.ok&&Array.isArray(session.allowedMethods)?session.allowedMethods:null; } catch { state.allowedMethods=null; }
   await bootAccountSelector();
   $('#account').addEventListener('change', () => { selectAccount($('#account').value); renderView(); });
 

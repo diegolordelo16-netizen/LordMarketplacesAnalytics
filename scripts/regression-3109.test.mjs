@@ -753,3 +753,12 @@ test('modos de gráfico preservam lacunas, zero e observações reais',()=>{
   assert.match(result.table,/<td>0<\/td>/);
   assert.doesNotMatch(result.table,/inválida/);
 });
+
+test('impacto de recomendações é estimativa validada e confiança ausente não vira zero',()=>{
+  const ctx=vm.createContext({pct:n=>String(n)+'%',brl:String});
+  vm.runInContext(dashboard.slice(dashboard.indexOf('function reportedConfidence('),dashboard.indexOf('function agentCommandSummary(')),ctx);
+  assert.equal(vm.runInContext('reportedConfidence(null)',ctx),'—');
+  assert.equal(vm.runInContext('reportedConfidence(0)',ctx),'0%');
+  assert.equal(vm.runInContext('reportedImpact({lowCents:10,highCents:20,unit:"BRL_PER_PERIOD"})',ctx),'10 a 20 / período (estimativa)');
+  assert.equal(vm.runInContext('reportedImpact({lowCents:20,highCents:10,unit:"BRL_PER_PERIOD"})',ctx),'—');
+});
