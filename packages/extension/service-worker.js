@@ -191,7 +191,7 @@ async function syncSession(port, force = false) {
   const target = port || (await discoverPort());
   if (!target) return;
   try {
-    const res = await fetchWithTimeout(`http://127.0.0.1:${target}/api/token`, { method: 'GET' }, 2000);
+    const res = await fetchWithTimeout(`http://127.0.0.1:${target}/api/token`, { method: 'POST', cache:'no-store', headers:{'content-type':'application/json'}, body:'{}' }, 2000);
     if (!res.ok) return;
     const body = await res.json();
     const token = body?.result?.token;
@@ -1641,7 +1641,7 @@ async function diagnose() {
     await syncSession(port);
     const check=async()=>{const token=await sessionToken();if(!token)return null;return fetchWithTimeout(`http://127.0.0.1:${port}/api/prestart/extension`,{headers:{authorization:`Bearer ${token}`},cache:'no-store'},2000).catch(()=>null);};
     let checked=await check();
-    if(checked?.status===401){await syncSession(port,true);checked=await check();}
+    if(checked?.status===401){await syncSession(port,true);await pingPrestart();checked=await check();}
     const body=checked?.ok ? await checked.json().catch(()=>null):null;
     report.http.authenticated=body?.ok===true;
     // The current HTTP service must confirm the very heartbeat we sent, not an old tab or process.
