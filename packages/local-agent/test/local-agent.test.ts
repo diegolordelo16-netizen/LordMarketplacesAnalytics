@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, chmodSync, statSync, symlinkSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LocalDatabase } from '../src/db/database';
 import { TaskScheduler } from '../src/scheduler/task-scheduler';
 import { SecretStore, hashPassword, loadMachineSecret } from '../src/security/secrets';
@@ -49,9 +49,9 @@ beforeEach(async () => {
   db = new LocalDatabase({ file: join(dir, 'test.db') });
   db.migrate();
   service = build();
-  const boot = await service.handle({ id: '1', protocolVersion: 1, method: 'auth.bootstrap', payload: { email: 'admin@local.test', password: 'senha-forte-123', displayName: 'Admin' } });
+  const boot = await call('auth.bootstrap', { email: 'admin@local.test', password: 'senha-forte-123', displayName: 'Admin' }, false);
   expect(boot.ok).toBe(true);
-  const login = await service.handle({ id: '2', protocolVersion: 1, method: 'auth.login', payload: { email: 'admin@local.test', password: 'senha-forte-123' } });
+  const login = await call('auth.login', { email: 'admin@local.test', password: 'senha-forte-123' }, false);
   expect(login.ok).toBe(true);
   token = (login.result as { token: string }).token;
 });
@@ -65,8 +65,25 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-const call = (method: string, payload?: unknown, useToken = true) =>
-  service.handle({ id: 'r', protocolVersion: 1, method, payload, token: useToken ? token : undefined });
+// Observed responses, not a claim of exhaustive business-rule coverage.
+const ipcEvidence=new Map<string,{accepted:number;denied:number;rejected:number;codes:Record<string,number>}>();
+const call = async (method: string, payload?: unknown, useToken = true) => {
+  const result=await service.handle({ id:'r',protocolVersion:1,method,payload,token:useToken?token:undefined });
+  const row=ipcEvidence.get(method)??{accepted:0,denied:0,rejected:0,codes:{}};
+  const inner=result.result;
+  if(result.ok&&!(inner&&typeof inner==='object'&&'ok' in inner&&inner.ok===false))row.accepted++;
+  else {
+    const code=result.error?.code??'HANDLER_REJECTED';
+    if(code==='UNAUTHORIZED'||code==='FORBIDDEN')row.denied++;else row.rejected++;
+    row.codes[code]=(row.codes[code]??0)+1;
+  }
+  ipcEvidence.set(method,row);return result;
+};
+afterAll(()=>{
+  if(process.env.LORD_IPC_EVIDENCE!=='1')return;
+  mkdirSync('ui-audit-artifacts',{recursive:true});
+  writeFileSync('ui-audit-artifacts/ipc-observed.json',JSON.stringify(Object.fromEntries(ipcEvidence),null,2));
+});
 
 function seedImportAccount(id: string): void {
   const at = '2026-11-25T12:00:00.000Z';
@@ -562,6 +579,7 @@ describe('SEO externo integrado',()=>{
       const query=(target:string)=>call('seo.external.research',{accountId,mode:'ranked',query:target,confirmed:true});
       const first=(await query('own.com')).result as {id:string},second=(await query('rival.com')).result as {id:string};
       expect(first.id).toBeTruthy();expect(second.id).toBeTruthy();
+      expect((await call('seo.external.get',{accountId,id:first.id})).result).toMatchObject({id:first.id,rows:expect.any(Array)});
       expect((await call('seo.external.get',{accountId:other,id:first.id})).ok).toBe(false);
       expect((await call('seo.external.history',{accountId:other})).result).toEqual([]);
       expect((await call('seo.external.gap',{accountId,ownId:first.id,otherId:second.id})).result).toMatchObject({rows:[{keyword:'luva moto',comparison:'NOT_OBSERVED_IN_OWN_SAMPLE'}]});
@@ -580,7 +598,11 @@ describe('SEO externo integrado',()=>{
       expect((await call('seo.watch.history',{accountId,id:watch.id})).result).toMatchObject([{position:4,status:'OBSERVED',costUsd:0.01}]);
       expect((await call('seo.watch.history',{accountId:other,id:watch.id})).ok).toBe(false);
       expect((await call('seo.watch.list',{accountId})).result).toMatchObject([{id:watch.id,remaining:0,enabled:0}]);
+      const activeWatch=(await call('seo.watch.create',{accountId,keyword:'capacete',domain:'own.com',intervalDays:1,maxRuns:1,confirmedPaidSchedule:true})).result as {id:string};
+      expect((await call('seo.watch.disable',{accountId,id:activeWatch.id})).ok).toBe(true);
+      expect((await call('seo.watch.list',{accountId})).result).toEqual(expect.arrayContaining([expect.objectContaining({id:activeWatch.id,enabled:0})]));
       const config=await call('seo.config.save',{login:'encrypted-login',password:'encrypted-password',enableSchedules:false});expect(config.result).toMatchObject({configured:true,source:'LOCAL_ENCRYPTED',schedulesEnabled:false});expect(JSON.stringify(config)).not.toContain('encrypted-password');
+      expect((await call('seo.config.status')).result).toMatchObject({configured:true,source:'LOCAL_ENCRYPTED',schedulesEnabled:false});
       expect((await call('seo.config.clear',{})).result).toMatchObject({configured:false,schedulesEnabled:false});
     }finally{vi.unstubAllGlobals();vi.unstubAllEnvs();}
   });
@@ -1747,6 +1769,9 @@ describe('importação de arquivos em staging', () => {
     expect(result.rowCount).toBe(2);
     expect(result.status).toBe('PENDENTE_VALIDACAO');
     expect(result.staged).toBe(true);
+    expect((await call('connector.import.list',{accountId:'acct-stage-csv'})).result).toEqual([expect.objectContaining({id:result.jobId})]);
+    expect((await call('connector.import.get',{accountId:'acct-stage-csv',jobId:result.jobId})).result).toMatchObject({id:result.jobId,rows:[{rowNumber:expect.any(Number),data:expect.any(Object)},{rowNumber:expect.any(Number),data:expect.any(Object)}]});
+    expect((await call('connector.import.get',{accountId:'other',jobId:result.jobId})).ok).toBe(false);
     expect(db.row<{ count: number }>('SELECT COUNT(*) AS count FROM import_job_rows WHERE job_id=?', result.jobId)?.count).toBe(2);
     expect(db.row<{ status: string }>('SELECT status FROM import_jobs WHERE id=?', result.jobId)?.status).toBe('PENDENTE_VALIDACAO');
   });
@@ -4730,4 +4755,132 @@ describe('4.2.2 durable autonomous evidence',()=>{
   expect((await call('control.emergency.set',{paused:true,expectedRevision:(pause.result as any).revision,confirmed:true})).ok).toBe(true);
   expect((await call('navigation.experience.record',experience)).ok).toBe(false);
  });
+});
+
+describe('Individual IPC business contract closure',()=>{
+  async function ok(method:string,payload?:unknown){
+    const r=await call(method,payload);
+    expect(r.ok,method+': '+JSON.stringify(r.error)).toBe(true);
+    if(r.result&&typeof r.result==='object'&&'ok' in r.result)expect(r.result.ok,method).not.toBe(false);
+    return r.result;
+  }
+  it('persists catalog, financial, ranking and capture records and isolates accounts',async()=>{
+    const accountId='audit-a',other='audit-b',listingId='audit-listing',at='2025-01-01T00:00:00.000Z';
+    seedImportAccount(accountId);seedImportAccount(other);
+    const product=await ok('catalog.product.upsert',{accountId,name:'Produto auditado'}) as {id:string};
+    expect(await ok('catalog.product.list',{accountId})).toEqual([expect.objectContaining({id:product.id,name:'Produto auditado'})]);
+    expect(await ok('catalog.product.list',{accountId:other})).toEqual([]);
+    db.db.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(listingId,accountId,'mercado_livre','MLBAUDIT','Fixture','ACTIVE',at,at);
+    db.db.prepare('INSERT INTO listing_snapshots(id,listing_id,account_id,captured_at,reference_at,metrics_json,source_class,evidence_json) VALUES(?,?,?,?,?,?,?,?)').run('audit-snap',listingId,accountId,at,at,'{"orders":3}','A_PRIMARY_UI','{}');
+    expect(await ok('capture.snapshot',{accountId})).toEqual([expect.objectContaining({id:'audit-snap',metrics:{orders:3}})]);
+    expect(await ok('capture.snapshot',{accountId:other})).toEqual([]);
+    await ok('finance.realized.upsert',{accountId,listingId,periodStart:at,periodEnd:'2025-01-07T23:59:59.999Z',netRevenueCents:10000,productCostCents:3000,packagingCents:100,shippingCents:200,marketplaceFeesCents:300,taxesCents:400,adSpendCents:500,refundsCents:600,returnLogisticsCents:700,cancellationLossCents:800,otherCostsCents:900,sourceClass:'F_USER_INPUT',evidence:{reference:'Fixture de auditoria'}});
+    expect(await ok('finance.realized.list',{accountId,listingId})).toEqual([expect.objectContaining({realizedProfitCents:2500})]);
+    expect(await ok('finance.realized.list',{accountId:other})).toEqual([]);
+    const kw=await ok('keyword.upsert',{term:'Capacete Azul',marketplace:'mercado_livre',intent:'commercial'}) as {id:string};
+    expect(await ok('keyword.upsert',{term:'CAPACETE AZUL',marketplace:'mercado_livre',intent:'commercial'})).toMatchObject({id:kw.id});
+    expect(await ok('keyword.list',{marketplace:'mercado_livre'})).toEqual([expect.objectContaining({id:kw.id,normalized:'capacete azul'})]);
+    expect(await ok('keyword.list',{marketplace:'shopee'})).toEqual([]);
+    await ok('rank.record',{listingId,keywordId:kw.id,position:12});
+    expect(await ok('rank.history',{listingId})).toEqual([expect.objectContaining({position:12,keyword_id:kw.id})]);
+    expect((await call('rank.record',{listingId,position:-1})).ok).toBe(false);
+    expect(await ok('keyword.gap',{accountId})).toEqual([]);
+    expect(await ok('market.categorySnapshot',{marketplace:'mercado_livre',category:'fixture'})).toEqual([]);
+    expect(await ok('market.opportunities')).toEqual([]);
+  });
+  it('executes task lifecycle with real persistence and audit events',async()=>{
+    const accountId='task-audit',at=new Date().toISOString();seedImportAccount(accountId);
+    db.db.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run('audit-task-listing',accountId,'mercado_livre','MLBTASKAUDIT','Fixture','ACTIVE',at,at);
+    const created=await ok('task.create',{name:'Auditoria individual',kind:'edit_title',mode:'DRAFT',typing:{mode:'set_value',charDelayMs:0,settleDelayMs:0,verifyAfterTyping:true},items:[{listingId:'MLBTASKAUDIT',marketplace:'mercado_livre',accountId,title:'Novo título'}]}) as {taskId:string};
+    const taskId=created.taskId;
+    await ok('task.runNow',{taskId});
+    for(const [method,status] of [['task.pause','PAUSED'],['task.resume','RUNNING'],['task.cancel','CANCELLED']] as const){
+      await ok(method,{taskId});
+      expect(await ok('task.list',{accountId})).toEqual([expect.objectContaining({id:taskId,status})]);
+    }
+    expect((await call('task.resume',{taskId})).ok).toBe(false);
+    const audit=await ok('audit.list',{limit:100}) as {action:string}[];
+    expect(audit.map(x=>x.action)).toEqual(expect.arrayContaining(['TASK_PAUSE','TASK_RESUME','TASK_CANCEL']));
+  });
+  it('creates, disables and reads schedules and experiment results without external execution',async()=>{
+    const accountId='sched-audit',other='sched-other';seedImportAccount(accountId);seedImportAccount(other);
+    const analysis=await ok('analysis.schedule.create',{accountId,mode:'RAPIDA',days:7,cadence:'daily'}) as {id:string};
+    expect(await ok('analysis.schedule.list',{accountId})).toEqual([expect.objectContaining({id:analysis.id,enabled:1})]);
+    expect(await ok('analysis.schedule.list',{accountId:other})).toEqual([]);
+    await ok('analysis.schedule.setEnabled',{id:analysis.id,enabled:false});
+    expect(await ok('analysis.schedule.list',{accountId})).toEqual([expect.objectContaining({id:analysis.id,enabled:0})]);
+    expect(await ok('analysis.schedule.runs',{scheduleId:analysis.id})).toEqual([]);
+    const sync=await ok('sync.schedule.create',{scope:'ACCOUNT',accountId,cadence:'custom',intervalMinutes:45}) as {id:string};
+    expect(await ok('sync.schedule.list')).toEqual([expect.objectContaining({id:sync.id,cadence_label:'custom',enabled:1})]);
+    await ok('sync.schedule.setEnabled',{id:sync.id,enabled:false});
+    expect(await ok('sync.schedule.list')).toEqual([expect.objectContaining({id:sync.id,enabled:0})]);
+    expect(await ok('sync.schedule.runs',{scheduleId:sync.id})).toEqual([]);
+    const exp=await ok('experiment.create',{accountId,title:'Fixture',design:'AB',variable:'title',primaryMetric:'orders',guardrailMetrics:['margin'],baselineRate:.1,mde:.02,plannedDays:14}) as {id:string};
+    expect(await ok('experiment.list')).toEqual([expect.objectContaining({id:exp.id,status:'PLANEJADO'})]);
+    expect(await ok('experiment.result',{experimentId:exp.id})).toEqual([]);
+  });
+  it('reads media and local operational reports without leaking other stores',async()=>{
+    const accountId='read-audit',other='read-other';seedImportAccount(accountId);seedImportAccount(other);
+    const media=await ok('media.add',{accountId,filename:'pixel.png',mimeType:'image/png',base64:'iVBORw0KGgo='}) as {id:string};
+    expect(await ok('media.list',{accountId})).toEqual([expect.objectContaining({id:media.id,filename:'pixel.png'})]);
+    expect(await ok('media.list',{accountId:other})).toEqual([]);
+    expect(await ok('listing.change.list',{accountId})).toEqual([]);
+    expect(await ok('campaign.change.list',{accountId})).toEqual([]);
+    expect(await ok('audit.changes',{accountId})).toEqual([]);
+    expect(await ok('voc.topics',{accountId})).toEqual([]);
+    expect(await ok('autoupgrade.list')).toEqual([]);
+    expect(await ok('control.scope.list',{accountId})).toEqual([]);
+    expect(await ok('control.learning.get',{accountId})).toHaveProperty('policy');
+    expect(await ok('agent.workspace.learning',{accountId})).toMatchObject({causal:false});
+    expect(Array.isArray(await ok('agent.workspace.models'))).toBe(true);
+    expect(await ok('control.audit.list',{method:'media.add'})).toEqual(expect.arrayContaining([expect.objectContaining({entity_id:'media.add',result:'COMPLETED'})]));
+  });
+});
+
+describe('IPC closure — individually asserted local contracts',()=>{
+  it('validates public status, session identity and actual session revocation',async()=>{
+    expect((await call('ping',{},false)).result).toMatchObject({pong:true,version:'1.0.0-test'});
+    expect((await call('auth.session',{token,includePermissions:true},false)).result).toMatchObject({ok:true,role:'super_admin',allowedMethods:expect.any(Array)});
+    const userId=db.row<{id:string}>('SELECT id FROM users WHERE email=?','admin@local.test')!.id;
+    expect((await call('control.user.get',{userId})).result).toMatchObject({role:'super_admin',effective:expect.any(Array)});
+    expect((await call('auth.logout',{token})).result).toMatchObject({ok:true});
+    expect((await call('auth.session',{token},false)).result).toMatchObject({ok:false});
+    expect((await call('control.user.get',{userId})).error?.code).toBe('UNAUTHORIZED');
+  });
+  it('persists ordinary settings and reads a real backup',async()=>{
+    expect((await call('settings.set',{key:'audit_fixture',value:{enabled:true}})).result).toMatchObject({ok:true});
+    expect(db.row('SELECT value_json FROM settings WHERE key=?','audit_fixture')).toMatchObject({value_json:'{"enabled":true}'});
+    expect((await call('settings.set',{key:'secret_token',value:'never'})).ok).toBe(false);
+    expect((await call('backup.list')).result).toEqual([]);
+    expect((await call('backup.create',{note:'Fixture de auditoria'})).result).toMatchObject({ok:true});
+    expect((await call('backup.list')).result).toHaveLength(1);
+  });
+  it('lists and disables persisted report schedules and handles an empty sync queue',async()=>{
+    const accountId='report-closure';seedImportAccount(accountId);
+    const report=await call('report.schedule.create',{accountId,reportType:'EXECUTIVO',format:'json',cadence:'daily'});
+    expect(report.ok).toBe(true);
+    const id=(report.result as {id:string}).id;
+    expect((await call('report.schedule.list',{accountId})).result).toEqual([expect.objectContaining({id,enabled:1})]);
+    expect((await call('report.schedule.setEnabled',{id,enabled:false})).result).toMatchObject({ok:true});
+    expect((await call('report.schedule.list',{accountId})).result).toEqual([expect.objectContaining({id,enabled:0})]);
+    expect((await call('sync.claimScheduled')).result).toMatchObject({claimed:false});
+  });
+  it('returns the account-specific agent history and competitor products',async()=>{
+    const accountId='ipc-closure-a',other='ipc-closure-b',at=new Date().toISOString();seedImportAccount(accountId);seedImportAccount(other);
+    db.db.prepare('INSERT INTO agent_runs(id,agent_key,account_id,started_at,status) VALUES(?,?,?,?,?)').run('closure-run','seo_demand',accountId,at,'OK');
+    expect((await call('agent.runs',{accountId})).result).toEqual([expect.objectContaining({id:'closure-run',recommendation_count:0})]);
+    expect((await call('agent.runs',{accountId:other})).result).toEqual([]);
+    const product=await call('competitor.ownProduct.upsert',{accountId,marketplace:'mercado_livre',title:'Fixture'});
+    expect(product.ok).toBe(true);
+    const id=(product.result as {id:string}).id;
+    expect((await call('competitor.ownProduct.list',{accountId})).result).toEqual([expect.objectContaining({id})]);
+    expect((await call('competitor.ownProduct.list',{accountId:other})).result).toEqual([]);
+    expect((await call('competitor.relations',{accountId,ownProductId:id})).result).toEqual([]);
+    expect((await call('adapter.diagnostics',{marketplace:'mercado_livre',observed:{}})).result).toMatchObject({ok:true,diagnostics:expect.anything()});
+    expect((await call('adapter.diagnostics',{marketplace:'unknown-fixture'})).result).toMatchObject({ok:false});
+  });
+  it('keeps source rollback blocked by design',async()=>{
+    expect((await call('autoupgrade.rollback',{proposalId:'123e4567-e89b-42d3-a456-426614174000'})).result).toMatchObject({ok:false,message:expect.stringContaining('reinstalação')});
+    expect(db.row("SELECT result FROM audit_log WHERE action='AUTOUPGRADE_ROLLBACK'")).toMatchObject({result:'BLOCKED'});
+  });
 });

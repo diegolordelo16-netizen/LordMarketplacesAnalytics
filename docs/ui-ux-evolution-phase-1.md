@@ -145,3 +145,7 @@ O diretório usa o mesmo registro e as mesmas ações de navegação. Não ampli
 ## Validação de fechamento 4.2.1
 - Testes reais de autorização por papel percorrem cada método proibido, verificando que o handler não é executado. Referências de testes são adicionadas à matriz IPC, sem confundi-las com cobertura funcional.
 - Chromium percorre os 57 módulos com banco temporário, valida renderização, classificação persistida e rascunhos, controles de gráficos e Central de IA. O relatório por módulo é anexado à CI. Os dados sem evidência são sintéticos e isolados. Corrigida junção de itens por conta na fila. A execução da CI e a validação individual de ações autorizadas continuam necessárias antes de declarar homologação integral.
+
+## Fechamento de auditoria individual
+- Matriz distingue respostas observadas na suíte de integração, referências em todas as suítes e ausência de evidência. Resposta aceita não implica cobertura de todos os cenários. Testes funcionais adicionais validam persistência, isolamento, estados e auditoria de operações locais.
+- Evidência visual por módulo: 57 telas em desktop claro, desktop escuro e celular claro (171 capturas), com dimensões, conteúdo, overflow e controles sem nome. Flags de revisão não são aprovação humana; nenhuma chamada comercial real é necessária.
