@@ -29,3 +29,15 @@ describe('multimodal region schema',()=>{
   expect(localOcrOutput.safeParse({...base,regions:[{...region,action:'click'}]}).success).toBe(false);
  });
 });
+
+it('fuses OCR with independent visual regions for renamed headings, without exporting recognized text',()=>{
+ const input=result(['Produto','Preço','R$ 123,00']);
+ input.lines=input.lines.map((line,i)=>({...line,box:[[.1,.1+i*.2],[.2,.1+i*.2],[.2,.2+i*.2],[.1,.2+i*.2]]}));
+ input.detectorStatus='OK';
+ input.regions=input.lines.map(line=>({box:[.09,line.box[0][1]-.01,.21,line.box[2][1]+.01],confidence:.9,textMatches:1}));
+ expect(classifyLocalOcr(input)).toMatchObject({candidate:'LABELS_CHANGED',corroboratedRegions:3});
+ expect(JSON.stringify(classifyLocalOcr(input))).not.toContain('123');
+ expect(classifyLocalOcr({...input,detectorStatus:'UNAVAILABLE'}).candidate).toBeNull();
+ expect(classifyLocalOcr({...input,regions:input.regions.slice(0,2)}).candidate).toBeNull();
+ expect(classifyLocalOcr({...input,regions:[...input.regions,...input.regions]}).candidate).toBeNull();
+});

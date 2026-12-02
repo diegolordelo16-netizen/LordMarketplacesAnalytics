@@ -83,6 +83,8 @@ try{
   assert.equal(await page.locator('html').getAttribute('data-lord-accent'),'teal');
   assert.equal(await page.locator('.lord-widget').first().getAttribute('data-widget'),'extra');
   await page.getByRole('button',{name:'Personalizar',exact:true}).click();
+  await page.getByRole('heading',{name:'Diagnósticos automáticos — 30 dias completos',exact:true}).waitFor();
+  await page.evaluate(()=>window.scrollTo(0,0));
   await page.screenshot({path:join(output,'dashboard-dark.png'),fullPage:true});
   await page.getByRole('button',{name:'Modo foco',exact:true}).click();
   assert.equal(await page.locator('.sidebar').isVisible(),false);
@@ -151,17 +153,40 @@ try{
   const targets=await page.locator('#nav-groups [data-view]').evaluateAll(els=>[...new Set(els.map(el=>el.dataset.view))]);
   assert.equal(targets.length,57);
   const results=[];
-  for(const key of targets.filter(k=>k!=='exec')){
+  for(const key of targets){
     await page.locator('#nav-groups [data-view="'+key+'"]').evaluate(el=>{el.closest('details')?.setAttribute('open','');el.click();});
     const view=page.locator('#view[data-render-view="'+key+'"]');
     await view.waitFor({state:'attached'});
     await page.waitForFunction(k=>{const el=document.querySelector('#view');return el?.dataset.renderView===k&&['ready','error'].includes(el.dataset.renderState);},key);
     const status=await view.getAttribute('data-render-state');
-    results.push({view:key,status,...(status==='error'?{error:await view.innerText()}:{} )});
+    const variants=[];
+    for(const [mode,width,height,theme] of [['desktop-light',1440,1000,'light'],['desktop-dark',1440,1000,'dark'],['mobile-light',390,844,'light']]){
+      await page.setViewportSize({width,height});
+      await page.evaluate(theme=>{document.documentElement.dataset.lordTheme=theme;window.scrollTo(0,0);document.querySelector('#view')?.scrollTo(0,0);},theme);
+      await page.evaluate(()=>document.fonts.ready);
+      const metrics=await view.evaluate(el=>{
+        const rect=el.getBoundingClientRect(),doc=document.documentElement;
+        const visible=node=>node.getClientRects().length>0&&getComputedStyle(node).visibility!=='hidden';
+        const controls=[...el.querySelectorAll('button,input:not([type=hidden]),select,textarea,a[href]')].filter(visible);
+        const unnamed=controls.filter(n=>!((n.getAttribute('aria-label')||n.getAttribute('aria-labelledby')||n.title||n.textContent||n.getAttribute('placeholder')||[...(n.labels||[])].map(l=>l.textContent).join(' ')).trim())).map(n=>({tag:n.tagName,id:n.id,action:n.dataset.act||null}));
+        return {title:document.querySelector('#view-title')?.textContent?.trim(),width:Math.round(rect.width),bodyWidth:doc.scrollWidth,viewport:doc.clientWidth,overflow:Math.max(0,doc.scrollWidth-doc.clientWidth),visibleControls:controls.length,unnamedControls:unnamed,contentChars:el.innerText.trim().length};
+      });
+      const file=key+'-'+mode+'.png';
+      await page.screenshot({path:join(output,file),fullPage:true,animations:'disabled'});
+      variants.push({mode,file,...metrics,automatedChecks:status==='ready'&&!!metrics.title&&metrics.width>0&&metrics.contentChars>0&&metrics.overflow<=2?'PASS':'REVIEW'});
+    }
+    results.push({view:key,status,variants,...(status==='error'?{error:await view.innerText()}:{} )});
+    await page.setViewportSize({width:1440,height:1000});
   }
   const {writeFileSync}=await import('node:fs');
   writeFileSync(join(output,'module-render-matrix.json'),JSON.stringify(results,null,2));
   assert.deepEqual(results.filter(r=>r.status!=='ready'),[],'Every registered legacy screen must render against the real isolated service');
+  assert.equal(results.flatMap(r=>r.variants).length,171);
+  console.log('Visual audit: 57 modules, 171 screenshots; review flags: '+results.flatMap(r=>r.variants).filter(v=>v.automatedChecks!=='PASS').length);
+  console.log('VISUAL_REVIEW_FLAGS '+JSON.stringify(results.flatMap(r=>r.variants.filter(v=>v.automatedChecks!=='PASS').map(v=>({view:r.view,...v})))));
+  console.log('VISUAL_UNNAMED_CONTROLS '+JSON.stringify(results.map(r=>({view:r.view,controls:r.variants[0].unnamedControls})).filter(r=>r.controls.length)));
+  assert.deepEqual(results.flatMap(r=>r.variants.filter(v=>v.automatedChecks!=='PASS').map(v=>({view:r.view,mode:v.mode,overflow:v.overflow}))),[],'All 171 visual states must fit the viewport and render content');
+  assert.deepEqual(results.flatMap(r=>r.variants.flatMap(v=>v.unnamedControls.map(control=>({view:r.view,mode:v.mode,...control})))),[],'All visible interactive controls must have an accessible name');
   await page.locator('#nav-groups [data-view=exec]').evaluate(el=>el.click());
   await page.locator('#view[data-render-view=exec][data-render-state=ready]').waitFor();
   await page.setViewportSize({width:390,height:844});

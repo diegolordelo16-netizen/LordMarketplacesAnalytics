@@ -144,6 +144,8 @@ export const IPC_METHODS = [
   'capture.vision.remember',
   'capture.vision.api',
   'capture.vision.learn',
+  'navigation.experience.get',
+  'navigation.experience.record',
   'navigation.observe',
   'navigation.list',
   'navigation.graph',

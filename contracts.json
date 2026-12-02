@@ -199,7 +199,11 @@
     "url": "exact capture URL",
     "filterSignature": "exact observed filter",
     "captureKey": "sha256",
-    "methods": ["capture.ingest", "voc.ingestBatch"]
+    "methods": [
+      "capture.ingest",
+      "voc.ingestBatch"
+    ],
+    "capturePageIdentity": "optional SHA256 SPA fingerprint"
   },
   "capture.vision.get": {
     "accountId": "active verified account",
@@ -1718,12 +1722,49 @@
     "controls": "bounded semantic counts",
     "mode": "WEB_CHECK or API",
     "confirmed": true
-  }
-,
+  },
   "ui.preferences.get": "(sem parâmetros; preferências do usuário autenticado)",
-  "ui.preferences.set": {"theme":"light | dark | auto","order":"identificadores de widgets sem duplicatas","hidden":"identificadores ocultos","compact":"identificadores compactos","favorites":"identificadores opcionais de telas favoritas","layouts":"até 12 layouts nomeados por usuário; ordem, visibilidade, compactação, tema/cor, filtros de consulta e conta opcionais por layout","accent":"indigo | teal | violet | blue"}
-,
-  "agent.opportunity.classify": {"recommendationId":"string","accountId":"string or null","classification":{"priority":"LOW | MEDIUM | HIGH | null","urgency":"LOW | MEDIUM | HIGH | null","complexity":"LOW | MEDIUM | HIGH | null","risk":"LOW | MEDIUM | HIGH | null","effort":"LOW | MEDIUM | HIGH | null","category":"string up to 80 or null"}}
-,
-  "browser.agent.status": {"limit":"integer 1..100, own authenticated actor events only"}
+  "ui.preferences.set": {
+    "theme": "light | dark | auto",
+    "order": "identificadores de widgets sem duplicatas",
+    "hidden": "identificadores ocultos",
+    "compact": "identificadores compactos",
+    "favorites": "identificadores opcionais de telas favoritas",
+    "layouts": "até 12 layouts nomeados por usuário; ordem, visibilidade, compactação, tema/cor, filtros de consulta e conta opcionais por layout",
+    "accent": "indigo | teal | violet | blue"
+  },
+  "agent.opportunity.classify": {
+    "recommendationId": "string",
+    "accountId": "string or null",
+    "classification": {
+      "priority": "LOW | MEDIUM | HIGH | null",
+      "urgency": "LOW | MEDIUM | HIGH | null",
+      "complexity": "LOW | MEDIUM | HIGH | null",
+      "risk": "LOW | MEDIUM | HIGH | null",
+      "effort": "LOW | MEDIUM | HIGH | null",
+      "category": "string up to 80 or null"
+    }
+  },
+  "browser.agent.status": {
+    "limit": "integer 1..100, own authenticated actor events only"
+  },
+  "navigation.experience.get": {
+    "accountId": "verified account",
+    "origin": "exact HTTPS origin",
+    "goal": "bounded goal category"
+  },
+  "navigation.experience.record": {
+    "accountId": "active verified account",
+    "origin": "authorized origin",
+    "url": "exact capture URL",
+    "filterSignature": "exact observed filter",
+    "captureKey": "sha256",
+    "methods": [
+      "capture.ingest",
+      "voc.ingestBatch"
+    ],
+    "capturePageIdentity": "optional SHA256 SPA fingerprint",
+    "goal": "bounded goal category",
+    "hash": "SHA256 layout hash"
+  }
 }

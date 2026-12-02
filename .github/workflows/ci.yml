@@ -39,6 +39,8 @@ jobs:
       - name: Build extension
         run: npm run ext:build
       - name: Test
+        env:
+          LORD_IPC_EVIDENCE: '1'
         run: npm test
       - uses: actions/upload-artifact@v4
         with:
@@ -54,7 +56,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Lord-IPC-functional-inventory
-          path: ui-audit-artifacts/ipc-matrix.json
+          path: ui-audit-artifacts/
           if-no-files-found: error
       - name: Smoke local
         run: npm run smoke:local
@@ -77,6 +79,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run agent:build
+      - run: npm run ext:build
       - name: Install isolated pinned browser test runner
         run: |
           npm install --prefix "$RUNNER_TEMP/lord-browser" --no-save --no-package-lock playwright@1.56.1
@@ -84,6 +87,7 @@ jobs:
       - name: Run actual Chromium against built service
         run: |
           LORD_PLAYWRIGHT_MODULE="$RUNNER_TEMP/lord-browser/node_modules/playwright/index.mjs" node scripts/ui-browser-e2e.mjs
+          LORD_PLAYWRIGHT_MODULE="$RUNNER_TEMP/lord-browser/node_modules/playwright/index.mjs" node scripts/extension-browser-e2e.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:

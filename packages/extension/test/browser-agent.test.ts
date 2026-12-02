@@ -5,8 +5,8 @@ import {runInNewContext} from 'node:vm';
 const worker=readFileSync(new URL('../service-worker.js',import.meta.url),'utf8');
 const code=worker.slice(worker.indexOf('const BROWSER_AGENT_KEY='),worker.indexOf('// --- End browser agent 4.0.8 ---'));
 const origin='https://example.com',root=origin+'/home',sales=origin+'/sales';
-function fixture(){
- const storage:Record<string,any>={},tabs=new Map<number,any>(),events:string[]=[];
+function fixture(initialStorage:Record<string,any>={},initialTabs=new Map<number,any>()){
+ const storage:Record<string,any>=structuredClone(initialStorage),tabs=new Map<number,any>(initialTabs),events:string[]=[];
  const control={permission:true,owner:'user-a',marketplace:'',account:'store-a',captureCount:0,failCapture:false,failInspection:false,links:[sales,origin+'/checkout','https://other.com/sales'],navigationLinks:[] as string[],menuPasses:0,menuOpened:0,menuLinks:[] as string[][],readTabResults:[] as any[],readTabCalls:0,filterSignature:'',captureScopes:[] as string[],heldFilter:'period=30d',queuedCapture:false,receiptMetadata:false,receiptComplete:false,receiptQueries:0,webSent:false,apiCalls:0,apiAnswer:'LISTINGS',webAvailable:false,webAnswer:'LISTINGS'};
  let seq=0;
  const ctx={URL,TextEncoder,visionRunning:false,GEMINI_VISION_URL:'https://gemini.google.com/app',geminiWebRead:()=>null,crypto:{subtle:webcrypto.subtle,randomUUID},setTimeout:(f:()=>void)=>f(),
@@ -14,7 +14,7 @@ function fixture(){
   callHttp:async()=>{control.apiCalls++;return {ok:true,result:{ok:true,category:control.apiAnswer}};},
   callService:async(method:string,p:any)=>{if(method==='capture.receipt.status'){control.receiptQueries++;return {ok:true,result:{ok:true,complete:control.receiptComplete}};}if(method==='account.list')return {ok:true,result:[{id:'store-a',is_active:1,verified_by_user:1}]};if(p.ownerId&&p.ownerId!==control.owner)return {ok:false};events.push(p.event);return {ok:true,result:{ok:true,ownerId:control.owner}};},
   waitForTabComplete:async()=>{},marketplaceOf:()=>control.marketplace,AUTHORIZED_AREA_KINDS:new Set(['seller_dashboard']),readCapturePageInfo:async(id:number)=>({ok:true,accountId:control.account,pageKind:'seller_dashboard',url:tabs.get(id).url,filterSignature:control.filterSignature}),
-  captureTab:async(_id:number,expected:any)=>{control.captureCount++;control.captureScopes.push(expected.filterSignature);if(control.failCapture)throw Error('uncertain');return control.queuedCapture?{ok:false,queued:true,...(control.receiptMetadata?{captureKey:expected.captureKey,receiptMethods:['capture.ingest','voc.ingestBatch']}:{})}:{ok:true};},
+  captureTab:async(_id:number,expected:any)=>{if(control.receiptMetadata&&expected.onPrepared)await expected.onPrepared({captureKey:expected.captureKey,receiptMethods:['capture.ingest','voc.ingestBatch']});control.captureCount++;control.captureScopes.push(expected.filterSignature);if(control.failCapture)throw Error('uncertain');return control.queuedCapture?{ok:false,queued:true,...(control.receiptMetadata?{captureKey:expected.captureKey,receiptMethods:['capture.ingest','voc.ingestBatch']}:{})}:{ok:true};},
   api:{} as Record<string,(...args:any[])=>any>};
  runInNewContext(code+'\nObject.assign(api,{browserAgentUrl,browserAgentPlan,browserAgentCommand,browserAgentTick,browserAgentParsePlan,browserAgentControls,browserAgentPrompt});',ctx);
  return {storage,tabs,events,control,api:ctx.api};
@@ -261,4 +261,46 @@ it('reconciles a queued main capture after all durable receipts without collecti
  f.control.receiptComplete=true;await f.api.browserAgentTick!();
  s=await f.api.browserAgentCommand!('status');expect(s.job.seen).toEqual([root]);expect(s.job.results[0].state).toBe('CAPTURED');expect(s.job.pendingReceipt).toBeNull();expect(f.control.captureCount).toBe(1);
  f.control.queuedCapture=false;await f.api.browserAgentTick!();await f.api.browserAgentTick!();expect((await f.api.browserAgentCommand!('status')).job.status).toBe('COMPLETE');expect(f.control.captureCount).toBe(2);
+});
+
+
+describe('4.2.2 durable recovery',()=>{
+ it('recovers after worker loss between a write and its response without a second capture',async()=>{
+  const f=fixture();f.control.marketplace='mercado_livre';f.control.receiptMetadata=true;f.control.failCapture=true;
+  await start(f,'store-a');await f.api.browserAgentTick!();
+  expect(f.control.captureCount).toBe(1);
+  expect(f.storage['mi.browserAgent.v1'].job.pendingReceipt.methods).toHaveLength(2);
+  const g=fixture(f.storage,f.tabs);g.control.marketplace='mercado_livre';g.control.receiptComplete=true;
+  await g.api.browserAgentTick!();
+  expect(g.control.captureCount).toBe(0);
+  expect(g.storage['mi.browserAgent.v1'].job.seen).toEqual([root]);
+  expect(g.storage['mi.browserAgent.v1'].memory[0].successes).toBe(1);
+ });
+ it('reconciles independent report tabs and restores original scope after a worker restart',async()=>{
+  const f=fixture();f.control.marketplace='mercado_livre';f.control.links=[];f.control.receiptMetadata=true;f.control.queuedCapture=true;
+  f.control.readTabResults=[{ok:true,opened:true,held:true,key:'report',original:'overview',links:[]}];
+  await f.api.browserAgentCommand!('siteAdd',{origin,confirmed:true});
+  await f.api.browserAgentCommand!('start',{goal:'ALL',seeds:[root],maxPages:1,confirmed:true,readTabs:true,collectTabs:true,accountId:'store-a'});
+  await f.api.browserAgentTick!();
+  expect(f.storage['mi.browserAgent.v1'].job.pendingReceipt).toMatchObject({kind:'TAB',filterSignature:'period=30d'});
+  const g=fixture(f.storage,f.tabs);g.control.marketplace='mercado_livre';g.control.filterSignature='period=30d';
+  await g.api.browserAgentTick!();expect(g.control.captureCount).toBe(0);expect(g.control.filterSignature).toBe('period=30d');
+  g.control.receiptComplete=true;await g.api.browserAgentTick!();
+  expect(g.control.filterSignature).toBe('');expect(g.control.captureCount).toBe(0);
+  expect(g.storage['mi.browserAgent.v1'].job.tabProgress.results[0].state).toBe('CAPTURED');
+  await g.api.browserAgentTick!();await g.api.browserAgentTick!();
+  expect(g.control.captureScopes).toEqual(['']);expect(g.storage['mi.browserAgent.v1'].job.status).toBe('COMPLETE');
+ });
+ it('never restores or captures a report after a store or permission change',async()=>{
+  for(const change of ['store','permission']){
+   const f=fixture();f.control.marketplace='mercado_livre';f.control.receiptMetadata=true;f.control.queuedCapture=true;
+   f.control.readTabResults=[{ok:true,opened:true,held:true,key:'report',original:'overview',links:[]}];
+   await f.api.browserAgentCommand!('siteAdd',{origin,confirmed:true});
+   await f.api.browserAgentCommand!('start',{goal:'ALL',seeds:[root],maxPages:1,confirmed:true,readTabs:true,collectTabs:true,accountId:'store-a'});
+   await f.api.browserAgentTick!();const readCalls=f.control.readTabCalls;f.control.receiptComplete=true;
+   if(change==='store')f.control.account='other';else f.control.permission=false;
+   await f.api.browserAgentTick!();
+   expect(f.control.readTabCalls).toBe(readCalls);expect(f.control.captureCount).toBe(1);expect(f.storage['mi.browserAgent.v1'].job.status).toBe('PAUSED');
+  }
+ });
 });

@@ -75,3 +75,20 @@ it('diagnóstico manual só recaptura a mesma aba, conta, página e estrutura',a
  await expect(vm.runInContext('run()',h)).rejects.toThrow('mesma página e conta');expect(captures).toBe(0);
  h.visualContext=async()=>source;await vm.runInContext('run()',h);expect(captures).toBe(1);
 });
+
+it('grounds visual detections in one visible same-origin navigation link and rejects invalid or ambiguous boxes',()=>{
+ const code=cut('function matchLocalVisualRoutes(','async function automaticVisualDiagnosis(');
+ const url='https://vendedores.mercadolivre.com.br/resumo';
+ const link=(href:string)=>({href,textContent:'Relatórios',getBoundingClientRect:()=>({x:10,y:10,right:110,bottom:50,width:100,height:40}),hasAttribute:()=>false,closest:()=>null,getAttribute:()=>null});
+ let links=[link('https://vendedores.mercadolivre.com.br/reports')];
+ const context=vm.createContext({URL,location:new URL(url),innerWidth:200,innerHeight:100,getComputedStyle:()=>({visibility:'visible',display:'block'}),document:{querySelector:()=>null,querySelectorAll:()=>links},regions:[]});
+ vm.runInContext(code,context);
+ const detect=(regions:any[])=>{context.regions=regions;return vm.runInContext('matchLocalVisualRoutes('+JSON.stringify(url)+',regions)',context);};
+ const region={box:[.05,.1,.55,.5],confidence:.9};
+ expect(detect([region])).toEqual([links[0]!.href]);
+ for(const confidence of [NaN,Infinity,undefined,-1,1.1,.49])expect(detect([{...region,confidence}])).toEqual([]);
+ expect(detect([{box:[.55,.5,.05,.1],confidence:.9}])).toEqual([]);
+ links.push(link('https://vendedores.mercadolivre.com.br/sales'));
+ expect(detect([region])).toEqual([]);
+ links=[link('https://other.example/reports')];expect(detect([region])).toEqual([]);
+});
