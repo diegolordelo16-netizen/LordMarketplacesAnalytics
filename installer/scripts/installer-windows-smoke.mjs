@@ -90,6 +90,15 @@ try{
   const session=await fetch(base+'/api/token',{headers:{'sec-fetch-site':'same-origin'},signal:AbortSignal.timeout(3000)});
   assert.equal(session.ok,true);const token=(await session.json()).result.token;
   assert.ok(token);
+  const nativeSession=(credential)=>{
+    const payload=Buffer.from(JSON.stringify({id:'ci-native-session',protocolVersion:1,method:'auth.session',payload:{token:credential}}));
+    const header=Buffer.alloc(4);header.writeUInt32LE(payload.length);
+    const result=run('cmd.exe',['/d','/s','/c','""'+manifest.path+'" '+manifest.allowed_origins[0]+' --parent-window=0"'],{input:Buffer.concat([header,payload]),encoding:null,windowsVerbatimArguments:true,timeout:30000});
+    const frame=result.stdout;assert.ok(frame.length>=4);assert.equal(frame.length,frame.readUInt32LE(0)+4);
+    return JSON.parse(frame.subarray(4).toString('utf8'));
+  };
+  assert.equal(nativeSession(token).result?.ok,true,'Installed native host must validate the same local HTTP session');
+  console.log('INSTALLED_NATIVE_SESSION_EVIDENCE authenticated native messaging PASS');
   const ipc=async(method,payload)=>{
     const response=await fetch(base+'/api/ipc',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({id:'ci-installed-ocr',protocolVersion:1,method,payload,token}),signal:AbortSignal.timeout(55000)});
     return response.json();
