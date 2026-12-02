@@ -788,3 +788,13 @@ body{font-family:var(--lord-font)}
 .lord-range-track>i{position:absolute;top:4px;width:3px;height:14px;background:var(--brand);transform:translateX(-50%)}
 .lord-treemap{width:100%;color:var(--brand);max-height:130px}
 @media(prefers-reduced-motion:reduce){.view :is(button,a,input,select,textarea){transition:none!important;animation:none!important}}
+
+/* Mobile audit: contain long diagnostic paths, tables and product form content without clipping. */
+@media(max-width:680px){
+  #view:is([data-render-view="prestart"],[data-render-view="productOperations"]) :is(.card,.card-body,.form-grid,.form-grid>*,.kv,.table-wrap){min-width:0;max-width:100%}
+  #view:is([data-render-view="prestart"],[data-render-view="productOperations"]) :is(p,code,.kv>*,.note){overflow-wrap:anywhere;word-break:normal;white-space:normal;min-width:0}
+  #view:is([data-render-view="prestart"],[data-render-view="productOperations"]) :is(.btn,a.btn){max-width:100%;white-space:normal;overflow-wrap:anywhere}
+  #view:is([data-render-view="prestart"],[data-render-view="productOperations"]) :is(input,select,textarea){min-width:0;max-width:100%}
+  #view[data-render-view="prestart"] .kv{display:flex;flex-wrap:wrap;gap:4px 12px}
+  #view[data-render-view="productOperations"] .form-grid{grid-template-columns:minmax(0,1fr)}
+}
