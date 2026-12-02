@@ -48,3 +48,14 @@ writeFileSync(new URL('../ui-audit-artifacts/ipc-matrix.json',import.meta.url),J
 const accepted=matrix.filter(r=>r.observed?.accepted>0);
 const noAccepted=matrix.filter(r=>!(r.observed?.accepted>0));
 console.log('IPC_OBSERVED_SUMMARY '+JSON.stringify({methods:matrix.length,accepted:accepted.length,withReferences:matrix.filter(r=>r.testReferences.length).length,withoutAccepted:noAccepted.map(r=>({method:r.method,observed:r.observed,referenceCount:r.testReferences.length}))}));
+
+// Runtime evidence is mandatory for closure; references and auth denials alone never satisfy this gate.
+// A deliberately blocked operation is covered only by its dedicated passing policy assertion.
+const blockPath=new URL('../ui-audit-artifacts/ipc-policy-blocks.json',import.meta.url);
+const verifiedBlocks=existsSync(blockPath)?JSON.parse(readFileSync(blockPath,'utf8')):[];
+assert.ok(Array.isArray(verifiedBlocks)&&verifiedBlocks.every(m=>m==='autoupgrade.rollback'),'Unexpected policy-block evidence');
+const unresolved=noAccepted.filter(r=>!verifiedBlocks.includes(r.method));
+const summary={registered:methods.length,accepted:accepted.length,policyBlocked:noAccepted.filter(r=>verifiedBlocks.includes(r.method)).map(r=>r.method),unresolved:unresolved.map(r=>r.method)};
+writeFileSync(new URL('../ui-audit-artifacts/ipc-closure-summary.json',import.meta.url),JSON.stringify(summary,null,2)+'\n');
+console.log('IPC_CLOSURE_SUMMARY '+JSON.stringify(summary));
+if(process.env.CI==='true')assert.deepEqual(summary.unresolved,[],'Every registered IPC requires observed authorized execution or an explicitly verified designed block');
