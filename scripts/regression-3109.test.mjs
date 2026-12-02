@@ -145,9 +145,9 @@ test('tabela virtualizada impede conclusão integral',async()=>{
 
 function renderFixture() {
   const pending = [];
-  const host = { innerHTML: '', querySelector: () => null }, title = { textContent: '' };
+  const host = { innerHTML: '', dataset: {}, querySelector: () => null }, title = { textContent: '' };
   const state = { view: 'exec', accountId: 'a' };
-  const ctx = vm.createContext({ state, VIEWS: { exec: { label: 'Dashboard', render: () => new Promise((resolve, reject) => pending.push({ resolve, reject })) } }, $: (sel) => sel === '#view' ? host : title, initializeTables: () => {}, mountDashboardWorkspace: () => {}, esc: String });
+  const ctx = vm.createContext({ state, VIEWS: { exec: { label: 'Dashboard', render: () => new Promise((resolve, reject) => pending.push({ resolve, reject })) } }, $: (sel) => sel === '#view' ? host : title, initializeTables: () => {}, mountDashboardWorkspace: () => {}, applyAgentActionPermissions: () => {}, esc: String });
   vm.runInContext(dashboard.slice(dashboard.indexOf('let viewRenderSequence'), dashboard.indexOf('// ------------------------------------------------------------------ ações')), ctx);
   return { pending, state, host, render: () => vm.runInContext('renderView()', ctx) };
 }
@@ -158,6 +158,7 @@ test('resposta de loja anterior não substitui a loja atual', async () => {
   f.pending[1].resolve('loja b'); assert.equal(await second, true);
   f.pending[0].resolve('loja a'); assert.equal(await first, false);
   assert.equal(f.host.innerHTML, 'loja b');
+  assert.equal(f.host.dataset.renderState,'ready');
 });
 
 test('erro atrasado não apaga a tela atual', async () => {
@@ -166,12 +167,14 @@ test('erro atrasado não apaga a tela atual', async () => {
   f.pending[1].resolve('atual'); await second;
   f.pending[0].reject(new Error('erro antigo')); assert.equal(await first, false);
   assert.equal(f.host.innerHTML, 'atual');
+  assert.equal(f.host.dataset.renderState,'ready');
 });
 
 test('erro atual é exibido e não retorna sucesso', async () => {
   const f = renderFixture(); const call = f.render();
   f.pending[0].reject(new Error('serviço indisponível'));
   assert.equal(await call, false); assert.match(f.host.innerHTML, /serviço indisponível/);
+  assert.equal(f.host.dataset.renderState,'error');
 });
 
 test('concorrência consulta o produto da loja atual, nunca o produto selecionado de outra loja', async () => {
