@@ -71,3 +71,9 @@ O diretório usa o mesmo registro e as mesmas ações de navegação. Não ampli
 - Teste de regressão cobre equivalência entre registro e diretório e inclusão automática de telas futuras.
 - A CI precisa confirmar build, testes e instalador. Teste visual em navegador e matriz backend/IPC → interface → permissão ainda pendentes.
 - Temas, persistência por usuário, widgets configuráveis, gráficos adicionais, monitoramento, auditoria de cada operação, versão final e publicação estão fora deste primeiro incremento.
+
+## Incremento 2
+- Corrige fixture de regressão do executivo.
+- Oito widgets reais com ordenação por arraste ou teclado, visibilidade e duas larguras. Filtros, KPIs centrais e diretório permanecem fixos. Quatro modelos. Temas claro, escuro, sistema.
+- Persistência SQLite por identidade autenticada, validação estrita e auditoria. Bloqueia leitura e escrita genérica de preferências.
+- Requer CI e revisão visual, especialmente contraste das telas antigas. Não equivale a concluir as quinze etapas.

@@ -453,19 +453,19 @@ async function viewExec() {
         <td>${!a.acknowledged_at&&session?.ok&&session.role==='super_admin'?`<button type="button" class="btn tiny" data-act="alert-ack" data-id="${esc(a.id)}" data-account="${esc(a.account_id||'')}">Reconhecer</button> <button type="button" class="btn tiny ghost" data-act="alert-ack" data-id="${esc(a.id)}" data-account="${esc(a.account_id||'')}" data-false="true">Falso positivo</button>`:'—'}</td></tr>`),
       alerts?.error ? 'Falha ao consultar alertas.' : 'Nenhum alerta registrado no escopo.'))}
       </div>
-      ${card('Diagnósticos automáticos — 7 dias completos', '<p class="muted small">'+esc(diagnostic?.diagnosticPolicy||'Comparação de snapshots; não comprova causalidade.')+' · '+esc(primaryFrom)+' a '+esc(primaryTo)+' versus '+esc(comparisonFrom)+' a '+esc(comparisonTo)+' (UTC).</p>'+table(['Anúncio','Indicador','Atual','Anterior','Sinal observado'],signals.slice(0,100).map(d=>'<tr><td>'+esc(d.label)+'</td><td>'+esc(d.metric)+'</td><td>'+num(d.current,2)+'</td><td>'+num(d.previous,2)+'</td><td>'+esc(d.note)+'</td></tr>'),diagnostic?.error?'Falha ao consultar diagnósticos.':'Nenhum sinal com evidência suficiente.')+table(['Campanha','Investimento','Receita atribuída'],(diagnostic?.campaigns||[]).slice(0,100).map(d=>'<tr><td>'+esc(d.label||d.campaignId)+'</td><td>'+brl(d.spend*100)+'</td><td>'+brl(d.attributedRevenue*100)+'</td></tr>'),'Nenhuma campanha com evidência suficiente para revisão.')+'<button class="btn" data-act="nav" data-view="compare">Abrir comparações detalhadas</button>')}
+      <div data-exec-widget="diagnostics">${card('Diagnósticos automáticos — 7 dias completos', '<p class="muted small">'+esc(diagnostic?.diagnosticPolicy||'Comparação de snapshots; não comprova causalidade.')+' · '+esc(primaryFrom)+' a '+esc(primaryTo)+' versus '+esc(comparisonFrom)+' a '+esc(comparisonTo)+' (UTC).</p>'+table(['Anúncio','Indicador','Atual','Anterior','Sinal observado'],signals.slice(0,100).map(d=>'<tr><td>'+esc(d.label)+'</td><td>'+esc(d.metric)+'</td><td>'+num(d.current,2)+'</td><td>'+num(d.previous,2)+'</td><td>'+esc(d.note)+'</td></tr>'),diagnostic?.error?'Falha ao consultar diagnósticos.':'Nenhum sinal com evidência suficiente.')+table(['Campanha','Investimento','Receita atribuída'],(diagnostic?.campaigns||[]).slice(0,100).map(d=>'<tr><td>'+esc(d.label||d.campaignId)+'</td><td>'+brl(d.spend*100)+'</td><td>'+brl(d.attributedRevenue*100)+'</td></tr>'),'Nenhuma campanha com evidência suficiente para revisão.')+'<button class="btn" data-act="nav" data-view="compare">Abrir comparações detalhadas</button>')}</div>
       <div id="exec-financial" class="exec-anchor exec-financial">
         ${card('Lucro realizado — evidências', !selectedAccount||filters.listingId||filters.skuId||filters.marketplace?'<p class="muted">Selecione uma loja sem filtros adicionais para consultar registros de lucro.</p>':realized?.error?'<p class="bad-text">'+esc(realized.error)+'</p>':realized?.confidence==='CONFLICTING_RECORDS'?'<p class="bad-text">Registros conflitantes: intervalos sobrepostos ou escopos misturados. Corrija a conciliação antes de somar.</p>':realized?.records?'<p>Registros: '+num(realized.records)+' · Escopo: '+esc(realized.scope)+' · Origens: '+esc(realized.sourceClasses.join(', '))+'</p><p class="muted small">Histórico de registros disponíveis, sem cobertura integral comprovada. Não é o lucro dos últimos 30 dias.</p>':'<p class="muted">Nenhum registro de lucro realizado. Dado ausente não é zero.</p>')}
         ${card('Histórico do lucro registrado',table(['Período inicial','Período final','Escopo','Lucro registrado','Origem'],(Array.isArray(profitRows)?profitRows:[]).map(r=>'<tr><td>'+dt(r.period_start)+'</td><td>'+dt(r.period_end)+'</td><td>'+esc(r.listing_id||'Loja')+'</td><td>'+brl(r.realizedProfitCents)+'</td><td>'+esc(r.source_class)+'</td></tr>'),profitRows?.error?'Falha ao carregar registros.':'Selecione uma loja com registros de lucro.')+'<p class="muted small">Registros individuais; períodos sobrepostos não são somados.</p>')}
       </div>
-      ${card('Previsão de tendência local', `
+      <div data-exec-widget="forecast">${card('Previsão de tendência local', `
       <div class="form-row">
         <label>Métrica <select id="fcst-metric"><option value="gmv">GMV</option><option value="orders">Pedidos</option><option value="visits">Visitas</option><option value="units">Unidades</option><option value="adSpend">Investimento em Ads</option><option value="adAttributedRevenue">Receita atribuída a Ads</option><option value="stockAvailable">Estoque disponível</option></select></label>
         <label>Horizonte <select id="fcst-horizon"><option value="7">7 dias</option><option value="14">14 dias</option><option value="28" selected>28 dias</option><option value="56">56 dias</option></select></label>
         <button class="btn" data-act="forecast-run" ${selectedAccount ? '' : 'disabled'}>Calcular previsão</button>
       </div>
       <p class="muted small">Usa o histórico da loja ativa e exige 8 semanas distintas de capturas. Projeção linear local com intervalo heurístico; não é promessa de venda nem inferência causal.</p>
-      <div id="forecast-out" class="out"></div>`)}
+      <div id="forecast-out" class="out"></div>`)}</div>
       ${card('Como os indicadores são calculados', '<p class="muted small">GMV: faturamento bruto observado. Ticket médio: GMV ÷ pedidos. CVR: pedidos ÷ visitas × 100. ACoS: investimento Ads ÷ receita atribuída × 100. ROAS: receita atribuída ÷ investimento Ads. Taxa de devolução: devoluções ÷ pedidos × 100. Cobertura de estoque: estoque disponível ÷ média diária de vendas, quando ambas as entradas estão disponíveis. Lucro de contribuição e margem de contribuição não são calculados pelo agregado de snapshots sem custos conciliados. Lucro realizado exige registros financeiros conciliados e não equivale ao lucro estimado. Sem denominador positivo ou com dados ausentes, o resultado fica indisponível. Estes totais refletem snapshots; não comprovam automaticamente um período de vendas.</p>')}
     </div>
   `;
@@ -2377,6 +2377,128 @@ function filterNav() {
   $('#nav-result-items').replaceChildren(...matches.map(button => button.cloneNode(true)));
 }
 
+
+const DASH_WIDGETS = {
+  history: ['Evolução e cobertura', '.exec-columns'],
+  shortcuts: ['Atalhos operacionais', '[aria-labelledby="exec-workspace-title"]'],
+  extra: ['Mais indicadores', '.exec-details'],
+  missions: ['Missões do dia', '#exec-missions'],
+  alerts: ['Alertas', '#exec-alerts'],
+  financial: ['Lucro realizado', '#exec-financial'],
+  diagnostics: ['Diagnósticos automáticos', '[data-exec-widget="diagnostics"]'],
+  forecast: ['Previsão de tendência', '[data-exec-widget="forecast"]'],
+};
+const DASH_PRESETS = {
+  executive: ['history','shortcuts','extra','missions','alerts','diagnostics','financial','forecast'],
+  finance: ['financial','extra','history','diagnostics','alerts','missions','forecast','shortcuts'],
+  marketing: ['diagnostics','history','forecast','extra','missions','alerts','shortcuts','financial'],
+  operation: ['missions','alerts','shortcuts','history','extra','diagnostics','financial','forecast'],
+};
+function normalizeDashboardPrefs(raw) {
+  const known = Object.keys(DASH_WIDGETS);
+  const list = value => Array.isArray(value) ? [...new Set(value.filter(key => known.includes(key)))] : [];
+  const order = list(raw?.order);
+  return { theme: ['light','dark','auto'].includes(raw?.theme) ? raw.theme : 'light',
+    order: [...order, ...DASH_PRESETS.executive.filter(key => !order.includes(key))],
+    hidden: list(raw?.hidden), compact: list(raw?.compact) };
+}
+function moveDashboardWidget(order, from, to) {
+  if (!order.includes(from) || !order.includes(to) || from === to) return [...order];
+  const next = order.filter(key => key !== from);
+  next.splice(order.indexOf(to), 0, from);
+  return next;
+}
+let dashboardPrefs = normalizeDashboardPrefs(null);
+let dashboardPrefsAvailable = false, dashboardPrefsDirty = false;
+function applyDashboardTheme() { document.documentElement.dataset.lordTheme = dashboardPrefs.theme; }
+function mountDashboardWorkspace(host) {
+  const executive = host.querySelector('.executive');
+  const directory = executive?.querySelector('.workspace-directory');
+  if (!executive || !directory) return;
+  const widgets = new Map(Object.entries(DASH_WIDGETS).map(([key, [, selector]]) => [key, executive.querySelector(selector)]).filter(([, node]) => node));
+  const toolbar = document.createElement('section');
+  toolbar.className = 'card lord-customizer';
+  toolbar.innerHTML = `<header><div><h2>Seu painel</h2><p class="muted small">Organize os módulos sem perder acesso aos dados.</p></div><button type="button" class="btn" data-custom="open" aria-expanded="false">Personalizar</button></header>
+    <div class="lord-custom-body" hidden><div class="form-row"><label>Perfil<select data-custom="preset"><option value="">Escolher modelo</option><option value="executive">Executivo</option><option value="finance">Financeiro</option><option value="marketing">Marketing</option><option value="operation">Operacional</option></select></label><label>Tema<select data-custom="theme"><option value="light">Claro</option><option value="dark">Escuro</option><option value="auto">Sistema</option></select></label></div>
+    <div class="lord-custom-list"></div><div class="actions"><button type="button" class="btn primary" data-custom="save">Salvar preferências</button><button type="button" class="btn" data-custom="reset">Restaurar padrão</button></div><p class="muted small" data-custom="status" role="status"></p></div>`;
+  executive.insertBefore(toolbar, executive.querySelector('.exec-columns') || directory);
+  const grid = document.createElement('div'); grid.className = 'lord-widget-grid';
+  executive.insertBefore(grid, directory);
+  const find = key => toolbar.querySelector('[data-custom="'+key+'"]');
+  const body = toolbar.querySelector('.lord-custom-body'), list = toolbar.querySelector('.lord-custom-list');
+  const status = find('status'), save = find('save'), theme = find('theme'), preset = find('preset');
+  const shells = new Map(); let saving = false, dragging = '';
+  for (const [key, widget] of widgets) {
+    const shell = document.createElement('div'); shell.className = 'lord-widget'; shell.dataset.widget = key;
+    shell.append(widget); shells.set(key, shell);
+  }
+  function sync() {
+    for (const key of dashboardPrefs.order) {
+      const shell = shells.get(key); if (!shell) continue;
+      shell.hidden = dashboardPrefs.hidden.includes(key);
+      shell.classList.toggle('compact', dashboardPrefs.compact.includes(key)); grid.append(shell);
+    }
+    theme.value = dashboardPrefs.theme; applyDashboardTheme();
+    save.disabled = saving || !dashboardPrefsAvailable || !dashboardPrefsDirty;
+    status.textContent = !dashboardPrefsAvailable ? 'Preferências temporárias: armazenamento por usuário indisponível.' : dashboardPrefsDirty ? 'Alterações ainda não salvas.' : 'Preferências carregadas.';
+  }
+  function renderControls(focusKey, action) {
+    list.innerHTML = dashboardPrefs.order.map((key, index) => `<div class="lord-custom-row" data-widget-key="${key}">
+      <span class="lord-drag" draggable="true" title="Arraste para reorganizar" aria-hidden="true">⠿</span><strong>${esc(DASH_WIDGETS[key][0])}</strong>
+      <label class="chk"><input type="checkbox" data-pref="visible" ${dashboardPrefs.hidden.includes(key) ? '' : 'checked'}> Visível</label>
+      <label class="chk"><input type="checkbox" data-pref="compact" ${dashboardPrefs.compact.includes(key) ? 'checked' : ''}> Compacto</label>
+      <button type="button" class="btn tiny" data-move="up" aria-label="Subir ${esc(DASH_WIDGETS[key][0])}" ${index === 0 ? 'disabled' : ''}>↑</button><button type="button" class="btn tiny" data-move="down" aria-label="Descer ${esc(DASH_WIDGETS[key][0])}" ${index === dashboardPrefs.order.length-1 ? 'disabled' : ''}>↓</button></div>`).join('');
+    if (focusKey && action) {
+      const row = Array.from(list.children).find(el => el.dataset.widgetKey === focusKey);
+      const button = row?.querySelector('[data-move="'+action+'"]');
+      if (button && !button.disabled) button.focus(); else row?.querySelector('[data-move]:not(:disabled)')?.focus();
+    }
+  }
+  function changed(refresh = true) { dashboardPrefsDirty = true; sync(); if (refresh) renderControls(); }
+  find('open').addEventListener('click', event => { body.hidden = !body.hidden; event.currentTarget.setAttribute('aria-expanded', String(!body.hidden)); });
+  theme.addEventListener('change', () => { dashboardPrefs.theme = theme.value; changed(false); });
+  preset.addEventListener('change', () => {
+    if (!Object.hasOwn(DASH_PRESETS,preset.value)) return;
+    dashboardPrefs.order = [...DASH_PRESETS[preset.value]]; dashboardPrefs.hidden = []; dashboardPrefs.compact = []; changed(); preset.value = '';
+  });
+  list.addEventListener('change', event => {
+    const input = event.target, key = input.closest('[data-widget-key]')?.dataset.widgetKey;
+    if (!key || !Object.hasOwn(DASH_WIDGETS,key)) return;
+    const field = input.dataset.pref === 'visible' ? 'hidden' : input.dataset.pref === 'compact' ? 'compact' : '';
+    if (!field) return;
+    const include = field === 'hidden' ? !input.checked : input.checked;
+    dashboardPrefs[field] = dashboardPrefs[field].filter(value => value !== key);
+    if (include) dashboardPrefs[field].push(key); changed(false);
+  });
+  list.addEventListener('click', event => {
+    const button = event.target.closest('[data-move]'); if (!button || button.disabled) return;
+    const key = button.closest('[data-widget-key]').dataset.widgetKey;
+    const target = dashboardPrefs.order[dashboardPrefs.order.indexOf(key) + (button.dataset.move === 'up' ? -1 : 1)];
+    if (!target) return;
+    dashboardPrefs.order = moveDashboardWidget(dashboardPrefs.order,key,target); changed(false); renderControls(key,button.dataset.move);
+  });
+  list.addEventListener('dragstart', event => {
+    const handle = event.target.closest('.lord-drag'); if (!handle || !event.dataTransfer) return;
+    dragging = handle.closest('[data-widget-key]').dataset.widgetKey;
+    event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain',dragging);
+  });
+  list.addEventListener('dragover', event => { if (dragging && event.target.closest('[data-widget-key]')) event.preventDefault(); });
+  list.addEventListener('drop', event => {
+    if (!dragging) return; event.preventDefault();
+    dashboardPrefs.order = moveDashboardWidget(dashboardPrefs.order,dragging,event.target.closest('[data-widget-key]')?.dataset.widgetKey);
+    dragging = ''; changed();
+  });
+  list.addEventListener('dragend', () => { dragging = ''; });
+  find('reset').addEventListener('click', () => { dashboardPrefs = normalizeDashboardPrefs(null); changed(); });
+  save.addEventListener('click', async () => {
+    const submitted = normalizeDashboardPrefs(dashboardPrefs); saving = true; sync();
+    try { await api('ui.preferences.set',submitted); dashboardPrefsDirty = JSON.stringify(submitted) !== JSON.stringify(dashboardPrefs); toast('Preferências salvas para o usuário.'); }
+    catch (error) { toast('Não foi possível salvar: '+error.message,'bad'); }
+    finally { saving = false; sync(); }
+  });
+  sync(); renderControls();
+}
+
 let viewRenderSequence = 0;
 async function renderView() {
   const generation = ++viewRenderSequence;
@@ -2391,6 +2513,7 @@ async function renderView() {
     const content = await view.render();
     if (!isCurrent()) return false;
     host.innerHTML = content;
+    if (selectedView === 'exec') mountDashboardWorkspace(host);
     initializeTables(host);
     if (state.view === 'competition') await loadRelations();
     if (state.view === 'browserSync') await showBrowserSyncBatch();
@@ -4579,6 +4702,12 @@ async function boot() {
     if (s && s.activeAccountId) state.accountId = s.activeAccountId;
   } catch { /* primeiro uso */ }
 
+  try {
+    const saved = await api('ui.preferences.get');
+    dashboardPrefs = normalizeDashboardPrefs(saved);
+    dashboardPrefsAvailable = true;
+    applyDashboardTheme();
+  } catch { /* no persistence without a verified session */ }
   await bootAccountSelector();
   $('#account').addEventListener('change', () => { selectAccount($('#account').value); renderView(); });
 

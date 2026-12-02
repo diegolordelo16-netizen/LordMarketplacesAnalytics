@@ -727,3 +727,13 @@ test('atalho de pesquisa reutiliza a busca e abre o menu em telas estreitas', ()
   assert.ok(dashboard.includes("search.select();"));
   assert.ok(dashboard.includes("event.key.toLowerCase() === 'k'"));
 });
+
+test('preferências normalizam chaves e mantêm todos os widgets, com ordem acessível', () => {
+  const code = dashboard.slice(dashboard.indexOf('const DASH_WIDGETS ='),dashboard.indexOf('function mountDashboardWorkspace('));
+  const ctx = vm.createContext({});
+  vm.runInContext(code,ctx);
+  const result = JSON.parse(vm.runInContext('JSON.stringify(normalizeDashboardPrefs({theme:"invalid",order:["alerts","alerts","unknown"],hidden:["history","unknown"],compact:["forecast"]}))',ctx));
+  assert.equal(result.theme,'light');assert.equal(result.order.length,8);assert.equal(result.order[0],'alerts');
+  assert.deepEqual(result.hidden,['history']);assert.deepEqual(result.compact,['forecast']);
+  assert.equal(vm.runInContext('moveDashboardWidget(["history","alerts","forecast"],"history","forecast").join(",")',ctx),'alerts,forecast,history');
+});

@@ -4512,3 +4512,21 @@ describe('4.0.10 — recuperação visual com screenshot',()=>{
   expect((await call('capture.vision.lookup',{accountId,origin,pageKind:ctx.pageKind,layoutHash:ctx.layoutHash})).result).toMatchObject({rule:null});
  });
 });
+
+describe('Dashboard preferences — isolated authenticated persistence',()=>{
+  it('persists across service reconstruction, rejects impersonation and generic settings writes',async()=>{
+    const prefs={theme:'dark',order:['alerts','history'],hidden:['forecast'],compact:['history']};
+    expect((await call('ui.preferences.get',{})).result).toBeNull();
+    expect((await call('ui.preferences.set',prefs,false)).ok).toBe(false);
+    expect((await call('ui.preferences.set',{...prefs,userId:'other'})).ok).toBe(false);
+    expect((await call('ui.preferences.set',{...prefs,order:['history','history']})).ok).toBe(false);
+    expect((await call('ui.preferences.set',prefs)).ok).toBe(true);
+    service=build();
+    expect((await call('ui.preferences.get',{})).result).toEqual(prefs);
+    const saved=db.row<{key:string}>("SELECT key FROM settings WHERE key GLOB 'lord_ui:*'");
+    expect(saved?.key).toBeTruthy();
+    expect((await call('settings.set',{key:saved!.key,value:{}})).ok).toBe(false);
+    expect(Object.keys((await call('settings.get')).result as object)).not.toContain(saved!.key);
+    expect((await call('ui.preferences.get',{userId:'other'})).ok).toBe(false);
+  });
+});

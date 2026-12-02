@@ -94,6 +94,8 @@ export const IPC_METHODS = [
   'control.simulate',
   'settings.get',
   'settings.set',
+  'ui.preferences.get',
+  'ui.preferences.set',
   'gemini.setKey',
   'gemini.testKey',
   'gemini.clearKey',
