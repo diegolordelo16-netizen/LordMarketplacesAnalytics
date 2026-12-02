@@ -1702,13 +1702,13 @@ function parseGeminiVisionAnswer(value){
  return VISION_CATEGORIES.includes(v)?v:null;
 }
 async function geminiWebPrepare(bytes){
- if(location.origin!=='https://gemini.google.com'||location.pathname!=='/app')return {ok:false};
+ if(location.origin!=='https://gemini.google.com'||location.pathname!=='/app')return {ok:false,noUpload:true};
  const visible=e=>e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
  const unique=s=>{const a=[...document.querySelectorAll(s)].filter(visible);return a.length===1?a[0]:null;};
  const sleep=ms=>new Promise(r=>setTimeout(r,ms));
  let editor=null;
- for(let i=0;i<30;i++){if(location.origin!=='https://gemini.google.com'||location.pathname!=='/app')return {ok:false};editor=unique('rich-textarea [contenteditable="true"], .ql-editor[contenteditable="true"]');if(editor)break;await sleep(400);}
- if(!editor||editor.innerText.trim()||document.querySelector('model-response, user-query'))return {ok:false};
+ for(let i=0;i<30;i++){if(location.origin!=='https://gemini.google.com'||location.pathname!=='/app')return {ok:false,noUpload:true};editor=unique('rich-textarea [contenteditable="true"], .ql-editor[contenteditable="true"]');if(editor)break;await sleep(400);}
+ if(!editor||editor.innerText.trim()||document.querySelector('model-response, user-query'))return {ok:false,noUpload:true};
  const file=new File([new Uint8Array(bytes)],'mi-layout-structure.png',{type:'image/png'});
  const data=new DataTransfer();data.items.add(file);
  editor.focus();editor.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
@@ -1813,7 +1813,10 @@ async function automaticVisualDiagnosis(ctx){
   await chrome.storage.local.set({[pendingKey]:{at:Date.now(),tabId}});
   sent=true;
   const prepared=(await chrome.scripting.executeScript({target:{tabId},func:geminiWebPrepare,args:[bytes]}))[0]?.result;
-  if(!prepared?.ok)throw Error('interface ou anexo não reconhecido');
+  if(!prepared?.ok){
+   if(prepared?.noUpload===true){await chrome.storage.local.remove(pendingKey);sent=false;}
+   throw Error('interface ou anexo não reconhecido');
+  }
   const check=await callService('capture.vision.lookup',payload);
   if(!check?.ok||!check.result?.enabled||!check.result.automatic||check.result.diagnosis||check.result.revision!==ctx.revision||(image&&!check.result.screenshotAutomatic)||!await chrome.permissions.contains({origins:['https://gemini.google.com/*']})||!await sourceUnchanged()||!await untouchedGeminiTab(tabId))throw Error('autorização ou contexto alterado');
   const submit=(await chrome.scripting.executeScript({target:{tabId},func:geminiWebSend}))[0]?.result;
