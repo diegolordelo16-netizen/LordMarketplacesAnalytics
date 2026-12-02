@@ -566,7 +566,7 @@ async function viewListings() {
       <td>${qualityBadge(s.quality || s.status)}</td></tr>`),
     'Nenhum snapshot. Use a extensão na página do anúncio para capturar.')
     + '<div class="actions"><button class="btn" data-act="nav" data-view="browserSync">Abrir Extensão & Coletas</button></div>')
-  + card('Indicadores observados da loja',table(['Área','Conversão exibida','Conversão Ads exibida','Cliques orgânicos','Período/filtros observados','Capturado em'],(accountSnaps||[]).map(s=>`<tr><td>${esc(s.page_kind)}</td><td>${typeof s.metrics?.conversionRatePct==='number'?num(s.metrics.conversionRatePct)+'%':'—'}</td><td>${typeof s.metrics?.adConversionRatePct==='number'?num(s.metrics.adConversionRatePct)+'%':'—'}</td><td>${typeof s.metrics?.organicClicks==='number'?num(s.metrics.organicClicks):'—'}</td><td>${esc(s.evidence?.filtersAndPeriod||'não informado')}</td><td>${dt(s.captured_at)}</td></tr>`),'Selecione uma loja com capturas. Valores ausentes não são zeros.')+'<p class="muted small">Taxas exibidas na origem; não substituem KPIs calculados nem comprovam períodos compatíveis.</p>')
+  + card('Indicadores observados da loja',table(['Área','Vendas brutas','Pedidos','Conversão exibida','Conversão Ads exibida','Cliques orgânicos','Período/filtros observados','Capturado em'],(accountSnaps||[]).map(s=>`<tr><td>${esc(s.page_kind)}</td><td>${typeof s.metrics?.gmv==='number'?brl(Math.round(s.metrics.gmv*100)):'—'}<div class="small muted">${esc(s.evidence?.gmv||'')}</div></td><td>${typeof s.metrics?.orders==='number'?num(s.metrics.orders):'—'}</td><td>${typeof s.metrics?.conversionRatePct==='number'?num(s.metrics.conversionRatePct)+'%':'—'}</td><td>${typeof s.metrics?.adConversionRatePct==='number'?num(s.metrics.adConversionRatePct)+'%':'—'}</td><td>${typeof s.metrics?.organicClicks==='number'?num(s.metrics.organicClicks):'—'}</td><td>${esc(s.evidence?.filtersAndPeriod||'não informado')}</td><td>${dt(s.captured_at)}</td></tr>`),'Selecione uma loja com capturas. Valores ausentes não são zeros.')+'<p class="muted small">Taxas exibidas na origem; não substituem KPIs calculados nem comprovam períodos compatíveis.</p>')
   + card('Reputação observada da loja',table(['Indicador','Valor','Evidência','Data'],(accountSnaps||[]).filter(s=>s.page_kind==='seller_reputation').flatMap(s=>Object.entries({"sellerCancellationRatePct":"Cancelamento pelo vendedor","complaintRatePct":"Reclamações","onTimeShippingRatePct":"Envio no prazo","responseRatePct":"Resposta","orderDefectRatePct":"Pedidos com defeito","lateShipmentRatePct":"Envios atrasados","validTrackingRatePct":"Rastreio válido","nonFulfillmentRatePct":"Não cumprimento","chatResponseRatePct":"Resposta do chat","mediatedComplaintRatePct":"Reclamações mediadas"}).filter(([key])=>typeof s.metrics?.[key]==='number').map(([key,label])=>`<tr><td>${esc(label)}</td><td>${num(s.metrics[key])}%</td><td>${esc(s.evidence?.[key]||'—')}</td><td>${dt(s.captured_at)}</td></tr>`)),'Nenhum indicador explícito de reputação capturado.'))
   + card('Campanhas, anúncios Ads, variações e armazéns capturados',table(['Tipo','Identificador','Entidade pai','Indicadores observados','Origem / filtros','Capturado em'],(details||[]).map(s=>`<tr><td>${esc(s.kind)}</td><td>${esc(s.external_id)}${s.label?`<div class="muted small">${esc(s.label)}</div>`:''}</td><td>${esc(s.parent_external_id||'—')}</td><td>${Object.entries(s.metrics||{}).map(([key,value])=>`${esc(key)}: ${esc(value)}`).join('<br>')}</td><td>${esc(s.context?.filtersAndPeriod||'período não informado')}</td><td>${dt(s.captured_at)}</td></tr>`),'Nenhum detalhe com identidade e dados reconhecidos. Abra uma página correspondente do vendedor.')+'<p class="muted small">Dados capturados por entidade; não são somados aos totais da loja.</p>')
   + card('Dados textuais de gráficos',table(['Gráfico','Série','Dimensão','Valor observado','Unidade','Filtros','Capturado em'],(chartPoints||[]).map(p=>`<tr><td>${esc(p.chart_title)}</td><td>${esc(p.series)}</td><td>${esc(p.dimension)}</td><td>${esc(p.raw_text)}</td><td>${esc(p.unit==='UNSPECIFIED'?'Não especificada':p.unit)}</td><td>${esc(p.filter_signature||'—')}</td><td>${dt(p.captured_at)}</td></tr>`),'Nenhuma série textual reconhecida. Gráficos somente visuais não são estimados.')+'<p class="muted small">Pontos observados em tabelas visíveis associadas aos gráficos, sem soma automática aos KPIs.</p>')
@@ -1595,7 +1595,7 @@ async function viewBrowserSync() {
     +table(['Origem','Destino','Observações'],memory.transitions.map(r=>'<tr><td>'+esc(r.from_route)+'</td><td>'+esc(r.to_route)+'</td><td>'+esc(r.observations)+'</td></tr>'),'Nenhuma transição observada.')
     +table(['Rota','Ação observada','Observações'],memory.actions.map(r=>'<tr><td>'+esc(r.route)+'</td><td>'+esc(r.action_kind)+'</td><td>'+esc(r.observations)+'</td></tr>'),'Nenhuma ação interna observada.'));
   const transport = connection.diagnosis;
-  return navigationCard + card('Conexão com a extensão', `
+  return card('Central de varredura autônoma', `<p>Inicie a leitura das lojas cadastradas por aqui. A extensão reutiliza a sessão autenticada, abre o portal quando necessário e grava as páginas reconhecidas no banco. Não troca de conta nem realiza alterações comerciais.</p><div class="actions"><button class="btn primary" data-act="browser-sync-all-now">Varrer todas as lojas ativas</button><button class="btn" data-act="browser-sync-account-now" ${state.accountId?'':'disabled'}>Varrer loja selecionada</button><button class="btn ghost" data-act="browser-sync-refresh">Atualizar progresso</button></div>`) + navigationCard + card('Conexão com a extensão', `
     <p>${connection.error ? esc(connection.error) : connection.connected ? 'A extensão respondeu ao serviço local.' : 'Aguardando sinal da extensão.'}</p>
     <dl>
       <dt>Último sinal</dt><dd>${dt(connection.lastSeenAt)}</dd>
@@ -1614,13 +1614,13 @@ async function viewBrowserSync() {
     <p class="muted small">O perfil define a política de análise. Configure a frequência nas rotinas de coleta, análise e relatório.</p>
   `)
   + card('Solicitar coleta no navegador', `
-    <p class="muted small">O worker recebe a solicitação quando a extensão estiver aberta. Abra as abas de vendedor autenticadas das lojas que deseja coletar.</p>
+    <p class="muted small">A extensão recebe a solicitação mesmo com o painel lateral fechado, enquanto o navegador estiver em execução. Se necessário, abre o portal conhecido; o login e a identidade da loja precisam estar válidos.</p>
     <div class="form-grid">
       <label>Escopo<select id="browser-sync-scope">${Object.entries(SYNC_SCOPES).map(([value, label]) => `<option value="${value}" ${value === 'ACCOUNT' && !state.accountId ? 'disabled' : ''}>${esc(label)}</option>`).join('')}</select></label>
       <label>Recorrência<select id="browser-sync-cadence"><option value="1h">A cada hora</option><option value="6h">A cada 6 horas</option><option value="daily">Diária</option><option value="weekly">Semanal</option><option value="custom">Personalizada</option></select></label>
       <label id="browser-sync-interval-wrap" hidden>Intervalo em minutos<input id="browser-sync-interval" type="number" min="15" max="43200" step="1" value="60"></label>
     </div>
-    <div class="actions"><button class="btn primary" data-act="browser-sync-request">Solicitar agora</button><button class="btn" data-act="browser-sync-schedule">Agendar coleta</button></div>
+    <div class="actions"><button class="btn primary" data-act="browser-sync-request">Iniciar varredura</button><button class="btn" data-act="browser-sync-schedule">Agendar coleta</button></div>
     <p class="muted small">Coleta avançada: selecione uma loja, abra sua lista de anúncios e mantenha a página inicial e os filtros para retomar. Processa até cinco novas páginas por execução, até 50 por lote lógico.</p>
     <button class="btn" data-act="browser-sync-advanced" ${state.accountId?'':'disabled'}>Solicitar coleta avançada de anúncios</button>
   `)
@@ -1657,7 +1657,7 @@ async function showBrowserSyncBatch() {
   const rows = data.accounts.map((row) => `<tr><td>${esc(row.account_id)}</td><td>${esc(row.marketplace)}</td>
     <td>${esc(syncLabel(row.status))}</td><td>${num(row.pages_succeeded)}/${num(row.pages_scanned)}</td><td>${esc(row.error ?? '')}<div class="muted small">${num(row.pendingPages??0)} páginas na fila${row.unsupportedLinks?' · cobertura exige revisão manual':''}${row.stoppedReason?` · ${esc(row.stoppedReason)}`:''}</div></td></tr>`);
   const pages = data.pageRuns.map((row) => `<tr><td>${esc(row.account_id)}</td><td>${num(row.page_no)}${row.spa_page?` · SPA ${num(row.spa_page)}`:''}</td>
-    <td>${esc(row.page_kind)}</td><td>${esc(syncLabel(row.status))}</td><td>${esc(row.error ?? '')}</td></tr>`);
+    <td>${esc(row.page_kind)}<div class="small muted" style="overflow-wrap:anywhere">${esc(row.page_url??'')}</div></td><td>${esc(syncLabel(row.status))}</td><td>${esc(row.error ?? '')}</td></tr>`);
   const content = card(`Progresso do lote · ${esc(syncLabel(data.batch?.status))}`,
     table(['Conta','Marketplace','Estado','Páginas concluídas','Observação'], rows) +
     table(['Conta','Página','Área','Estado','Observação'], pages, 'Nenhuma página registrada.')+`<div class="actions"><button class="btn" data-act="browser-sync-prev-page" ${offset===0?'disabled':''}>Anteriores</button><span>${data.totalPageRuns?offset+1:0}–${Math.min(offset+100,data.totalPageRuns??0)} de ${num(data.totalPageRuns??0)}</span><button class="btn" data-act="browser-sync-next-page" ${offset+100>=(data.totalPageRuns??0)?'disabled':''}>Próximas</button></div>`);
@@ -3827,6 +3827,15 @@ const ACTIONS = {
   'browser-sync-prev-page': async()=>{syncPageOffset=Math.max(0,syncPageOffset-100);await showBrowserSyncBatch();},
   'browser-sync-next-page': async()=>{syncPageOffset+=100;await showBrowserSyncBatch();},
   'browser-sync-refresh': renderView,
+  'browser-sync-all-now': async () => {
+    const result=await api('sync.createAll',{scope:'ALL_ACTIVE_ACCOUNTS',browserRequest:true});
+    selectedSyncBatch=result.batchId;toast('Varredura registrada. Acompanhe as páginas gravadas.');await renderView();
+  },
+  'browser-sync-account-now': async () => {
+    if(!state.accountId)throw Error('Selecione uma loja.');
+    const result=await api('sync.createAll',{scope:'ACCOUNT',accountId:state.accountId,browserRequest:true});
+    selectedSyncBatch=result.batchId;toast('Varredura registrada. Acompanhe as páginas gravadas.');await renderView();
+  },
   'browser-sync-request': async () => {
     const result = await api('sync.createAll', { ...browserSyncScope(), browserRequest: true });
     selectedSyncBatch = result.batchId;
