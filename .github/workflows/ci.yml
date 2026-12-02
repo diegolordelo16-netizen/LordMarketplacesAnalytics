@@ -58,18 +58,6 @@ jobs:
 
       - name: Testes do atualizador de versões
         run: node --test installer/scripts/update-manager.test.mjs
-      - name: Preparar payload validado para atualização
-        run: |
-          mkdir -p update-payload
-          cp -R dist/local-agent dist/native-host dist/extension update-payload/
-          node installer/scripts/update-manager.mjs manifest update-payload "$(node -p "require('./package.json').version")" "$GITHUB_SHA"
-          sha256sum update-payload/update-manifest.json
-      - uses: actions/upload-artifact@v4
-        with:
-          name: MarketplaceIntelligence-validated-update
-          path: update-payload/
-          if-no-files-found: error
-
   vision-cpu:
     name: Lord Vision actual CPU inference
     runs-on: ubuntu-latest
@@ -106,6 +94,19 @@ jobs:
       - run: python -m pip install -r packages/local-agent/vision/requirements.txt
       - name: Build and benchmark bundled Lord Vision worker
         run: python packages/local-agent/vision/build_windows.py
+      - name: Prepare complete Windows update payload with OCR runtime
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path update-payload -Force | Out-Null
+          Copy-Item -Recurse dist/local-agent,dist/native-host,dist/extension update-payload/
+          $version = node -p "require('./package.json').version"
+          node installer/scripts/update-manager.mjs manifest update-payload $version $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MarketplaceIntelligence-validated-update
+          path: update-payload/
+          if-no-files-found: error
       - name: Install Inno Setup
         run: choco install innosetup --no-progress -y
       - name: Package Windows installer
