@@ -5157,3 +5157,12 @@ describe('Director autonomous local scheduler',()=>{
   expect(db.row<{n:number}>("SELECT COUNT(*) n FROM audit_log WHERE account_id=? AND action='DIRECTOR_SCHEDULE_PAUSED'",accountId)?.n).toBe(1);
  });
 });
+
+describe('Director collection scope and receipt boundary',()=>{
+ it('does not claim work for an unrelated user and rejects unknown receipts',async()=>{
+  expect((await call('director.collection.claim',{})).result).toEqual({job:null});
+  expect((await call('director.collection.claim',{},false)).ok).toBe(false);
+  expect((await call('director.collection.finish',{jobId:'123e4567-e89b-42d3-a456-426614174099',status:'NO_DATA'})).ok).toBe(false);
+  expect((await call('director.collection.receipt',{jobId:'123e4567-e89b-42d3-a456-426614174099',accountId:'other',origin:'https://vendedores.mercadolivre.com.br',url:'https://vendedores.mercadolivre.com.br/anuncios',pageKind:'seller_listings',filterSignature:'',captureKey:'a'.repeat(64),methods:['capture.ingest']})).ok).toBe(false);
+ });
+});

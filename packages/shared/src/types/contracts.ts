@@ -60,6 +60,9 @@ export function roleHasPermission(role: AccessRole, permission: Permission): boo
 
 /** Operações que a extensão pode pedir ao serviço local. */
 export const IPC_METHODS = [
+  'director.collection.claim',
+  'director.collection.receipt',
+  'director.collection.finish',
   'director.policy.get',
   'director.policy.set',
   'director.plan.create',

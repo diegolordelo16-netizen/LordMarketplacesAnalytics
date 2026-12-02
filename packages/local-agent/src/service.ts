@@ -56,6 +56,7 @@ import { revenueDrivers } from './growth/revenue-drivers';
 import { growthOpportunity } from './growth/growth-opportunity';
 import { financialOpportunity } from './growth/financial-opportunity';
 import {directorPriority} from './ai/director-priority';
+import {collectionById,collectionAllowed,queueCollection,claimCollection,reviewCollection,captureKeyFor,collectionAnalysisInput,reconcileCollection,collectionIdSchema,collectionFinishSchema,type CollectionRow} from './ai/director-collections';
 import { adsPolicySchema,adsPolicyKey,readAdsPolicy,hourlyBucketsSchema,hourlyStudy,adsIntelligence } from './growth/ads-intelligence';
 import { contentPolicySchema,contentPolicyKey,readContentPolicy,contentIntelligence } from './growth/content-intelligence';
 import { portfolioPolicySchema,portfolioKey,readPortfolio,portfolioMatrix } from './growth/portfolio-matrix';
@@ -134,6 +135,9 @@ type Handler = (payload: unknown, auth: AuthContext | null) => unknown | Promise
  * significa acesso livre: o dispatcher nega por padrão.
  */
 const METHOD_PERMISSION: Record<string, Permission> = {
+  'director.collection.claim': 'execute_task',
+  'director.collection.receipt': 'execute_task',
+  'director.collection.finish': 'execute_task',
   'director.policy.get': 'view_reports',
   'director.policy.set': 'use_gemini_workspace',
   'director.plan.create': 'use_gemini_workspace',
@@ -1879,6 +1883,8 @@ export class LocalService {
       if(!auth||auth.technicalExecutor)throw Error('sessão de usuário necessária');
       const i=z.object({jobId:z.string().uuid(),ownerId:z.string().max(200).optional(),event:z.enum(['START','STATUS','CHECK','OPEN','INSPECT','PLAN_WEB','PLAN_API','PLAN_LOCAL','PLAN_UNKNOWN','DISCLOSURE','CAPTURE','CAPTURE_PENDING','UNKNOWN','BLOCKED','PAUSED','RESUME','STOP','COMPLETE','RETRY','SITE_GRANT','SITE_REVOKE']),origin:z.string().url().max(253).optional(),count:z.number().int().min(0).max(500).optional()}).strict().parse(payload);
       if(i.ownerId&&i.ownerId!==auth.userId)throw Error('responsável pela navegação mudou');
+      const directorJob=collectionById(db,i.jobId);
+      if(directorJob&&!['STATUS','STOP','PAUSED'].includes(i.event)&&(!directorCollectionAllowed(directorJob,auth)||(directorJob.status!=='CLAIMED'&&!(directorJob.status==='RECONCILED'&&['CAPTURE','COMPLETE'].includes(i.event)))))throw Error('coleta Director revogada ou encerrada');
       if(i.origin){const u=new URL(i.origin);if(u.protocol!=='https:'||u.origin!==i.origin||u.port||u.username||u.password)throw Error('origem HTTPS exata necessária');}
       if(this.readEmergency().paused&&!['STATUS','STOP','PAUSED','SITE_REVOKE'].includes(i.event))throw Error('parada de emergência ativa');
       this.audit(auth,'BROWSER_AGENT_'+i.event,'browser_agent',i.jobId,'OK',undefined,{origin:i.origin??null,count:i.count??null});
@@ -6208,6 +6214,7 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
       return { ok: true, mode: i.mode, scope: i.catalogProductId ? 'catalog_product' : i.listingId ? 'listing' : i.accountId ? 'account' : 'all_accounts', catalogProductId: i.catalogProductId ?? null, agents: selected, listingCount: analyses.length, totalMatched: listingRows.length, truncated, limit: requestedLimit,offset,nextOffset:truncated?offset+targets.length:null,analyses };
     });
     this.register('analysis.run',runObservedAnalysis);
+    const directorCollectionAllowed=(row:CollectionRow,auth:AuthContext)=>row.user_id===auth.userId&&!this.readEmergency().paused&&this.permitted(auth,'execute_task')&&this.permitted(auth,'use_gemini_workspace')&&collectionAllowed(db,row);
     const directorActor=(auth:AuthContext|null)=>{
       if(!auth||auth.technicalExecutor)throw Error('sessão de usuário necessária');
       return auth;
@@ -6219,13 +6226,46 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
     this.register('director.plan.get',(payload,auth)=>getDirectorPlan(db,directorActor(auth),directorPlanSchema.parse(payload)));
     this.register('director.plan.step',(payload,auth)=>{
       const actor=auth?.technicalExecutor==='local_scheduler'?auth:directorActor(auth);
-      return executeDirectorStep(db,actor,directorStepSchema.parse(payload),request=>{
+      const input=directorStepSchema.parse(payload);
+      return db.transaction(()=>{
+      const executed=executeDirectorStep(db,actor,input,request=>{
         if(this.readEmergency().paused||!this.permitted(actor,'use_gemini_workspace'))throw Error('execução suspensa ou revogada');
         const records=scopeRecords(db),scope=resolveOperationScope(request.accountId,request.listingId);
         if(request.agents.some(agentKey=>effectiveScope(records,{...scope,agentKey}).rule.denied.includes('AGENT')))throw Error('especialista bloqueado pela política vigente');
         return runObservedAnalysis({mode:'360',...request},actor,true);
       });
+      if(!executed.replayed&&this.permitted(actor,'execute_task')){
+        const step=executed.plan.steps.find(x=>x.id===input.stepId);
+        const result=step?.result as {analyses?:Array<{directorPriority?:{tier:string}}> }|undefined;
+        if(result?.analyses?.[0]?.directorPriority?.tier==='COLLECT_EVIDENCE'){
+          const route=experiences(input.accountId,actor.userId).filter(m=>m.goal==='LISTINGS'&&m.accountId===input.accountId).sort((a,b)=>b.lastAt-a.lastAt).find(m=>{try{const u=new URL(m.url);navigationAccount({accountId:input.accountId,origin:u.origin});return u.protocol==='https:'&&!u.username&&!u.password&&!!db.row('SELECT 1 FROM navigation_memory WHERE account_id=? AND origin=? AND route=? AND page_kind=?',input.accountId,u.origin,u.pathname,'seller_listings');}catch{return false;}});
+          if(route)queueCollection(db,actor.userId,input.accountId,input.planId,input.stepId,route.url,executed.plan.policyRevision);
+        }
+      }
+      return {...executed,plan:getDirectorPlan(db,actor,{accountId:input.accountId,planId:input.planId})};
+      });
     });
+    this.register('director.collection.claim',(payload,auth)=>{z.object({}).strict().parse(payload);const actor=directorActor(auth);return claimCollection(db,actor,row=>directorCollectionAllowed(row,actor));});
+    this.register('director.collection.finish',(payload,auth)=>db.transaction(()=>{const actor=directorActor(auth),i=collectionFinishSchema.parse(payload),row=collectionById(db,i.jobId);if(!row||row.user_id!==actor.userId)throw Error('coleta não pertence ao usuário');reviewCollection(db,actor,row,i.status);return {ok:true,status:collectionById(db,i.jobId)!.status};}));
+    this.register('director.collection.receipt',(payload,auth)=>db.transaction(()=>{
+      const actor=directorActor(auth),i=receiptContext.extend({jobId:z.string().uuid(),pageKind:z.literal('seller_listings')}).strict().parse(payload);
+      const row=collectionById(db,i.jobId);
+      if(!row||row.user_id!==actor.userId||row.account_id!==i.accountId||row.url!==i.url||captureKeyFor(row,i.pageKind,i.filterSignature)!==i.captureKey)throw Error('recibo fora do trabalho Director');
+      if(row.status==='RECONCILED'&&row.capture_key===i.captureKey)return {ok:true,replayed:true,status:row.status};
+      if(row.status!=='CLAIMED'||!directorCollectionAllowed(row,actor)||!row.claimed_at||Date.now()-Date.parse(row.claimed_at)>30*60000)throw Error('coleta não autorizada ou expirada');
+      const receipts=receiptStatus(i);
+      if(!i.methods.includes('capture.ingest')||receipts.some(x=>!x.confirmed||!x.at||x.at<row.claimed_at!))throw Error('recibos novos e completos necessários');
+      const request=collectionAnalysisInput(db,row);
+      const snapshot=db.row<{id:string;captured_at:string;source_class:string;evidence_json:string}>("SELECT id,captured_at,source_class,evidence_json FROM listing_snapshots WHERE account_id=? AND listing_id=? ORDER BY captured_at DESC,id DESC LIMIT 1",i.accountId,request.listingId);
+      const evidence=snapshot?parseJsonObject(snapshot.evidence_json):{};
+      if(!snapshot||snapshot.source_class!=='A_PRIMARY_UI'||snapshot.captured_at<row.claimed_at||evidence.receiptCaptureKey!==i.captureKey||observedWindow(evidence)?.days!==request.days){reviewCollection(db,actor,row,'NO_MATCHING_LISTING_WINDOW');return {ok:true,status:'REVIEW'};}
+      const rules=scopeRecords(db),scope=resolveOperationScope(request.accountId,request.listingId);
+      if(request.agents.some(agentKey=>effectiveScope(rules,{...scope,agentKey}).rule.denied.includes('AGENT')))throw Error('especialista bloqueado');
+      const result=runObservedAnalysis({mode:'360',...request},actor,true);
+      if(!result.ok||result.listingCount!==1)throw Error('reanálise não confirmada');
+      reconcileCollection(db,actor,row,i.captureKey,snapshot.id,result);
+      return {ok:true,status:'RECONCILED',replayed:false};
+    }));
     this.register('director.plan.cancel',(payload,auth)=>cancelDirectorPlan(db,directorActor(auth),directorPlanSchema.extend({confirmed:z.literal(true)}).strict().parse(payload)));
 
     this.register('agent.run', (payload, auth) => {

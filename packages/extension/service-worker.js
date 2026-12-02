@@ -301,7 +301,7 @@ chrome.action.onClicked.addListener(async (tab) => {
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === 'mi.flush') void flushQueue();
-  if (alarm.name === 'mi.heartbeat') void browserAgentTick().catch(()=>{});
+  if (alarm.name === 'mi.heartbeat') void directorBrowserTick().catch(()=>{});
 });
 
 /** Envia um pedido ao host nativo. Lança se o host não estiver instalado. */
@@ -2338,6 +2338,10 @@ async function browserAgentRemember(s,j,p){
  s.memory=[...s.memory.filter(m=>m.url!==p.url||m.accountId!==j.accountId||m.goal!==j.goal||m.filterSignature!==p.filterSignature),{url:p.url,accountId:j.accountId,goal:j.goal,filterSignature:p.filterSignature,hash:p.hash,observations:Math.min(1000000,(previous?.observations??0)+1),changes:(previous?.changes??0)+Number(!!previous&&!same),captured:true,successes:Math.min(100,(same?previous?.successes??0:0)+1),failures:same?previous?.failures??0:0,controls:browserAgentControls(p.controls),...(same&&previous.validatedCategory?{validatedCategory:previous.validatedCategory,validatedAt:previous.validatedAt}:{}),lastAt:Date.now()}].slice(-200);
  if(j.accountId&&browserAgentReceipt({captureKey:p.captureKey,receiptMethods:p.methods},p.captureKey)){
   try{
+   if(j.directorJob&&p.pageKind==='seller_listings'){
+    const outcome=await callService('director.collection.receipt',{jobId:j.id,accountId:j.accountId,origin:new URL(p.url).origin,url:p.url,pageKind:p.pageKind,filterSignature:p.filterSignature,captureKey:p.captureKey,methods:p.methods});
+    if(!outcome?.ok||outcome.result?.ok!==true)throw Error('reconciliação Director pendente');
+   }
    const saved=await callService('navigation.experience.record',{accountId:j.accountId,origin:new URL(p.url).origin,url:p.url,goal:j.goal,filterSignature:p.filterSignature,hash:p.hash,captureKey:p.captureKey,methods:p.methods});
    if(!saved?.ok||saved.result?.ok!==true)browserAgentLog(s,'MEMORY_SYNC_PENDING',new URL(p.url).origin);
   }catch{browserAgentLog(s,'MEMORY_SYNC_PENDING',new URL(p.url).origin);}
@@ -2368,7 +2372,7 @@ async function browserAgentClose(job){
  if(tab&&!tab.active&&(tab.url===job.current||tab.pendingUrl===job.current))await chrome.tabs.remove(job.tabId).catch(()=>{});
  job.tabId=null;
 }
-async function browserAgentCommand(action,input={}){
+async function browserAgentCommand(action,input={},directorJobId=null){
  return browserAgentLock(async()=>{
   const s=await browserAgentLoad();
   if(action==='stop'&&s.job){try{await browserAgentEvent(s.job,'STOP');}catch{browserAgentLog(s,'STOP_LOCAL_OFFLINE');}s.job.status='STOPPED';await browserAgentClose(s.job);browserAgentLog(s,'STOP');await browserAgentSave(s);return {stopped:true};}
@@ -2394,7 +2398,7 @@ async function browserAgentCommand(action,input={}){
    if(input.goal==='CUSTOM'&&!browserAgentWords(custom).length)throw Error('descreva o objetivo personalizado');
    const maxAi=Number.isInteger(input.maxAi)&&input.maxAi>=0&&input.maxAi<=5?input.maxAi:0;
    if(maxAi&&(input.aiWeb===true||input.aiApi===true)&&input.confirmedExternal!==true)throw Error('confirme o planejamento externo');
-   const job={id:crypto.randomUUID(),ownerId:s.ownerId,status:'RUNNING',goal:input.goal,custom,aiWeb:input.aiWeb===true,aiApi:input.aiApi===true,maxAi,aiUsed:0,menus:input.menus===true,explore:input.explore===true,readRoutes:input.readRoutes===true,readTabs:input.readTabs===true,collectTabs:input.collectTabs===true,autoRecover:input.autoRecover===true,maxRetries:Number.isInteger(input.maxRetries)&&input.maxRetries>=1&&input.maxRetries<=5?input.maxRetries:3,maxMenus:Number.isInteger(input.maxMenus)&&input.maxMenus>=1&&input.maxMenus<=20?input.maxMenus:6,discovered:[],accountId,maxPages:input.maxPages,scroll:input.scroll===true,queue:[...new Set(seeds)],seeds:[...new Set(seeds)],seen:[],results:[],current:null,tabId:null,attempts:0,startedAt:Date.now()};
+   const job={id:directorJobId??crypto.randomUUID(),...(directorJobId?{directorJob:true}:{}),ownerId:s.ownerId,status:'RUNNING',goal:input.goal,custom,aiWeb:input.aiWeb===true,aiApi:input.aiApi===true,maxAi,aiUsed:0,menus:input.menus===true,explore:input.explore===true,readRoutes:input.readRoutes===true,readTabs:input.readTabs===true,collectTabs:input.collectTabs===true,autoRecover:input.autoRecover===true,maxRetries:Number.isInteger(input.maxRetries)&&input.maxRetries>=1&&input.maxRetries<=5?input.maxRetries:3,maxMenus:Number.isInteger(input.maxMenus)&&input.maxMenus>=1&&input.maxMenus<=20?input.maxMenus:6,discovered:[],accountId,maxPages:input.maxPages,scroll:input.scroll===true,queue:[...new Set(seeds)],seeds:[...new Set(seeds)],seen:[],results:[],current:null,tabId:null,attempts:0,startedAt:Date.now()};
    await browserAgentEvent(job,'START',undefined,job.queue.length);
    if(accountId)for(const origin of new Set(seeds.map(u=>new URL(u).origin))){
     try{const saved=await callService('navigation.experience.get',{accountId,origin,goal:job.goal});
@@ -2413,6 +2417,24 @@ async function browserAgentCommand(action,input={}){
   else throw Error('comando desconhecido');
   browserAgentLog(s,action);await browserAgentSave(s);return s;
  });
+}
+let directorBrowserBusy=false;
+async function directorBrowserTick(){
+ if(directorBrowserBusy)return;
+ directorBrowserBusy=true;
+ try{
+  await browserAgentTick();
+  const s=await browserAgentLoad();
+  if(s.job?.directorJob&&['COMPLETE','STOPPED','PAUSED'].includes(s.job.status)){
+   try{await callService('director.collection.finish',{jobId:s.job.id,status:s.job.status==='COMPLETE'?'NO_DATA':s.job.status});}catch{}
+  }
+  if(s.job&&['RUNNING','PAUSED'].includes(s.job.status))return;
+  const r=await callService('director.collection.claim',{});
+  const job=r?.ok?r.result?.job:null;if(!job)return;
+  try{
+   await browserAgentCommand('start',{accountId:job.accountId,seeds:[job.url],goal:'LISTINGS',maxPages:1,scroll:true,autoRecover:true,maxRetries:2,confirmed:true},job.id);
+  }catch{await callService('director.collection.finish',{jobId:job.id,status:'PERMISSION_REVOKED'}).catch(()=>{});}
+ }finally{directorBrowserBusy=false;}
 }
 async function browserAgentTick(){
  if(browserAgentTickBusy)return;browserAgentTickBusy=true;
@@ -2583,14 +2605,14 @@ async function browserAgentTick(){
      const captureKey=await browserAgentCaptureKey(j,url,info);
      const checkpoint=async metadata=>{
       if(!browserAgentReceipt(metadata,captureKey)||typeof info.filterSignature!=='string')throw Error('metadados de recibo inválidos');
-      j.pendingReceipt={url,accountId:j.accountId,filterSignature:info.filterSignature,captureKey,methods:metadata.receiptMethods,hash:digest,controls:browserAgentControls(inspected.controls),at:Date.now()};
+      j.pendingReceipt={url,accountId:j.accountId,pageKind:info.pageKind,filterSignature:info.filterSignature,captureKey,methods:metadata.receiptMethods,hash:digest,controls:browserAgentControls(inspected.controls),at:Date.now()};
       if(j.explore===true)j.discovered=[...new Set([...(j.discovered??[]),...(inspected.navigationLinks??[]).map(u=>browserAgentUrl(u,s.sites,true)).filter(Boolean)])].slice(0,2000);
       j.queue=browserAgentPlan([...j.queue,...inspected.links,...(inspected.navigationLinks??[])],s.sites,[...j.seen,url],j.goal,browserAgentMemory(s,j),j.custom,null,j.explore===true?j.discovered:[]);
       for(const seed of j.seeds)if(seed!==url&&!j.seen.includes(seed)&&!j.queue.includes(seed))j.queue.unshift(seed);
       await browserAgentSave(s);
      };
      const result=await captureTab(tab.id,{accountId:j.accountId,url:info.url,pageKind:info.pageKind,filterSignature:info.filterSignature,captureKey,onPrepared:checkpoint});
-     if(result.ok&&browserAgentReceipt(result,captureKey))confirmedReceipt={url,filterSignature:info.filterSignature,captureKey,methods:result.receiptMethods,hash:digest,controls:browserAgentControls(inspected.controls)};
+     if(result.ok&&browserAgentReceipt(result,captureKey))confirmedReceipt={url,pageKind:info.pageKind,filterSignature:info.filterSignature,captureKey,methods:result.receiptMethods,hash:digest,controls:browserAgentControls(inspected.controls)};
      state=result.ok?'CAPTURED':result.queued?'CAPTURE_PENDING':'NO_DATA';
      if(result.ok&&Array.isArray(result.visual?.visualRoutes))visualRoutes=result.visual.visualRoutes.filter(u=>browserAgentUrl(u,s.sites,true)).slice(0,50);
      await browserAgentEvent(j,result.ok?'CAPTURE':result.queued?'CAPTURE_PENDING':'UNKNOWN',origin);
