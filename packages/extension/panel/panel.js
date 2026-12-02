@@ -118,7 +118,7 @@ async function toggleVision(){
  const out=$('vision-config-status'),r=await call('vision.context');
  if(!r?.ok){out.textContent=r?.error?.message||'Confirme a loja no dashboard.';return;}
  const {accountId,origin,config}=r.result;
- if(!confirm(config.enabled?'Desativar diagnóstico visual para esta loja?':'Ativar diagnóstico visual para esta loja? Configure o Gemini automático abaixo.'))return;
+ if(!confirm(config.enabled?'Desativar diagnóstico visual para esta loja?':'Ativar diagnóstico visual nesta loja? O OCR local usa a imagem da aba ativa, sem envio externo. O Gemini exige autorização separada.'))return;
  const saved=await call('capture.vision.set',{accountId,origin,expectedRevision:config.revision,enabled:!config.enabled,confirmed:true});
  void refreshVisionSettings();
  out.textContent=saved?.ok?(saved.result.enabled?'Ativado para a loja.':'Desativado.'):(saved?.error?.message||'Falha.');

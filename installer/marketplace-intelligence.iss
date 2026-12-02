@@ -9,10 +9,10 @@
 ; Depois de instalar, registra o host nativo no HKCU (Chrome e Edge) apontando
 ; para o manifesto que autoriza a origem da extensão.
 ;
-; Compilar: ISCC.exe installer/marketplace-intelligence.iss /DAppVersion=4.0.10
+; Compilar: ISCC.exe installer/marketplace-intelligence.iss /DAppVersion=4.1.0
 
 #ifndef AppVersion
-  #define AppVersion "4.0.10"
+  #define AppVersion "4.1.0"
 #endif
 #ifndef ExtensionId
   ; ID de desenvolvimento: o instalador grava o ID informado no build.
@@ -60,6 +60,7 @@ Name: "autostart"; Description: "Iniciar o serviço local ao entrar no Windows";
 Source: "{#SourceRoot}\tools\node.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; Serviço local
 Source: "{#SourceRoot}\dist\local-agent\main.js"; DestDir: "{app}\local-agent"; Flags: ignoreversion
+Source: "{#SourceRoot}\dist\local-agent\vision\lord-ocr\*"; DestDir: "{app}\local-agent\vision\lord-ocr"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 Source: "{#SourceRoot}\dist\local-agent\package.json"; DestDir: "{app}\local-agent"; Flags: ignoreversion
 Source: "{#SourceRoot}\dist\local-agent\openseo-mcp.mjs"; DestDir: "{app}\local-agent"; Flags: ignoreversion
 Source: "{#SourceRoot}\dist\local-agent\third-party\open-seo\LICENSE"; DestDir: "{app}\local-agent\third-party\open-seo"; Flags: ignoreversion

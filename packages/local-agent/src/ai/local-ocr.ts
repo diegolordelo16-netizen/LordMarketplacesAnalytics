@@ -1,0 +1,62 @@
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { z } from 'zod';
+import { validateVisionScreenshot } from './vision-image';
+
+const point=z.tuple([z.number().finite().min(0).max(1),z.number().finite().min(0).max(1)]);
+export const localOcrOutput=z.object({
+  engine:z.literal('rapidocr-paddle-v5-latin'),
+  width:z.number().int().min(1).max(1280),height:z.number().int().min(1).max(1280),
+  elapsedMs:z.number().int().min(0).max(120000),
+  lines:z.array(z.object({text:z.string().min(1).max(500),confidence:z.number().finite().min(0).max(1),box:z.tuple([point,point,point,point])}).strict()).max(300)
+}).strict();
+export type LocalOcrResult=z.infer<typeof localOcrOutput>;
+
+export function localOcrExecutable(){
+  return join(__dirname,'vision','lord-ocr','lord-ocr.exe');
+}
+export function localOcrAvailable(){
+  return process.platform==='win32'&&existsSync(localOcrExecutable());
+}
+let running=false;
+export async function recognizeLocalPng(base64:string):Promise<LocalOcrResult>{
+  if(!localOcrAvailable())throw Error('OCR local não instalado');
+  if(running)throw Error('OCR local ocupado');
+  const png=Buffer.from(validateVisionScreenshot(base64),'base64');
+  running=true;
+  try{
+    return await new Promise<LocalOcrResult>((resolve,reject)=>{
+      const child=spawn(localOcrExecutable(),[],{windowsHide:true,shell:false,stdio:['pipe','pipe','ignore']});
+      let output=Buffer.alloc(0),settled=false;
+      const finish=(error?:Error,result?:LocalOcrResult)=>{
+        if(settled)return;settled=true;clearTimeout(timer);
+        if(error){child.kill();reject(error);}else resolve(result!);
+      };
+      const timer=setTimeout(()=>finish(Error('OCR local excedeu o tempo limite')),45000);
+      child.stdout.on('data',(chunk:Buffer)=>{
+        if(output.length+chunk.length>524288){finish(Error('resposta OCR excedeu o limite'));return;}
+        output=Buffer.concat([output,chunk]);
+      });
+      child.on('error',()=>finish(Error('motor OCR indisponível')));
+      child.stdin.on('error',()=>finish(Error('entrada OCR recusada')));
+      child.on('close',code=>{
+        if(code!==0){finish(Error('OCR local falhou'));return;}
+        try{const parsed=localOcrOutput.parse(JSON.parse(output.toString('utf8')));
+          if(parsed.width!==png.readUInt32BE(16)||parsed.height!==png.readUInt32BE(20))throw Error();
+          finish(undefined,parsed);
+        }catch{finish(Error('resposta OCR inválida'));}
+      });
+      child.stdin.end(png);
+    });
+  }finally{running=false;}
+}
+
+// Recognized labels are hints for verified DOM readers, never financial facts or executable commands.
+export function classifyLocalOcr(result:LocalOcrResult){
+  const lines=result.lines.filter(l=>l.confidence>=0.80).map(l=>l.text.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase());
+  const groups=[/\b(?:sku|codigo|anuncio|produto|listing|product)\b/,/\b(?:preco|price)\b/,/\b(?:estoque|stock|quantidade|quantity)\b/,/\b(?:vendas|sales|pedidos|orders)\b/];
+  const labels=groups.filter(re=>lines.some(t=>re.test(t))).length;
+  const currency=lines.some(t=>/r\$\s*\d[\d.]*,\d{2}/.test(t));
+  return {lineCount:result.lines.length,highConfidenceLines:lines.length,labels,candidate:labels>=3&&currency?'TABLE_LAYOUT_CHANGED' as const:null};
+}

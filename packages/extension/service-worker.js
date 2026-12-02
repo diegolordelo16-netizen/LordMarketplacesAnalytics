@@ -1681,7 +1681,7 @@ async function prepareVisualFallback(tabId, requireActive=true){
     const ctx=await visualContext(tabId,requireActive),payload={accountId:ctx.accountId,origin:ctx.origin,pageKind:ctx.pageKind,layoutHash:ctx.layoutHash};
     const cfg=await callService('capture.vision.lookup',payload);
     if(!cfg?.ok||!cfg.result?.enabled)return null;
-    return {...ctx,diagnosis:cfg.result.diagnosis,automatic:cfg.result.automatic===true,apiFallback:cfg.result.apiFallback===true,screenshotAutomatic:cfg.result.screenshotAutomatic===true,revision:cfg.result.revision,rule:cfg.result.rule??null};
+    return {...ctx,diagnosis:cfg.result.diagnosis,automatic:cfg.result.automatic===true,apiFallback:cfg.result.apiFallback===true,screenshotAutomatic:cfg.result.screenshotAutomatic===true,localOcr:cfg.result.localOcr===true,revision:cfg.result.revision,rule:cfg.result.rule??null};
   }catch{return null;}
 }
 // Only our newly opened Gemini tab, never an existing conversation. No account data,
@@ -1740,7 +1740,7 @@ async function geminiWebRead(){
  return typeof text==='string'?text.slice(0,200):null;
 }
 async function automaticVisualDiagnosis(ctx){
- if(!ctx||(!ctx.automatic&&!ctx.apiFallback)||ctx.diagnosis||visionRunning)return ctx;
+ if(!ctx||(!ctx.localOcr&&!ctx.automatic&&!ctx.apiFallback)||ctx.diagnosis||visionRunning)return ctx;
  visionRunning=true;let tabId=null,sent=false,image=null;
  const payload={accountId:ctx.accountId,origin:ctx.origin,pageKind:ctx.pageKind,layoutHash:ctx.layoutHash};
  const pendingKey='mi.vision.pending:'+JSON.stringify([ctx.accountId,ctx.origin,ctx.pageKind,ctx.layoutHash]);
@@ -1749,6 +1749,21 @@ async function automaticVisualDiagnosis(ctx){
   return sameVisionContext(ctx,current);
  };
  try{
+  // Local OCR is permitted by enabled visual diagnosis; external image sharing is independent.
+  // Never pass locally captured pixels to Gemini unless the user separately opted in.
+  if(ctx.localOcr){
+   try{
+    const localImage=await automaticDiagnosisImage({...ctx,screenshotAutomatic:true});
+    if(localImage&&await sourceUnchanged()){
+     const local=await callHttp('capture.vision.local',{...payload,screenshotPng:localImage.base64,expectedRevision:ctx.revision},50000);
+     const result=local?.result;
+     if(!await sourceUnchanged())return {...ctx,automaticResult:'Página alterada durante OCR local.'};
+     if(local?.ok&&result?.ok&&result.diagnosis==='TABLE_LAYOUT_CHANGED')return {...ctx,diagnosis:result.diagnosis,automaticResult:'OCR local PaddleOCR/RapidOCR: leitores locais serão verificados.'};
+     if(!ctx.automatic&&!ctx.apiFallback)return {...ctx,automaticResult:local?.ok&&result?.ok?'OCR local concluído sem estratégia validável.':'OCR local indisponível.'};
+    }
+   }catch{if(!ctx.automatic&&!ctx.apiFallback)return {...ctx,automaticResult:'OCR local indisponível.'};}
+   if(!ctx.automatic&&!ctx.apiFallback)return {...ctx,automaticResult:'Imagem local indisponível.'};
+  }
   const pending=(await chrome.storage.local.get(pendingKey))[pendingKey];
   if(pending&&Date.now()-pending.at<86400000)return {...ctx,automaticResult:'Consulta anterior sem resultado confirmado. Revise a aba Gemini; nenhum reenvio automático por 24 horas.'};
   // Capture before opening Gemini. A background marketplace tab is never activated for a screenshot.
