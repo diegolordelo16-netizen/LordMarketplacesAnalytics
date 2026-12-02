@@ -57,10 +57,11 @@ try{
  const sellerOrigin='https://vendedores.mercadolivre.com.br';
  await context.route(sellerOrigin+'/**',async route=>{
    const pathname=new URL(route.request().url()).pathname;
+   if(pathname==='/anuncios'){await route.fulfill({status:302,headers:{location:sellerOrigin+'/resumo'}});return;}
    const sales=pathname==='/vendas';
    const body=sales
      ? '<main><h1>Vendas</h1><div><span>Pedidos confirmados</span><strong>7</strong></div></main>'
-     : '<main><h1>Resumo</h1><div id="metrics"></div><a href="/vendas">Vendas</a></main><script>setTimeout(()=>{document.querySelector("#metrics").innerHTML=\'<section><h3>Vendas brutas</h3><div><strong>R$ 14.321</strong><span>▲ 42%</span></div><p>Últimos 7 dias</p></section>\';},2200)</script>';
+     : '<main><h1>Resumo</h1><div id="metrics"></div><nav><button type="button" data-route="/vendas">Vendas</button></nav></main><script>setTimeout(()=>{document.querySelector("#metrics").innerHTML=\'<section><h3>Vendas brutas</h3><div><strong>R$ 14.321</strong><span>▲ 42%</span></div><p>Últimos 7 dias</p></section>\';},2200)</script>';
    await route.fulfill({status:200,contentType:'text/html',body:'<!doctype html><html lang="pt-BR"><head><meta charset="UTF-8"></head><body><header><button data-testid="user-name">Loja CI Autônoma</button></header>'+body+'</body></html>'});
  });
  const seller=await context.newPage();
@@ -82,6 +83,36 @@ try{
    assert.ok(runs.length>=2,'Successful navigation must persist actual records');
  }finally{db.close();}
  await seller.close();
+ // The actual dashboard button must queue a second scan without a seller tab.
+ const dashboard=await context.newPage();
+ await dashboard.goto(origin+'/app');
+ await dashboard.locator('.workspace-directory').waitFor();
+ await dashboard.keyboard.press('Control+k');
+ await dashboard.locator('#nav-search').fill('extensao');
+ await dashboard.locator('#nav-result-items [data-view=browserSync]').click();
+ const queued=dashboard.waitForResponse(r=>r.url().endsWith('/api/ipc')&&r.request().postDataJSON()?.method==='sync.createAll');
+ await dashboard.locator('[data-act=browser-sync-all-now]').click();
+ const request=await (await queued).json();
+ assert.equal(request.ok,true,JSON.stringify(request.error??request));
+ const batchId=request.result.batchId;
+ // Trigger the actual alarm handler's routine without waiting a full minute.
+ await context.serviceWorkers()[0].evaluate(()=>processScheduledSyncs());
+ const resultDb=new DatabaseSync(join(data,'marketplace-intelligence.db'),{readOnly:true});
+ try{
+   let result;
+   for(let i=0;i<120;i++){
+     result=resultDb.prepare('SELECT status,pages_succeeded FROM sync_batch_accounts WHERE batch_id=? AND account_id=?').get(batchId,outcome.accountId);
+     if(['COMPLETED','PARTIAL','FAILED','SKIPPED'].includes(result?.status))break;
+     await sleep(500);
+   }
+   assert.equal(result?.status,'COMPLETED',JSON.stringify(result));
+   assert.equal(result.pages_succeeded,2);
+   const runs=resultDb.prepare('SELECT page_url,status FROM sync_batch_page_runs WHERE batch_id=? AND account_id=?').all(batchId,outcome.accountId);
+   assert.equal(runs.length,2);
+   assert.ok(runs.every(r=>r.status==='COMPLETED'&&r.page_url.startsWith(sellerOrigin+'/')));
+ }finally{resultDb.close();}
+ await dashboard.close();
+ console.log('DASHBOARD_AUTONOMOUS_SCAN_EVIDENCE dashboard action, queued request, automatic portal opening, menu route discovery and two persisted page runs PASS');
  console.log('AUTONOMOUS_CAPTURE_EVIDENCE actual extension DOM, delayed seller summary, navigation, IPC and persisted SQLite rows PASS');
  // Do not place credentials in the screenshot artifact.
  await page.locator('#manual-token').fill('');
