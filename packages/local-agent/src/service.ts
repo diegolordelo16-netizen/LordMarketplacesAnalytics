@@ -3270,8 +3270,9 @@ export class LocalService {
     // ------------------------------------------------------------ concorrência
     this.register('competitor.upsert', (payload, auth) => {
       const i = z
-        .object({ accountId: z.string(), marketplace: z.string(), name: z.string(), handle: z.string().optional(), groupKind: z.enum(['EQUIVALENT', 'SUBSTITUTE', 'BRAND', 'SELLER', 'CATEGORY']) })
+        .object({ accountId: z.string().min(1), marketplace: z.string().trim().min(1).max(80), name: z.string().trim().min(1).max(300), handle: z.string().trim().max(300).optional(), groupKind: z.enum(['EQUIVALENT', 'SUBSTITUTE', 'BRAND', 'SELLER', 'CATEGORY']) })
         .parse(payload);
+      if(!db.row('SELECT id FROM accounts WHERE id=? AND is_active=1',i.accountId))throw Error('conta ativa não encontrada');
       const id = randomUUID();
       db.db
         .prepare('INSERT INTO competitors (id, account_id, marketplace, name, handle, group_kind, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
@@ -3286,7 +3287,8 @@ export class LocalService {
     });
 
     this.register('competitor.timeline', (payload) => {
-      const i = z.object({ competitorId: z.string(), limit: z.number().int().min(1).max(500).default(100) }).parse(payload);
+      const i = z.object({ competitorId: z.string().min(1), accountId:z.string().min(1).optional(), limit: z.number().int().min(1).max(500).default(100) }).strict().parse(payload);
+      if(i.accountId&&!db.row('SELECT id FROM competitors WHERE id=? AND account_id=?',i.competitorId,i.accountId))throw Error('concorrente não pertence à conta selecionada');
       return db.rows<Record<string, unknown>>('SELECT * FROM competitor_events WHERE competitor_id = ? ORDER BY detected_at DESC LIMIT ?', i.competitorId, i.limit);
     });
 
@@ -5963,10 +5965,11 @@ export class LocalService {
       this.audit(auth,'TASK_VERIFY_SAVED','task_item',i.itemId,status,i.note);return {ok:true,id,status,verified:status==='VERIFIED',remoteSaveConfirmed:status==='VERIFIED',note:'evidência enviada pelo verificador da página; não implica que o serviço tenha clicado em salvar'};
     });
     this.register('task.rollbackPlan', (payload) => {
-      const i=z.object({taskId:z.string(),itemId:z.string().optional()}).parse(payload ?? {});
-      const task=db.row<{id:string;mode:string;status:string}>('SELECT id,mode,status FROM tasks WHERE id=?',i.taskId);if(!task)throw new Error('tarefa não encontrada');
-      if(i.itemId && !db.row('SELECT id FROM task_items WHERE id=? AND task_id=?',i.itemId,i.taskId))throw new Error('item não pertence à tarefa');
-      const items=db.rows<Record<string,unknown>>(`SELECT ti.id,ti.listing_id,ti.status,cs.id change_set_id,cs.field,cs.before_text,cs.after_text,cs.rolled_back_at FROM task_items ti LEFT JOIN change_sets cs ON cs.task_id=ti.task_id AND cs.listing_id=ti.listing_id WHERE ti.task_id=? AND (? IS NULL OR ti.id=?) ORDER BY ti.order_index,cs.applied_at DESC`,i.taskId,i.itemId ?? null,i.itemId ?? null);
+      const i=z.object({taskId:z.string().min(1),itemId:z.string().optional(),accountId:z.string().min(1).optional()}).strict().parse(payload ?? {});
+      const scope=i.accountId??null;
+      const task=db.row<{id:string;mode:string;status:string}>('SELECT id,mode,status FROM tasks WHERE id=? AND (? IS NULL OR EXISTS (SELECT 1 FROM task_items WHERE task_id=tasks.id AND account_id=?))',i.taskId,scope,scope);if(!task)throw new Error('tarefa não encontrada na conta');
+      if(i.itemId && !db.row('SELECT id FROM task_items WHERE id=? AND task_id=? AND (? IS NULL OR account_id=?)',i.itemId,i.taskId,scope,scope))throw new Error('item não pertence à tarefa na conta');
+      const items=db.rows<Record<string,unknown>>(`SELECT ti.id,ti.listing_id,ti.status,cs.id change_set_id,cs.field,cs.before_text,cs.after_text,cs.rolled_back_at FROM task_items ti LEFT JOIN change_sets cs ON cs.task_id=ti.task_id AND cs.listing_id=ti.listing_id AND cs.account_id=ti.account_id WHERE ti.task_id=? AND (? IS NULL OR ti.id=?) AND (? IS NULL OR ti.account_id=?) ORDER BY ti.order_index,cs.applied_at DESC`,i.taskId,i.itemId ?? null,i.itemId ?? null,scope,scope);
       return {taskId:i.taskId,mode:task.mode,items,execution:'PLAN_ONLY',requiresManualApproval:true,warning:'reversão remota só será possível quando o adapter comprovar suporte; nenhum anúncio foi alterado'};
     });
 

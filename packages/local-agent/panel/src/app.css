@@ -737,3 +737,5 @@ tbody tr:hover { background: var(--surface-2); }
 
 /* Chromium screenshot review: keep the page title on its own mobile row. */
 @media(max-width:680px){.topbar{display:grid;grid-template-columns:minmax(0,1fr);justify-items:stretch;align-items:start}.lord-page-heading{width:auto;min-width:0}.lord-page-heading h1{overflow-wrap:normal;word-break:normal}.lord-breadcrumb{white-space:normal}.topbar-right{width:auto;min-width:0;justify-content:space-between}.topbar-right .account{flex:1 1 120px;align-items:flex-start}.topbar-right .account select{width:100%;max-width:100%}.lord-focus-toggle{flex:none}.lord-pulse-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr))}}
+
+.lord-plan-preview{padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--surface-2)}.lord-plan-preview h3{margin-top:0}.lord-plan-preview td{max-width:340px;white-space:pre-wrap;overflow-wrap:anywhere}

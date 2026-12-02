@@ -712,6 +712,7 @@ async function viewCompetition() {
   if (generation === viewRenderSequence && accountId === state.accountId) state.ownProductId = ownProductId;
   const s = stats || {};
   const rules = s.learningRules || [];
+  const legacy=accountId?await api('competitor.list',{accountId}).catch(error=>({error:error.message})):null;
 
   return card('Meu produto', `
     <div class="form-grid">
@@ -773,7 +774,12 @@ async function viewCompetition() {
         <td>${badge(r.direction, r.direction === 'PREFERIR' ? 'ok' : 'bad')}</td>
         <td>${num(r.support)}</td><td>${num(r.counter_support)}</td><td>${num(r.weight, 2)}</td></tr>`),
       'Nenhuma regra ainda — são derivadas de 2+ decisões no mesmo sentido.')}
-    <p class="muted small">Isto não é um modelo treinado: são regras com suporte e contraprova, aplicadas na próxima busca.</p>`);
+    <p class="muted small">Isto não é um modelo treinado: são regras com suporte e contraprova, aplicadas na próxima busca.</p>`)
+  + card('Cadastro e histórico de concorrentes',accountId?`<p class="muted small">Cadastro por marca, vendedor, categoria ou produto. Não equivale à aprovação de um anúncio correspondente nem inicia coleta automática.</p>
+    <div class="form-grid" id="lord-competitor-register" data-account="${esc(accountId)}"><label>Nome<input id="lord-competitor-name" maxlength="300"></label><label>Identificador público (opcional)<input id="lord-competitor-handle" maxlength="300"></label><label>Marketplace<select id="lord-competitor-marketplace"><option value="mercado_livre">Mercado Livre</option><option value="shopee">Shopee</option><option value="amazon">Amazon</option><option value="tiktok_shop">TikTok Shop</option></select></label><label>Grupo<select id="lord-competitor-kind"><option value="BRAND">Marca</option><option value="SELLER">Vendedor</option><option value="CATEGORY">Categoria</option><option value="EQUIVALENT">Equivalente</option><option value="SUBSTITUTE">Substituto</option></select></label></div>
+    <div class="actions"><button class="btn primary" data-act="lord-competitor-add">Cadastrar concorrente</button></div>
+    ${Array.isArray(legacy)?table(['Nome','Marketplace','Grupo','Histórico'],legacy.map(row=>`<tr><td>${esc(row.name)}</td><td>${esc(row.marketplace)}</td><td>${esc(row.group_kind)}</td><td><button class="btn tiny" data-act="lord-competitor-history" data-id="${esc(row.id)}" data-account="${esc(accountId)}">Ver histórico</button></td></tr>`),'Nenhum cadastro nesta conta.'):`<p role="status">${esc(legacy?.error||'Consulta indisponível')}</p>`}
+    <div id="lord-competitor-history" class="out" aria-live="polite"></div>`:'<p>Selecione uma conta ativa.</p>');
 }
 
 let relationsRequestSequence = 0;
@@ -942,7 +948,7 @@ async function viewObservedLearning(){
  return card('Aprendizado observacional por loja','<p>Resultados informados e medidos; não demonstram causalidade nem autorizam alterações. Quando habilitado, o Director suspende a sugestão final se houver histórico desfavorável suficiente da mesma ação.</p><div id="learning-editor" data-account="'+esc(accountId)+'" data-revision="'+esc(config.revision||'')+'"><label><input id="learning-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar aprendizado observacional</label><div class="form-grid">'+LEARNING_FIELDS.map(([k,t])=>'<label>'+esc(t)+'<input type="number" id="learning-'+k+'" value="'+esc(p[k])+'"></label>').join('')+'</div>'+LEARNING_SOURCES.map(s=>'<label><input type="checkbox" data-learning-source="'+s+'" '+(p.sources.includes(s)?'checked':'')+'> '+esc(s)+'</label>').join('')+'<button class="btn" data-act="learning-save">Salvar política</button></div><p>Estado: '+esc(report.status)+' · Grupos: '+num(report.totalGroups)+' · Observações excluídas: '+num(report.excluded)+'</p>'+table(['Agente','Estratégia','Observações','Positivas','Desfavoráveis','% observado','Classificação'],report.groups.map(g=>'<tr><td>'+esc(g.agentKey)+'</td><td>'+esc(g.action)+'</td><td>'+num(g.observations)+'</td><td>'+num(g.successes)+'</td><td>'+num(g.failures)+'</td><td>'+num(g.observedSuccessPct,1)+'%</td><td>'+esc(g.status)+'</td></tr>'),'Sem observações elegíveis.')+'<p class="muted small">Até 100 grupos exibidos. Último feedback por recomendação; amostras não somadas. Taxa observada não é probabilidade de sucesso.</p>');
 }
 function applyAgentActionPermissions(host) {
-  const actions={'agent-run':'analysis.run','agent-all':'analysis.run','analysis-run':'analysis.run','debate':'agent.workspace.ask','agent-feedback':'agent.feedback','agent-feedback-implemented':'agent.feedback'};
+  const actions={'agent-run':'analysis.run','agent-all':'analysis.run','analysis-run':'analysis.run','debate':'agent.workspace.ask','agent-feedback':'agent.feedback','agent-feedback-implemented':'agent.feedback','lord-rollback-preview':'task.rollbackPlan','lord-competitor-add':'competitor.upsert','lord-competitor-history':'competitor.timeline','task-add':'task.create','task-create-filtered':'task.createByFilter','task-run':'task.runNow','task-approve-publish':'task.approvePublish','task-rollback':'task.rollbackPrepare','task-recover-draft':'task.recoverDraft','task-pause':'task.pause','task-resume':'task.resume','task-skip':'task.skipItem','task-cancel':'task.cancel'};
   for(const button of host.querySelectorAll('[data-act]')){
     const method=actions[button.dataset.act];
     if(!method||!Array.isArray(state.allowedMethods)||state.allowedMethods.includes(method))continue;
@@ -1052,7 +1058,7 @@ function agentContext(){
 async function viewTasks() {
   const taskResult = await api('task.list', { accountId: state.accountId || undefined });
   const tasks = Array.isArray(taskResult) ? taskResult : (taskResult?.tasks || []);
-  return card('Controles da fila', `<div class="actions"><button class="btn" data-act="task-refresh">Atualizar progresso</button></div>`) + card('Criar tarefa', `
+  return card('Controles da fila', `<div class="actions"><button class="btn" data-act="task-refresh">Atualizar progresso</button></div><div id="lord-rollback-preview" class="out" aria-live="polite"></div>`) + card('Criar tarefa', `
     <div class="form-grid">
       <label>Nome <input id="tk-name" placeholder="Revisar títulos dos 10 anúncios"></label>
       <label>Tipo <select id="tk-type">
@@ -1097,6 +1103,7 @@ async function viewTasks() {
       <td>
         <button class="btn tiny" data-act="task-run" data-id="${t.id}" ${['PENDING','SCHEDULED','PAUSED','FAILED','WAITING_BROWSER'].includes(t.status) && t.mode === 'DRAFT' ? '' : 'disabled'}>Executar rascunho</button>
         <button class="btn tiny primary" data-act="task-approve-publish" data-id="${t.id}" data-count="${t.items_count}" ${canApprove ? '' : 'disabled'}>Autorizar publicação</button>
+        <button class="btn tiny ghost" data-act="lord-rollback-preview" data-id="${esc(t.id)}" data-account="${esc(state.accountId)}" ${state.accountId?'':'disabled'}>Visualizar plano de reversão</button>
         ${published.map((approval) => `<button class="btn tiny ghost" data-act="task-rollback" data-id="${approval.id}">Preparar rollback</button>`).join('')}
         ${(t.items || []).filter((item) => item.status === 'PROCESSING').map((item) => `<button class="btn tiny" data-act="task-recover-draft" data-id="${esc(item.id)}" data-account-id="${esc(item.account_id)}">Recuperar rascunho ${esc(item.external_id)}</button>`).join('')}
         <button class="btn tiny" data-act="task-pause" data-id="${t.id}" ${['RUNNING','WAITING_BROWSER','PENDING','SCHEDULED'].includes(t.status) ? '' : 'disabled'}>Pausar</button>
@@ -2669,7 +2676,7 @@ async function renderView() {
       }
     }
     initializeTables(host);
-    if (selectedView === 'agents') applyAgentActionPermissions(host);
+    if (['agents','tasks','competition'].includes(selectedView)) applyAgentActionPermissions(host);
     if (state.view === 'competition') await loadRelations();
     if (state.view === 'browserSync') await showBrowserSyncBatch();
     return isCurrent();
@@ -2786,6 +2793,40 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'lord-competitor-add':async()=>{
+    const root=$('#lord-competitor-register'),accountId=state.accountId;
+    if(!accountId||root?.dataset.account!==accountId)throw Error('Selecione a conta correta');
+    const name=$('#lord-competitor-name').value.trim(),handle=$('#lord-competitor-handle').value.trim();
+    if(!name)throw Error('Informe o nome');
+    const result=await api('competitor.upsert',{accountId,name,...(handle?{handle}:{}),marketplace:$('#lord-competitor-marketplace').value,groupKind:$('#lord-competitor-kind').value});
+    if(result?.ok&&state.accountId===accountId&&state.view==='competition'){toast('Concorrente cadastrado localmente.');await renderView();}
+  },
+  'lord-competitor-history':async d=>{
+    const host=$('#lord-competitor-history'),generation=viewRenderSequence,accountId=state.accountId;
+    if(!accountId||d.account!==accountId||!host)throw Error('Conta alterada');
+    const sequence=String((Number(host.dataset.sequence)||0)+1);host.dataset.sequence=sequence;
+    host.textContent='Consultando histórico…';
+    try{
+      const rows=await api('competitor.timeline',{accountId,competitorId:d.id,limit:100});
+      if(generation!==viewRenderSequence||accountId!==state.accountId||!host.isConnected||host.dataset.sequence!==sequence)return;
+      host.innerHTML=Array.isArray(rows)?table(['Data','Evento','Origem','Hipótese de impacto'],rows.map(row=>`<tr><td>${dt(row.detected_at)}</td><td>${esc(row.kind)}</td><td>${esc(row.source_class)}</td><td>${esc(row.impact_hypothesis||'—')}</td></tr>`),'Nenhum evento registrado para este concorrente.'):'<p>Histórico indisponível.</p>';
+      initializeTables(host);
+    }catch(error){if(host.isConnected&&host.dataset.sequence===sequence&&generation===viewRenderSequence)host.textContent='Falha na consulta: '+error.message;}
+  },
+  'lord-rollback-preview':async d=>{
+    const host=$('#lord-rollback-preview'),generation=viewRenderSequence,accountId=state.accountId;
+    if(!accountId||d.account!==accountId||!host)throw Error('Selecione a conta correta');
+    const sequence=String((Number(host.dataset.sequence)||0)+1);host.dataset.sequence=sequence;
+    host.textContent='Consultando plano…';
+    try{
+      const result=await api('task.rollbackPlan',{taskId:d.id,accountId});
+      if(generation!==viewRenderSequence||accountId!==state.accountId||!host.isConnected||host.dataset.sequence!==sequence)return;
+      if(result?.execution!=='PLAN_ONLY'||!Array.isArray(result.items))throw Error('Plano indisponível');
+      const rows=result.items.filter(row=>row.change_set_id);
+      host.innerHTML=`<section class="lord-plan-preview"><h3>Plano de reversão — somente leitura</h3><p class="muted small">${esc(result.warning)}</p>${table(['Anúncio','Campo','Antes','Depois','Revertido em'],rows.map(row=>`<tr><td>${esc(row.listing_id)}</td><td>${esc(row.field)}</td><td>${esc(row.before_text??'—')}</td><td>${esc(row.after_text??'—')}</td><td>${dt(row.rolled_back_at)}</td></tr>`),'Nenhuma alteração registrada para esta tarefa na conta.')}</section>`;
+      initializeTables(host);host.scrollIntoView({block:'nearest'});
+    }catch(error){if(host.isConnected&&host.dataset.sequence===sequence&&generation===viewRenderSequence)host.textContent='Falha na consulta: '+error.message;}
+  },
   'history-export':()=>{
     const metric=state.historyMetric||'gmvCents',config=historyMetricConfig();
     if(!Object.hasOwn(config,metric))throw Error('Métrica inválida');

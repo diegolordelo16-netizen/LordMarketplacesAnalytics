@@ -436,3 +436,23 @@ Base da auditoria: `f24094eac13b7c6bc0307be7830fcf0b6e3f7d4e` com alterações d
 | `voc.items` | view_reports | 859 | — | — | — |
 | `voc.overview` | view_reports | 859 | — | — | — |
 | `voc.topics` | view_reports | 859 | — | — | — |
+
+## Revisão funcional das lacunas — incremento 9
+
+O método `auth.logout` foi localizado no servidor HTTP, no fluxo de rotação de sessão; não deve virar uma ação avulsa que recupere automaticamente a mesma sessão. Das quinze lacunas restantes:
+
+| Método | Classificação e decisão |
+|---|---|
+| agent.debate | Substituído no painel por agent.workspace.ask, com contexto local, consentimento externo e histórico. |
+| agent.run | Simulação explícita de entrada declarada; execução comercial real usa analysis.run. Não apresentar simulação como resultado real. |
+| autoupgrade.apply / autoupgrade.rollback | Bloqueios intencionais do backend; atualização e reversão via instalador validado. |
+| competitor.alerts | Leitura de alerts coberta por alerts.list, que acrescenta filtros. |
+| competitor.list / competitor.upsert / competitor.timeline | Interface de cadastro e histórico acrescentada; não dispara coleta. |
+| competitor.evidence.record / competitor.monitoring.record | Ingestão técnica de observações, exige origem verificável. Não criar formulário que declare artificialmente evidência primária. |
+| guard.evaluate | Verificação interna, manter fluxos autorizados. |
+| keyword.googleVolume | Substituído na interface por seo.external.volume, credencial local e confirmação de cobrança. |
+| settings.set | Escrita genérica interna; usar interfaces específicas validadas. |
+| task.rollbackPlan | Prévia de leitura acrescentada, filtrada por conta, sem gravação remota. |
+| task.verifySaved | Verificador técnico; não oferecer formulário de confirmação manual como prova de gravação remota. |
+
+Esta revisão classifica os métodos antes sem referência; não constitui teste individual de todos os 408 métodos, nem prova que cada processo de ingestão técnica já esteja conectado a uma fonte real.
