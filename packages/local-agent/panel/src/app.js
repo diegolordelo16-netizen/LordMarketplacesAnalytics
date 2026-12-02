@@ -4013,7 +4013,7 @@ const ACTIONS = {
     initializeTables($('#search-out'));
   },
   'autocomp-research':async()=>{
-    const accountId=state.accountId,title=$('#autocomp-title').value.trim(),brand=$('#autocomp-brand').value.trim(),marketplaces=$('.autocomp-mp').filter(c=>c.checked).map(c=>c.value);
+    const accountId=state.accountId,title=$('#autocomp-title').value.trim(),brand=$('#autocomp-brand').value.trim(),marketplaces=$$('.autocomp-mp').filter(c=>c.checked).map(c=>c.value);
     const cycles=Number($('#autocomp-cycles').value),intervalMinutes=Number($('#autocomp-interval').value);
     if(!accountId||title.length<2||!marketplaces.length)throw Error('Informe loja, produto e marketplace.');
     const reference=await api('competitor.ownProduct.upsert',{accountId,marketplace:marketplaces[0],title,brand:brand||null,researchOnly:true});
@@ -4021,12 +4021,12 @@ const ACTIONS = {
     state.ownProductId=reference.id;toast('Pesquisa registrada.');await renderView();
   },
   'autocomp-selected':async()=>{
-    const accountId=state.accountId,ownProductId=state.ownProductId,marketplaces=$('.autocomp-mp').filter(c=>c.checked).map(c=>c.value);
+    const accountId=state.accountId,ownProductId=state.ownProductId,marketplaces=$$('.autocomp-mp').filter(c=>c.checked).map(c=>c.value);
     await api('competitor.autonomous',{action:'enqueue',accountId,ownProductId,marketplaces,cycles:Number($('#autocomp-cycles').value),intervalMinutes:Number($('#autocomp-interval').value)});
     toast('Pesquisa registrada.');await renderView();
   },
   'autocomp-catalog':async()=>{
-    const accountId=state.accountId,marketplaces=$('.autocomp-mp').filter(c=>c.checked).map(c=>c.value);
+    const accountId=state.accountId,marketplaces=$$('.autocomp-mp').filter(c=>c.checked).map(c=>c.value);
     const result=await api('competitor.autonomous',{action:'enqueue',accountId,marketplaces,maxProducts:Number($('#autocomp-limit').value),cycles:Number($('#autocomp-cycles').value),intervalMinutes:Number($('#autocomp-interval').value)});
     toast(result.queued+' produtos na fila'+(result.truncated?' · limite atingido':''));await renderView();
   },
