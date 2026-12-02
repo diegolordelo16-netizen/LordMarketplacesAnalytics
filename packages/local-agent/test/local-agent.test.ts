@@ -4512,3 +4512,23 @@ describe('4.0.10 — recuperação visual com screenshot',()=>{
   expect((await call('capture.vision.lookup',{accountId,origin,pageKind:ctx.pageKind,layoutHash:ctx.layoutHash})).result).toMatchObject({rule:null});
  });
 });
+
+it('reconcilia recibos reais do SQLite somente quando todos os métodos e o contexto conferem',async()=>{
+ seedImportAccount('reconcile-a');seedImportAccount('reconcile-b');
+ const origin='https://vendedores.mercadolivre.com.br',url=origin+'/resumo',at='2026-11-27T12:00:00.000Z',captureKey='9'.repeat(64),filterSignature='period=last 7 days';
+ const q={accountId:'reconcile-a',origin,url,captureKey,filterSignature,methods:['capture.ingest','voc.ingestBatch']};
+ expect((await call('capture.receipt.status',q)).result).toMatchObject({ok:true,complete:false,statuses:[{confirmed:false},{confirmed:false}]});
+ const payload={marketplace:'mercado_livre',accountId:q.accountId,pageKind:'seller_dashboard',url,captureKey,filterSignature,sourceClass:'A_PRIMARY_UI',referenceAt:at,collectedAt:at,method:'content_script_dom',listings:[],accountMetrics:{orders:12,gmv:200}};
+ expect((await call('capture.ingest',payload)).result).toMatchObject({ok:true});
+ expect((await call('capture.receipt.status',q)).result).toMatchObject({complete:false,statuses:[{confirmed:true},{confirmed:false}]});
+ expect((await call('capture.receipt.status',{...q,filterSignature:'period=last 30 days'})).ok).toBe(false);
+ expect((await call('capture.receipt.status',{...q,url:origin+'/pedidos'})).ok).toBe(false);
+ expect((await call('capture.receipt.status',{...q,accountId:'reconcile-b'})).result).toMatchObject({complete:false});
+ expect((await call('capture.receipt.status',q,false)).ok).toBe(false);
+ expect((await call('voc.ingestBatch',{accountId:q.accountId,sourceUrl:url,captureKey,filterSignature,items:[{kind:'QUESTION',text:'Disponível?'}]})).ok).toBe(true);
+ expect((await call('capture.receipt.status',q)).result).toMatchObject({ok:true,complete:true,statuses:[{confirmed:true},{confirmed:true}]});
+ service=build();
+ expect((await call('capture.receipt.status',q)).result).toMatchObject({complete:true});
+ expect(db.row<{total:number}>('SELECT COUNT(*) total FROM account_snapshots WHERE account_id=?',q.accountId)?.total).toBe(1);
+ expect(db.row<{total:number}>('SELECT COUNT(*) total FROM customer_voice_items WHERE account_id=?',q.accountId)?.total).toBe(1);
+});
