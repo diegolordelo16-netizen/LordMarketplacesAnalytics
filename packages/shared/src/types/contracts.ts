@@ -137,6 +137,7 @@ export const IPC_METHODS = [
   'capture.vision.get',
   'capture.vision.set',
   'capture.vision.lookup',
+  'capture.vision.local',
   'capture.vision.remember',
   'capture.vision.api',
   'capture.vision.learn',
