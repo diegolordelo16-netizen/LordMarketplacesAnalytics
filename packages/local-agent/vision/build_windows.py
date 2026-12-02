@@ -37,3 +37,5 @@ for dist in importlib.metadata.distributions():
                 shutil.copy2(path,dest)
 (target/"installed-dependencies.json").write_text(json.dumps({d.metadata.get("Name","unknown"):d.version for d in importlib.metadata.distributions()},indent=2),encoding="utf-8")
 subprocess.run([sys.executable,str(root/"benchmark.py"),str(target/"lord-ocr.exe")],check=True)
+if (root/"omni-runtime.json").is_file():
+    subprocess.run([sys.executable,str(root/"benchmark_omni_onnx.py"),str(target/"lord-ocr.exe")],check=True)
