@@ -15,6 +15,10 @@ def recognize(data):
     import cv2
     import numpy as np
     from rapidocr import EngineType, LangRec, ModelType, OCRVersion, RapidOCR
+    from rapidocr.utils.download_file import DownloadFile
+    def offline_only(*args, **kwargs):
+        raise RuntimeError("Runtime model download prohibited")
+    DownloadFile.run = staticmethod(offline_only)
     manifest = json.loads((ROOT / "models.json").read_text(encoding="utf-8"))
     paths = {}
     for item in manifest["models"]:
