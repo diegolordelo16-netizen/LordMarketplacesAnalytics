@@ -14,7 +14,7 @@ function setup(mode='ok'){
   chrome:{permissions:{contains:async()=>true},storage:{local:{get:async(k:string|null)=>k?{[k]:store[k]}:{...store},set:async(o:object)=>Object.assign(store,o),remove:async(keys:string|string[])=>{for(const k of Array.isArray(keys)?keys:[keys])delete store[k];}}},
    tabs:{get:async()=>({active:false,url:'https://gemini.google.com/app'}),create:async()=>({id:9}),remove:async()=>calls.push('close')},
    scripting:{executeScript:async({func,args}:{func:Function,args:unknown[]})=>{
-    calls.push(func.name);if(func.name==='prepare'){payloads.push(args);return [{result:{ok:mode!=='preflight-fail'}}];}
+    calls.push(func.name);if(func.name==='prepare'){payloads.push(args);return [{result:mode==='preflight-fail'?{ok:false}:mode==='known-no-upload'?{ok:false,noUpload:true}:{ok:true}}];}
     if(func.name==='send'){if(mode==='send-throws')throw Error('lost worker response');if(mode==='changed-source')changed=true;return [{result:{sent:true}}];}
     return [{result:mode==='uncertain'?null:'TABLE_LAYOUT_CHANGED'}];
    }}},callService:async(method:string,payload:unknown)=>{calls.push(method);payloads.push(payload);return {ok:true,result:{enabled:true,automatic:true,screenshotAutomatic:true,revision:mode==='revoked'?'new-revision':source.revision}};},
@@ -30,11 +30,15 @@ describe('recuperação visual automática',()=>{
   expect(h.payloads).toContainEqual(expect.objectContaining({screenshot:true,expectedRevision:source.revision}));
   expect(JSON.stringify(h.store)).not.toContain('image-secret');expect(Object.keys(h.store).some(k=>k.startsWith('mi.vision.pending:'))).toBe(false);
  });
- it('usa a mesma imagem na API somente se Web não enviou',async()=>{
+ it('não repete a imagem na API se a transferência do anexo for incerta',async()=>{
   const h=setup('preflight-fail');vm.runInContext('automaticDiagnosisImage=async()=>({bytes:[42],base64:"image-secret"})',h.context);
-  expect(await h.run()).toMatchObject({diagnosis:'TABLE_LAYOUT_CHANGED'});
-  expect(h.calls).toContain('API');expect(h.calls).not.toContain('send');
-  expect(h.payloads).toContainEqual(expect.objectContaining({screenshotPng:'image-secret',expectedRevision:source.revision}));
+  expect((await h.run()).diagnosis).toBeUndefined();
+  expect(h.calls).not.toContain('API');expect(h.calls).not.toContain('send');
+  expect(Object.keys(h.store).some(k=>k.startsWith('mi.vision.pending:'))).toBe(true);
+ });
+ it('permite fallback somente quando a preparação comprova que nenhum upload ocorreu',async()=>{
+  const h=setup('known-no-upload');vm.runInContext('automaticDiagnosisImage=async()=>({bytes:[42],base64:"image-secret"})',h.context);
+  expect((await h.run()).diagnosis).toBe('TABLE_LAYOUT_CHANGED');expect(h.calls).toContain('API');expect(h.calls).not.toContain('send');
  });
  for(const mode of ['uncertain','send-throws'])it('não repete envio incerto após reinício: '+mode,async()=>{
   const h=setup(mode);expect((await h.run()).diagnosis).toBeUndefined();expect(h.calls).not.toContain('API');

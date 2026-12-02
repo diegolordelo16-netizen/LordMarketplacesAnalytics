@@ -1681,7 +1681,7 @@ async function prepareVisualFallback(tabId, requireActive=true){
     const ctx=await visualContext(tabId,requireActive),payload={accountId:ctx.accountId,origin:ctx.origin,pageKind:ctx.pageKind,layoutHash:ctx.layoutHash};
     const cfg=await callService('capture.vision.lookup',payload);
     if(!cfg?.ok||!cfg.result?.enabled)return null;
-    return {...ctx,diagnosis:cfg.result.diagnosis,automatic:cfg.result.automatic===true,apiFallback:cfg.result.apiFallback===true,screenshotAutomatic:cfg.result.screenshotAutomatic===true,localOcr:cfg.result.localOcr===true,revision:cfg.result.revision,rule:cfg.result.rule??null};
+    return {...ctx,diagnosis:cfg.result.diagnosis,automatic:cfg.result.automatic===true,apiFallback:cfg.result.apiFallback===true,screenshotAutomatic:cfg.result.screenshotAutomatic===true,localOcr:cfg.result.localOcr===true,localOmni:cfg.result.localOmni===true,revision:cfg.result.revision,rule:cfg.result.rule??null};
   }catch{return null;}
 }
 // Only our newly opened Gemini tab, never an existing conversation. No account data,
@@ -1702,13 +1702,13 @@ function parseGeminiVisionAnswer(value){
  return VISION_CATEGORIES.includes(v)?v:null;
 }
 async function geminiWebPrepare(bytes){
- if(location.origin!=='https://gemini.google.com'||location.pathname!=='/app')return {ok:false};
+ if(location.origin!=='https://gemini.google.com'||location.pathname!=='/app')return {ok:false,noUpload:true};
  const visible=e=>e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
  const unique=s=>{const a=[...document.querySelectorAll(s)].filter(visible);return a.length===1?a[0]:null;};
  const sleep=ms=>new Promise(r=>setTimeout(r,ms));
  let editor=null;
- for(let i=0;i<30;i++){if(location.origin!=='https://gemini.google.com'||location.pathname!=='/app')return {ok:false};editor=unique('rich-textarea [contenteditable="true"], .ql-editor[contenteditable="true"]');if(editor)break;await sleep(400);}
- if(!editor||editor.innerText.trim()||document.querySelector('model-response, user-query'))return {ok:false};
+ for(let i=0;i<30;i++){if(location.origin!=='https://gemini.google.com'||location.pathname!=='/app')return {ok:false,noUpload:true};editor=unique('rich-textarea [contenteditable="true"], .ql-editor[contenteditable="true"]');if(editor)break;await sleep(400);}
+ if(!editor||editor.innerText.trim()||document.querySelector('model-response, user-query'))return {ok:false,noUpload:true};
  const file=new File([new Uint8Array(bytes)],'mi-layout-structure.png',{type:'image/png'});
  const data=new DataTransfer();data.items.add(file);
  editor.focus();editor.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
@@ -1739,6 +1739,23 @@ async function geminiWebRead(){
  if(document.querySelector('button[aria-label="Stop response"],button[aria-label="Parar resposta"]'))return null;
  return typeof text==='string'?text.slice(0,200):null;
 }
+// Ground visual candidates against visible, unambiguous DOM links. No coordinate click.
+function matchLocalVisualRoutes(expectedUrl,regions){
+ if(location.href!==expectedUrl||!Array.isArray(regions)||document.querySelector('input[type="password"],iframe[src*="captcha" i],iframe[src*="challenge" i]'))return [];
+ const action=/(?:^|[^a-z])(?:edit|editar|alterar|save|salvar|delete|excluir|remove|remover|cancel|cancelar|publish|publicar|create|criar|buy|comprar|checkout|payment|pagar|submit|enviar|confirm|confirmar|approve|aprovar|transfer|transferir|logout|sair|download|export|exportar|update|atualizar|settings|configurar|senha|password)(?:[^a-z]|$)/i;
+ const links=[...document.querySelectorAll('nav a[href],aside a[href],[role="navigation"] a[href],[role="menu"] a[href],[role="tablist"] a[href]')].filter(e=>{
+  const r=e.getBoundingClientRect(),style=getComputedStyle(e);
+  return r.width>0&&r.height>0&&r.x>=0&&r.y>=0&&r.right<=innerWidth&&r.bottom<=innerHeight&&style.visibility!=='hidden'&&style.display!=='none'&&!e.hasAttribute('download')&&!e.closest('form,[hidden],[aria-hidden="true"],[contenteditable="true"]')&&e.getAttribute('aria-disabled')!=='true'&&!action.test((e.getAttribute('aria-label')||e.textContent||'').normalize('NFD').replace(/[\u0300-\u036f]/g,''));
+ }).slice(0,200).map(e=>{const r=e.getBoundingClientRect();return {url:e.href,box:[r.x/innerWidth,r.y/innerHeight,r.right/innerWidth,r.bottom/innerHeight]};});
+ const iou=(a,b)=>{const x=Math.max(0,Math.min(a[2],b[2])-Math.max(a[0],b[0])),y=Math.max(0,Math.min(a[3],b[3])-Math.max(a[1],b[1]));const i=x*y,u=(a[2]-a[0])*(a[3]-a[1])+(b[2]-b[0])*(b[3]-b[1])-i;return u>0?i/u:0;};
+ const found=[];
+ for(const r of regions){
+  if(!Array.isArray(r.box)||r.box.length!==4||!r.box.every(v=>Number.isFinite(v)&&v>=0&&v<=1)||r.confidence<.5)continue;
+  const matches=links.filter(l=>iou(l.box,r.box)>=.45);
+  if(matches.length===1){try{const u=new URL(matches[0].url);if(u.origin===location.origin&&u.protocol==='https:'&&!u.username&&!u.password)found.push(u.href);}catch{}}
+ }
+ return [...new Set(found)].slice(0,50);
+}
 async function automaticVisualDiagnosis(ctx){
  if(!ctx||(!ctx.localOcr&&!ctx.automatic&&!ctx.apiFallback)||ctx.diagnosis||visionRunning)return ctx;
  visionRunning=true;let tabId=null,sent=false,image=null;
@@ -1758,7 +1775,14 @@ async function automaticVisualDiagnosis(ctx){
      const local=await callHttp('capture.vision.local',{...payload,screenshotPng:localImage.base64,expectedRevision:ctx.revision},50000);
      const result=local?.result;
      if(!await sourceUnchanged())return {...ctx,automaticResult:'Página alterada durante OCR local.'};
-     if(local?.ok&&result?.ok&&result.diagnosis==='TABLE_LAYOUT_CHANGED')return {...ctx,diagnosis:result.diagnosis,automaticResult:'OCR local PaddleOCR/RapidOCR: leitores locais serão verificados.'};
+     // Visual detections are candidates only; intersect with live DOM and never click coordinates.
+     let visualRoutes=[];
+     if(local?.ok&&result?.ok&&result.detectorStatus==='OK'&&Array.isArray(result.regions)){
+      const regions=result.regions.filter(r=>r.confidence>=.5&&Array.isArray(r.box)&&r.box.length===4&&r.box.every(v=>Number.isFinite(v)&&v>=0&&v<=1)).slice(0,200);
+      const observation=(await chrome.scripting.executeScript({target:{tabId:ctx.tabId},func:matchLocalVisualRoutes,args:[ctx.url,regions]}))[0]?.result;
+      if(await sourceUnchanged()&&Array.isArray(observation))visualRoutes=observation.filter(u=>browserAgentUrl(u,[ctx.origin],true)).slice(0,50);
+     }
+     if(local?.ok&&result?.ok&&result.diagnosis==='TABLE_LAYOUT_CHANGED')return {...ctx,diagnosis:result.diagnosis,visualRoutes,detectorStatus:result.detectorStatus,automaticResult:'OCR local PaddleOCR/RapidOCR: leitores locais serão verificados.'};
      if(!ctx.automatic&&!ctx.apiFallback)return {...ctx,automaticResult:local?.ok&&result?.ok?'OCR local concluído sem estratégia validável.':'OCR local indisponível.'};
     }
    }catch{if(!ctx.automatic&&!ctx.apiFallback)return {...ctx,automaticResult:'OCR local indisponível.'};}
@@ -1785,15 +1809,18 @@ async function automaticVisualDiagnosis(ctx){
   // Pasting an attachment may upload it immediately, before the send button.
   const beforeAttach=await callService('capture.vision.lookup',payload);
   if(!beforeAttach?.ok||!beforeAttach.result?.enabled||!beforeAttach.result.automatic||beforeAttach.result.revision!==ctx.revision||(image&&!beforeAttach.result.screenshotAutomatic)||!await sourceUnchanged())throw Error('autorização ou página alterada antes do anexo');
-  const prepared=(await chrome.scripting.executeScript({target:{tabId},func:geminiWebPrepare,args:[bytes]}))[0]?.result;
-  if(!prepared?.ok)throw Error('interface ou anexo não reconhecido');
-  const check=await callService('capture.vision.lookup',payload);
-  if(!check?.ok||!check.result?.enabled||!check.result.automatic||check.result.diagnosis||check.result.revision!==ctx.revision||(image&&!check.result.screenshotAutomatic)||!await chrome.permissions.contains({origins:['https://gemini.google.com/*']})||!await sourceUnchanged()||!await untouchedGeminiTab(tabId))throw Error('autorização ou contexto alterado');
-  // Persist before clicking: an MV3 restart must not repeat an uncertain submission.
+  // The attachment itself can transfer data. Fence before the first possible upload.
   await chrome.storage.local.set({[pendingKey]:{at:Date.now(),tabId}});
   sent=true;
+  const prepared=(await chrome.scripting.executeScript({target:{tabId},func:geminiWebPrepare,args:[bytes]}))[0]?.result;
+  if(!prepared?.ok){
+   if(prepared?.noUpload===true){await chrome.storage.local.remove(pendingKey);sent=false;}
+   throw Error('interface ou anexo não reconhecido');
+  }
+  const check=await callService('capture.vision.lookup',payload);
+  if(!check?.ok||!check.result?.enabled||!check.result.automatic||check.result.diagnosis||check.result.revision!==ctx.revision||(image&&!check.result.screenshotAutomatic)||!await chrome.permissions.contains({origins:['https://gemini.google.com/*']})||!await sourceUnchanged()||!await untouchedGeminiTab(tabId))throw Error('autorização ou contexto alterado');
   const submit=(await chrome.scripting.executeScript({target:{tabId},func:geminiWebSend}))[0]?.result;
-  if(submit?.sent===false){sent=false;await chrome.storage.local.remove(pendingKey);throw Error('botão de envio não reconhecido');}
+  if(submit?.sent===false)throw Error('botão de envio não reconhecido; anexo possivelmente transferido');
   if(submit?.sent!==true)throw Error('envio não confirmado');
   for(let i=0;i<35;i++){
    await new Promise(r=>setTimeout(r,1000));
@@ -2103,10 +2130,11 @@ function browserAgentPriority(url,goal){
  const rules={SALES:/vendas|sales|orders?|pedidos|report|metric/i,LISTINGS:/anuncios|listings|products?|produtos|catalog/i,ADS:/ads|publicidade|advertising/i,STOCK:/inventory|estoque|stock/i,SERVICE:/questions|perguntas|reputation|reputacao|returns|devolucoes|complaints|reclamacoes/i,RESEARCH:/search|results|catalog|docs|help|pricing/i};
  return goal==='ALL'?1:rules[goal]?.test(path)?3:0;
 }
-function browserAgentPlan(links,origins,seen,goal,memory=[],custom='',preferred=null,discovered=[]){
+function browserAgentPlan(links,origins,seen,goal,memory=[],custom='',preferred=null,discovered=[],visualRoutes=[]){
  const known=new Set(memory.filter(m=>m.captured===true).map(m=>m.url));
- const words=browserAgentWords(custom),observed=new Set(discovered);
- const score=url=>browserAgentPriority(url,goal)+ (preferred?browserAgentPriority(url,preferred):0)+words.filter(w=>new URL(url).pathname.toLowerCase().includes(w)).length*4;
+ const words=browserAgentWords(custom),observed=new Set(discovered),visual=new Set(visualRoutes);
+ const learned=new Map(memory.map(m=>[m.url,m]));
+ const score=url=>browserAgentPriority(url,goal)+ (preferred?browserAgentPriority(url,preferred):0)+words.filter(w=>new URL(url).pathname.toLowerCase().includes(w)).length*4+Number(visual.has(url))*2+Math.min(3,learned.get(url)?.successes??0)-Math.min(3,learned.get(url)?.failures??0);
  return [...new Set((Array.isArray(links)?links:[]).map(u=>{const clean=browserAgentUrl(u,origins,true);return clean?browserAgentUrl(clean,origins,observed.has(clean)):null;}).filter(u=>u&&!seen.includes(u)))].sort((a,b)=>score(b)-score(a)||Number(known.has(b))-Number(known.has(a))||a.localeCompare(b)).slice(0,100);
 }
 // Runs in the isolated world: no credentials, raw page text, inputs, screenshots,
@@ -2342,7 +2370,7 @@ async function browserAgentCommand(action,input={}){
    if(input.goal==='CUSTOM'&&!browserAgentWords(custom).length)throw Error('descreva o objetivo personalizado');
    const maxAi=Number.isInteger(input.maxAi)&&input.maxAi>=0&&input.maxAi<=5?input.maxAi:0;
    if(maxAi&&(input.aiWeb===true||input.aiApi===true)&&input.confirmedExternal!==true)throw Error('confirme o planejamento externo');
-   const job={id:crypto.randomUUID(),ownerId:s.ownerId,status:'RUNNING',goal:input.goal,custom,aiWeb:input.aiWeb===true,aiApi:input.aiApi===true,maxAi,aiUsed:0,menus:input.menus===true,explore:input.explore===true,readRoutes:input.readRoutes===true,readTabs:input.readTabs===true,collectTabs:input.collectTabs===true,maxMenus:Number.isInteger(input.maxMenus)&&input.maxMenus>=1&&input.maxMenus<=20?input.maxMenus:6,discovered:[],accountId,maxPages:input.maxPages,scroll:input.scroll===true,queue:[...new Set(seeds)],seeds:[...new Set(seeds)],seen:[],results:[],current:null,tabId:null,attempts:0,startedAt:Date.now()};
+   const job={id:crypto.randomUUID(),ownerId:s.ownerId,status:'RUNNING',goal:input.goal,custom,aiWeb:input.aiWeb===true,aiApi:input.aiApi===true,maxAi,aiUsed:0,menus:input.menus===true,explore:input.explore===true,readRoutes:input.readRoutes===true,readTabs:input.readTabs===true,collectTabs:input.collectTabs===true,autoRecover:input.autoRecover===true,maxRetries:Number.isInteger(input.maxRetries)&&input.maxRetries>=1&&input.maxRetries<=5?input.maxRetries:3,maxMenus:Number.isInteger(input.maxMenus)&&input.maxMenus>=1&&input.maxMenus<=20?input.maxMenus:6,discovered:[],accountId,maxPages:input.maxPages,scroll:input.scroll===true,queue:[...new Set(seeds)],seeds:[...new Set(seeds)],seen:[],results:[],current:null,tabId:null,attempts:0,startedAt:Date.now()};
    await browserAgentEvent(job,'START',undefined,job.queue.length);s.job=job;browserAgentLog(s,'START');await browserAgentSave(s);return s;
   }
   if(!s.job)throw Error('nenhum trabalho');
@@ -2365,6 +2393,7 @@ async function browserAgentTick(){
   const interruptedPlan=j.planPending===url;
   if(interruptedPlan){j.planPending=null;browserAgentLog(s,'PLAN_UNKNOWN',origin);await browserAgentSave(s);}
   if(j.captureStarted===url){await finish('PAUSED','CAPTURE_UNCERTAIN');return;}
+  let readOnlyFailure=false;
   try{
    await browserAgentEvent(j,'CHECK',origin);
    if(!browserAgentUrl(url,s.sites,j.seeds.includes(url)||(j.explore===true&&(j.discovered??[]).includes(url)))||!await browserAgentPermission(origin)){await finish('PAUSED','PERMISSION_REVOKED');return;}
@@ -2374,10 +2403,14 @@ async function browserAgentTick(){
     await browserAgentEvent(j,'OPEN',origin);
     tab=await chrome.tabs.create({url,active:false});if(!tab?.id)throw Error('aba não criada');j.tabId=tab.id;await browserAgentSave(s);
    }
+   readOnlyFailure=true;
    await waitForTabComplete(tab.id,url,15000);
+   readOnlyFailure=false;
    const before=await chrome.tabs.get(tab.id);if(before.active||before.url!==url){await finish('PAUSED','TAB_CHANGED');return;}
    await browserAgentEvent(j,'INSPECT',origin);
+   readOnlyFailure=true;
    let inspected=(await chrome.scripting.executeScript({target:{tabId:tab.id},func:browserAgentInspect,args:[j.scroll,false,0,[],false,j.readRoutes===true]}))[0]?.result;
+   readOnlyFailure=false;
    const mergeInspection=(before,next)=>({...next,links:[...(before?.links??[]),...(next.links??[])],navigationLinks:[...(before?.navigationLinks??[]),...(next.navigationLinks??[])]});
    if((j.menus||j.scroll)&&!inspected?.blocked){
     const visited=[];
@@ -2449,7 +2482,7 @@ async function browserAgentTick(){
    if(!inspected||after.active||after.url!==url||!await browserAgentPermission(origin)){await finish('PAUSED','CONTEXT_CHANGED');return;}
    if(inspected.blocked){await browserAgentEvent(j,'BLOCKED',origin);await finish('PAUSED','LOGIN_OR_CHALLENGE');return;}
    const digest=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(inspected.shape))))].map(v=>v.toString(16).padStart(2,'0')).join('');
-   let state='STRUCTURE_ONLY';
+   let state='STRUCTURE_ONLY',visualRoutes=[];
    if(j.accountId&&marketplaceOf(url)){
     const info=await readCapturePageInfo(tab.id);
     if(info?.loginRequired||info?.challenge){await finish('PAUSED','LOGIN_OR_CHALLENGE');return;}
@@ -2463,6 +2496,7 @@ async function browserAgentTick(){
      j.captureStarted=url;await browserAgentSave(s);
      const result=await captureTab(tab.id,{accountId:j.accountId,url:info.url,pageKind:info.pageKind,filterSignature:info.filterSignature});
      state=result.ok?'CAPTURED':result.queued?'CAPTURE_PENDING':'NO_DATA';
+     if(result.ok&&Array.isArray(result.visual?.visualRoutes))visualRoutes=result.visual.visualRoutes.filter(u=>browserAgentUrl(u,s.sites,true)).slice(0,50);
      await browserAgentEvent(j,result.ok?'CAPTURE':result.queued?'CAPTURE_PENDING':'UNKNOWN',origin);
     }else{state='UNKNOWN';await browserAgentEvent(j,'UNKNOWN',origin);}
    }
@@ -2488,16 +2522,39 @@ async function browserAgentTick(){
     if(entry){entry.validatedCategory=incoming.category;entry.validatedAt=Date.now();}
    }
    j.strategy=null;
-   s.memory=[...s.memory.filter(m=>m.url!==url||m.accountId!==j.accountId),{url,accountId:j.accountId,hash:digest,observations:Math.min(1000000,(previous?.observations??0)+1),changes:(previous?.changes??0)+Number(!!previous&&previous.hash!==digest),captured:state==='CAPTURED',controls,...(learned?{validatedCategory:learned,validatedAt:previous.validatedAt}:{}),lastAt:Date.now()}].slice(-200);
+   s.memory=[...s.memory.filter(m=>m.url!==url||m.accountId!==j.accountId),{url,accountId:j.accountId,hash:digest,observations:Math.min(1000000,(previous?.observations??0)+1),changes:(previous?.changes??0)+Number(!!previous&&previous.hash!==digest),captured:state==='CAPTURED',successes:Math.min(100,(previous?.hash===digest?previous.successes??0:0)+Number(state==='CAPTURED')),failures:Math.min(100,(previous?.hash===digest?previous.failures??0:0)+Number(state==='NO_DATA')),controls,...(learned?{validatedCategory:learned,validatedAt:previous.validatedAt}:{}),lastAt:Date.now()}].slice(-200);
    j.results.push({url,state,controls,tabCaptures:progress.results,planSource:plan.source,category:plan.category,layoutChanged:!!previous&&previous.hash!==digest});j.seen.push(url);
-   j.queue=browserAgentPlan([...j.queue,...inspected.links,...(inspected.navigationLinks??[])],s.sites,j.seen,j.goal,s.memory.filter(m=>m.accountId===j.accountId),j.custom,plan.category,discovered);
+   j.queue=browserAgentPlan([...j.queue,...inspected.links,...(inspected.navigationLinks??[])],s.sites,j.seen,j.goal,s.memory.filter(m=>m.accountId===j.accountId),j.custom,plan.category,discovered,visualRoutes);
    if(plan.category&&j.queue[0]&&browserAgentPriority(j.queue[0],plan.category)>0)j.strategy={from:url,hash:digest,target:j.queue[0],category:plan.category};
    // Preserve explicitly approved seeds even if the URL is not a recognized read route.
    for(const seed of j.seeds)if(!j.seen.includes(seed)&&!j.queue.includes(seed))j.queue.unshift(seed);
    await browserAgentClose(j);j.current=null;j.captureStarted=null;j.tabProgress=null;j.attempts=0;browserAgentLog(s,state,origin);await browserAgentSave(s);
   }catch(e){
    j.attempts++;
-   if(j.captureStarted===url||j.attempts>=3){await finish('PAUSED',j.captureStarted===url?'CAPTURE_UNCERTAIN':'RETRY_LIMIT');return;}
+   if(j.captureStarted===url){await finish('PAUSED','CAPTURE_UNCERTAIN');return;}
+   if(j.attempts>=(j.maxRetries??3)){
+    // Only a failure during initial read-only load/inspection can be isolated. Never skip
+    // an authorization failure, unverified account, changed tab or uncertain capture.
+    if(j.autoRecover===true&&readOnlyFailure&&j.queue.length){
+     try{
+      await browserAgentEvent(j,'CHECK',origin);
+      if(!await browserAgentPermission(origin))throw Error('permission revoked');
+      const current=j.tabId?await chrome.tabs.get(j.tabId).catch(()=>null):null;
+      if(current&&(current.active||current.url!==url||current.pendingUrl&&current.pendingUrl!==url))throw Error('context changed');
+      if(j.accountId&&marketplaceOf(url)){
+       if(!current)throw Error('account context unavailable');
+       const identity=await readCapturePageInfo(current.id);
+       if(!identity?.ok||identity.accountId!==j.accountId||identity.url!==url||identity.loginRequired||identity.challenge)throw Error('account context unavailable');
+      }
+      await browserAgentEvent(j,'UNKNOWN',origin);
+      j.results.push({url,state:'READ_FAILED',attempts:j.attempts});
+      j.seen.push(url);
+      await browserAgentClose(j);j.current=null;j.tabProgress=null;j.strategy=null;j.attempts=0;
+      browserAgentLog(s,'READ_FAILED_CONTINUE',origin);await browserAgentSave(s);return;
+     }catch{await finish('PAUSED','RECOVERY_CONTEXT_UNVERIFIED');return;}
+    }
+    await finish('PAUSED','RETRY_LIMIT');return;
+   }
    await browserAgentClose(j);browserAgentLog(s,'RETRY',origin);await browserAgentSave(s);
   }
  });}finally{browserAgentTickBusy=false;}

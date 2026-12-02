@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync, mkdirSync, cpSync, rmSync, renameSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync, mkdirSync, cpSync, rmSync, renameSync, realpathSync, openSync, readSync, closeSync } from 'node:fs';
 import { join, resolve, relative, dirname, sep, isAbsolute } from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -8,7 +8,11 @@ import { DatabaseSync } from 'node:sqlite';
 const trees=['local-agent','native-host','extension'];
 const hex=/^[0-9a-f]{64}$/;
 const semver=/^\d{1,6}\.\d{1,6}\.\d{1,6}$/;
-const digest=path=>createHash('sha256').update(readFileSync(path)).digest('hex');
+export const MAX_UPDATE_BYTES=1024*1024*1024;
+const digest=path=>{
+ const hash=createHash('sha256'),fd=openSync(path,'r'),buffer=Buffer.allocUnsafe(1024*1024);
+ try{let n;while((n=readSync(fd,buffer,0,buffer.length,null))>0)hash.update(buffer.subarray(0,n));return hash.digest('hex');}finally{closeSync(fd);}
+};
 const readJson=path=>JSON.parse(readFileSync(path,'utf8'));
 const samePath=(a,b)=>process.platform==='win32'?resolve(a).toLowerCase()===resolve(b).toLowerCase():resolve(a)===resolve(b);
 const inside=(a,b)=>{const p=relative(resolve(a),resolve(b));return p===''||(!p.startsWith('..'+sep)&&p!=='..'&&!isAbsolute(p)&&!p.includes(':'));};
@@ -21,7 +25,7 @@ function inventory(root){
     const name=relative(root,path).split(sep).join('/');
     if(!/^[a-zA-Z0-9_.\/-]+$/.test(name)||name.split('/').some(p=>p==='.'||p==='..'||!p))throw Error('nome de arquivo inválido: '+name);
     if(caseNames.has(name.toLowerCase()))throw Error('colisão de nomes em Windows');caseNames.add(name.toLowerCase());
-    if(++count>10000||(size+=st.size)>500*1024*1024)throw Error('pacote acima do limite');
+    if(++count>10000||(size+=st.size)>MAX_UPDATE_BYTES)throw Error('pacote acima do limite');
     entries[name]={sha256:digest(path),size:st.size};
   }
   for(const t of trees){const p=join(root,t);if(!plain(p).isDirectory())throw Error('diretório obrigatório: '+t);visit(p);}

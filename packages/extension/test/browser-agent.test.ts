@@ -209,3 +209,33 @@ describe('independent analytical captures',()=>{
   await f.api.browserAgentTick!();expect(f.control.captureCount).toBe(1);
  });
 });
+
+describe('adaptive route ranking',()=>{
+ it('prioritizes successful routes and penalizes repeated no-data without admitting unsafe routes',()=>{
+  const f=fixture(),a=origin+'/sales',b=origin+'/reports',c=origin+'/checkout';
+  const memory=[{url:a,successes:0,failures:3},{url:b,successes:3,failures:0}];
+  expect(f.api.browserAgentPlan!([a,b,c],[origin],[],'ALL',memory,'',null,[a,b,c],[c])).toEqual([b,a]);
+ });
+ it('uses visual corroboration only to rank already observed permitted links',()=>{
+  const f=fixture(),a=origin+'/sales',b=origin+'/reports';
+  expect(f.api.browserAgentPlan!([a,b],[origin],[],'ALL',[],'',null,[a,b],[a,origin+'/checkout'])).toEqual([a,b]);
+ });
+});
+
+describe('bounded autonomous read recovery',()=>{
+ it('continues to another approved route after an isolated inspection failure',async()=>{
+  const f=fixture();await f.api.browserAgentCommand!('siteAdd',{origin,confirmed:true});
+  await f.api.browserAgentCommand!('start',{goal:'ALL',seeds:[root,sales],maxPages:2,confirmed:true,autoRecover:true,maxRetries:1});
+  f.control.failInspection=true;await f.api.browserAgentTick!();
+  let s=await f.api.browserAgentCommand!('status');expect(s.job.status).toBe('RUNNING');expect(s.job.results[0].state).toBe('READ_FAILED');expect(s.job.queue).toEqual([sales]);
+  f.control.failInspection=false;await f.api.browserAgentTick!();await f.api.browserAgentTick!();
+  s=await f.api.browserAgentCommand!('status');expect(s.job.status).toBe('COMPLETE');expect(s.job.seen).toEqual([root,sales]);
+ });
+ it('does not skip an inspection failure involving a different store',async()=>{
+  const f=fixture();f.control.marketplace='mercado_livre';f.control.account='other';
+  await f.api.browserAgentCommand!('siteAdd',{origin,confirmed:true});
+  await f.api.browserAgentCommand!('start',{goal:'ALL',seeds:[root,sales],maxPages:2,confirmed:true,autoRecover:true,maxRetries:1,accountId:'store-a'});
+  f.control.failInspection=true;await f.api.browserAgentTick!();
+  expect((await f.api.browserAgentCommand!('status')).job.status).toBe('PAUSED');expect(f.control.captureCount).toBe(0);
+ });
+});

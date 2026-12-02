@@ -1,0 +1,9 @@
+{
+  "name": "omniparser-icon-detect-v3.pt",
+  "upstream": "microsoft/OmniParser-v2.0",
+  "revision": "f55d0750e5b94db2125ef0b45b0fa4a85ddc59b4",
+  "url": "https://huggingface.co/microsoft/OmniParser-v2.0/resolve/f55d0750e5b94db2125ef0b45b0fa4a85ddc59b4/icon_detect_v3/model.pt",
+  "sha256": "11c6cbb77f22569fab22d86c76407a83ec81ab89dbfe28279854822d6e3fb00c",
+  "size": 281182680,
+  "license": "MIT"
+}
