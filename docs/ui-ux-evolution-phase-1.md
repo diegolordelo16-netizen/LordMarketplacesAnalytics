@@ -127,3 +127,5 @@ O diretório usa o mesmo registro e as mesmas ações de navegação. Não ampli
 - Quatro cores de destaque e tokens semânticos compartilhados nos novos componentes. Testes de regressão e Chromium ampliados. Não representa ainda auditoria visual de todos os módulos ou cobertura funcional de todos os métodos IPC.
 
 - Auditoria IPC reproduzível na CI, com referências literais ou classificação explícita de rotinas internas. Não equivale a comprovação de acesso funcional de todos os métodos. Adiamento não aceita resultado medido; teste de persistência incluído.
+
+- Central IA: fila operacional por estado, status registrado de provedores autorizados, rotas observadas; botões encaminham ao fluxo real de pausa/retomada/recuperação. Sem sondagem externa automática. Tabela de observações por data em gráficos; cor de destaque sincronizada com extensão. Versão candidata 4.2.1 sincronizada.

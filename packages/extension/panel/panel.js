@@ -120,11 +120,13 @@ async function pingOnce(){
  const res=token?await call('auth.session',{token}):null;
  const authenticated=res?.ok===true&&res.result?.ok===true;
  currentRole=authenticated?res.result?.role??null:null;
- if(!authenticated){uiThemeToken='';delete document.documentElement.dataset.lordTheme;}
+ if(!authenticated){uiThemeToken='';delete document.documentElement.dataset.lordTheme;delete document.documentElement.dataset.lordAccent;}
  else if(token!==uiThemeToken){
-   uiThemeToken=token;delete document.documentElement.dataset.lordTheme;
+   uiThemeToken=token;delete document.documentElement.dataset.lordTheme;delete document.documentElement.dataset.lordAccent;
    void call('ui.preferences.get',{}).then(pref=>{
-     if(uiThemeToken===token&&pref?.ok&&['light','dark','auto'].includes(pref.result?.theme))document.documentElement.dataset.lordTheme=pref.result.theme;
+     if(uiThemeToken!==token||!pref?.ok)return;
+     if(['light','dark','auto'].includes(pref.result?.theme))document.documentElement.dataset.lordTheme=pref.result.theme;
+     if(['indigo','teal','violet','blue'].includes(pref.result?.accent))document.documentElement.dataset.lordAccent=pref.result.accent;
    }).catch(()=>{});
  }
  const admin=$('user-admin');
