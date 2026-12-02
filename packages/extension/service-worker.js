@@ -2377,7 +2377,7 @@ async function browserAgentCommand(action,input={}){
   if(!s.job)throw Error('nenhum trabalho');
   const job=s.job;
   if(action==='pause'){if(job.status!=='RUNNING')throw Error('trabalho não está ativo');await browserAgentEvent(job,'PAUSED');job.status='PAUSED';}
-  else if(action==='resume'){if(job.status!=='PAUSED')throw Error('trabalho não está pausado');if(job.captureStarted)throw Error('captura incerta: confira a fila e encerre o trabalho antes de iniciar outro');if(Date.now()-job.startedAt>86400000)throw Error('trabalho expirado; inicie outro');await browserAgentEvent(job,'RESUME');job.status='RUNNING';job.attempts=0;}
+  else if(action==='resume'){if(job.status!=='PAUSED')throw Error('trabalho não está pausado');if(job.captureStarted&&!job.pendingReceipt)throw Error('captura incerta: confira a fila e encerre o trabalho antes de iniciar outro');if(Date.now()-job.startedAt>86400000)throw Error('trabalho expirado; inicie outro');await browserAgentEvent(job,'RESUME');job.status='RUNNING';job.attempts=0;if(job.pendingReceipt)job.pendingReceipt.at=Date.now();}
   else throw Error('comando desconhecido');
   browserAgentLog(s,action);await browserAgentSave(s);return s;
  });
@@ -2396,14 +2396,20 @@ async function browserAgentTick(){
   if(j.pendingReceipt){
    const p=j.pendingReceipt;
    if(p.url!==url||p.accountId!==j.accountId||j.captureStarted!==url||Date.now()-p.at>30*60000){await finish('PAUSED','CAPTURE_UNCERTAIN');return;}
+   try{await browserAgentEvent(j,'CHECK',origin);}catch{await finish('PAUSED','SESSION_BLOCKED');return;}
    try{
-    await browserAgentEvent(j,'CHECK',origin);
     if(!browserAgentUrl(url,s.sites,j.seeds.includes(url)||(j.explore===true&&(j.discovered??[]).includes(url)))||!await browserAgentPermission(origin)){await finish('PAUSED','PERMISSION_REVOKED');return;}
     const receipt=await callService('capture.receipt.status',{accountId:j.accountId,origin,url,filterSignature:p.filterSignature,captureKey:p.captureKey,methods:p.methods});
     if(!receipt?.ok||receipt.result?.ok!==true||receipt.result.complete!==true)return;
     await browserAgentEvent(j,'CAPTURE',origin);
     const record=j.results.find(r=>r.url===url&&r.state==='CAPTURE_PENDING');
     if(record)record.state='CAPTURED';else j.results.push({url,state:'CAPTURED'});
+    // Learn only from the now-confirmed receipt; no re-reading and no speculative strategy.
+    if(typeof p.hash==='string'&&/^[a-f0-9]{64}$/.test(p.hash)){
+     const previous=s.memory.find(m=>m.url===url&&m.accountId===j.accountId);
+     const same=previous?.hash===p.hash;
+     s.memory=[...s.memory.filter(m=>m.url!==url||m.accountId!==j.accountId),{url,accountId:j.accountId,hash:p.hash,observations:Math.min(1000000,(previous?.observations??0)+1),changes:(previous?.changes??0)+Number(!!previous&&!same),captured:true,successes:Math.min(100,(same?previous?.successes??0:0)+1),failures:same?previous?.failures??0:0,controls:browserAgentControls(p.controls),lastAt:Date.now()}].slice(-200);
+    }
     j.seen.push(url);
     j.pendingReceipt=null;j.captureStarted=null;j.current=null;j.tabProgress=null;j.strategy=null;j.attempts=0;
     browserAgentLog(s,'CAPTURE_RECONCILED',origin);await browserAgentSave(s);return;
@@ -2519,7 +2525,7 @@ async function browserAgentTick(){
      if(result.queued){
       j.results.push({url,state:'CAPTURE_PENDING',tabCaptures:progress.results});
       if(result.captureKey!==captureKey||typeof info.filterSignature!=='string'||!Array.isArray(result.receiptMethods)||result.receiptMethods.length<1||result.receiptMethods.length>2||new Set(result.receiptMethods).size!==result.receiptMethods.length||result.receiptMethods.some(m=>!['capture.ingest','voc.ingestBatch'].includes(m))){await finish('PAUSED','CAPTURE_UNCERTAIN');return;}
-      j.pendingReceipt={url,accountId:j.accountId,filterSignature:info.filterSignature,captureKey,methods:result.receiptMethods,at:Date.now()};
+      j.pendingReceipt={url,accountId:j.accountId,filterSignature:info.filterSignature,captureKey,methods:result.receiptMethods,hash:digest,controls:browserAgentControls(inspected.controls),at:Date.now()};
       if(j.explore===true)j.discovered=[...new Set([...(j.discovered??[]),...(inspected.navigationLinks??[]).map(u=>browserAgentUrl(u,s.sites,true)).filter(Boolean)])].slice(0,2000);
       j.queue=browserAgentPlan([...j.queue,...inspected.links,...(inspected.navigationLinks??[])],s.sites,[...j.seen,url],j.goal,s.memory.filter(m=>m.accountId===j.accountId),j.custom,null,j.explore===true?j.discovered:[]);
       for(const seed of j.seeds)if(seed!==url&&!j.seen.includes(seed)&&!j.queue.includes(seed))j.queue.unshift(seed);
