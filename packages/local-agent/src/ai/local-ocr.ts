@@ -9,7 +9,9 @@ export const localOcrOutput=z.object({
   engine:z.literal('rapidocr-paddle-v5-latin'),
   width:z.number().int().min(1).max(1280),height:z.number().int().min(1).max(1280),
   elapsedMs:z.number().int().min(0).max(120000),
-  lines:z.array(z.object({text:z.string().min(1).max(500),confidence:z.number().finite().min(0).max(1),box:z.tuple([point,point,point,point])}).strict()).max(300)
+  lines:z.array(z.object({text:z.string().min(1).max(500),confidence:z.number().finite().min(0).max(1),box:z.tuple([point,point,point,point])}).strict()).max(300),
+  detectorStatus:z.enum(['OK','UNAVAILABLE']).optional(),
+  regions:z.array(z.object({box:z.tuple([z.number().min(0).max(1),z.number().min(0).max(1),z.number().min(0).max(1),z.number().min(0).max(1)]).refine(b=>b[0]<b[2]&&b[1]<b[3]),confidence:z.number().min(0).max(1),textMatches:z.number().int().min(0).max(300)}).strict()).max(200).optional()
 }).strict();
 export type LocalOcrResult=z.infer<typeof localOcrOutput>;
 
@@ -20,14 +22,15 @@ export function localOcrAvailable(){
   return process.platform==='win32'&&existsSync(localOcrExecutable());
 }
 let running=false;
-export async function recognizeLocalPng(base64:string):Promise<LocalOcrResult>{
+export function localOmniAvailable(){return localOcrAvailable()&&existsSync(join(__dirname,'vision','lord-ocr','omni-runtime.json'))&&existsSync(join(__dirname,'vision','lord-ocr','models','omni-detector.onnx'));}
+export async function recognizeLocalPng(base64:string,omni=false):Promise<LocalOcrResult>{
   if(!localOcrAvailable())throw Error('OCR local não instalado');
   if(running)throw Error('OCR local ocupado');
   const png=Buffer.from(validateVisionScreenshot(base64),'base64');
   running=true;
   try{
     return await new Promise<LocalOcrResult>((resolve,reject)=>{
-      const child=spawn(localOcrExecutable(),[],{windowsHide:true,shell:false,stdio:['pipe','pipe','ignore']});
+      const child=spawn(localOcrExecutable(),omni&&localOmniAvailable()?['--omni']:[],{windowsHide:true,shell:false,stdio:['pipe','pipe','ignore']});
       let output=Buffer.alloc(0),settled=false;
       const finish=(error?:Error,result?:LocalOcrResult)=>{
         if(settled)return;settled=true;clearTimeout(timer);
