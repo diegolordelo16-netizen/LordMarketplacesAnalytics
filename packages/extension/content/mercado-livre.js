@@ -160,7 +160,7 @@
         if(amounts.length>1)break;
         if(!period||amounts.length!==1)continue;
         const value=dom.parseNumberPtBr('R$ '+amounts[0][1]);
-        if(value!==null&&value>=0&&Number(period[1])>0)matches.push({value,period:period[0],raw:amounts[0][0]});
+        if(value!==null&&value>=0&&Number(period[2])>0)matches.push({value,period:period[1],raw:amounts[0][0]});
         break;
       }
     }
