@@ -7,14 +7,14 @@ const code=worker.slice(worker.indexOf('const BROWSER_AGENT_KEY='),worker.indexO
 const origin='https://example.com',root=origin+'/home',sales=origin+'/sales';
 function fixture(){
  const storage:Record<string,any>={},tabs=new Map<number,any>(),events:string[]=[];
- const control={permission:true,owner:'user-a',marketplace:'',account:'store-a',captureCount:0,failCapture:false,failInspection:false,links:[sales,origin+'/checkout','https://other.com/sales'],navigationLinks:[] as string[],menuPasses:0,menuOpened:0,menuLinks:[] as string[][],readTabResults:[] as any[],readTabCalls:0,filterSignature:'',captureScopes:[] as string[],heldFilter:'period=30d',queuedCapture:false,webSent:false,apiCalls:0,apiAnswer:'LISTINGS',webAvailable:false,webAnswer:'LISTINGS'};
+ const control={permission:true,owner:'user-a',marketplace:'',account:'store-a',captureCount:0,failCapture:false,failInspection:false,links:[sales,origin+'/checkout','https://other.com/sales'],navigationLinks:[] as string[],menuPasses:0,menuOpened:0,menuLinks:[] as string[][],readTabResults:[] as any[],readTabCalls:0,filterSignature:'',captureScopes:[] as string[],heldFilter:'period=30d',queuedCapture:false,receiptMetadata:false,receiptComplete:false,receiptQueries:0,webSent:false,apiCalls:0,apiAnswer:'LISTINGS',webAvailable:false,webAnswer:'LISTINGS'};
  let seq=0;
  const ctx={URL,TextEncoder,visionRunning:false,GEMINI_VISION_URL:'https://gemini.google.com/app',geminiWebRead:()=>null,crypto:{subtle:webcrypto.subtle,randomUUID},setTimeout:(f:()=>void)=>f(),
   chrome:{storage:{local:{get:async(k:string)=>({[k]:structuredClone(storage[k])}),set:async(o:Record<string,any>)=>Object.assign(storage,structuredClone(o))}},permissions:{contains:async({origins}:any)=>origins[0].includes('gemini.google.com')?control.webAvailable:control.permission},tabs:{get:async(id:number)=>{if(!tabs.has(id))throw Error('missing');return tabs.get(id);},create:async({url}:any)=>{const t={id:++seq,url,active:false,status:'complete'};tabs.set(t.id,t);return t;},remove:async(id:number)=>{tabs.delete(id);}},scripting:{executeScript:async({func,args}:any)=>{if(func.name==='browserAgentWebPrepare')return [{result:true}];if(func.name==='browserAgentWebSend'){control.webSent=true;return [{result:{sent:true}}];}if(func.name==='geminiWebRead')return [{result:control.webAnswer}];if(control.failInspection)throw Error('offline');if(func.name==='browserAgentReadTab'){control.readTabCalls++;if(args?.[3]){control.filterSignature='';return [{result:{ok:true}}];}const result=control.readTabResults.shift()??{ok:true,opened:false,links:[]};if(result.held)control.filterSignature=control.heldFilter;return [{result}];}if(func.name==='browserAgentInspect'&&args?.[1]){const links=control.menuLinks[control.menuPasses++]??[];if(links.length)control.menuOpened++;return [{result:{blocked:false,links,navigationLinks:links,opened:links.length?1:0,openedKey:links.length?'menu-'+control.menuPasses:null,shape:[['MAIN','',2]],controls:{menus:2,buttons:3,fields:4,filters:1}}}];}return [{result:{blocked:false,links:control.links,navigationLinks:control.navigationLinks,shape:[['MAIN','',2]],controls:{menus:2,buttons:3,fields:4,filters:1}}}];}}},
   callHttp:async()=>{control.apiCalls++;return {ok:true,result:{ok:true,category:control.apiAnswer}};},
-  callService:async(method:string,p:any)=>{if(method==='account.list')return {ok:true,result:[{id:'store-a',is_active:1,verified_by_user:1}]};if(p.ownerId&&p.ownerId!==control.owner)return {ok:false};events.push(p.event);return {ok:true,result:{ok:true,ownerId:control.owner}};},
+  callService:async(method:string,p:any)=>{if(method==='capture.receipt.status'){control.receiptQueries++;return {ok:true,result:{ok:true,complete:control.receiptComplete}};}if(method==='account.list')return {ok:true,result:[{id:'store-a',is_active:1,verified_by_user:1}]};if(p.ownerId&&p.ownerId!==control.owner)return {ok:false};events.push(p.event);return {ok:true,result:{ok:true,ownerId:control.owner}};},
   waitForTabComplete:async()=>{},marketplaceOf:()=>control.marketplace,AUTHORIZED_AREA_KINDS:new Set(['seller_dashboard']),readCapturePageInfo:async(id:number)=>({ok:true,accountId:control.account,pageKind:'seller_dashboard',url:tabs.get(id).url,filterSignature:control.filterSignature}),
-  captureTab:async(_id:number,expected:any)=>{control.captureCount++;control.captureScopes.push(expected.filterSignature);if(control.failCapture)throw Error('uncertain');return control.queuedCapture?{ok:false,queued:true}:{ok:true};},
+  captureTab:async(_id:number,expected:any)=>{control.captureCount++;control.captureScopes.push(expected.filterSignature);if(control.failCapture)throw Error('uncertain');return control.queuedCapture?{ok:false,queued:true,...(control.receiptMetadata?{captureKey:expected.captureKey,receiptMethods:['capture.ingest','voc.ingestBatch']}:{})}:{ok:true};},
   api:{} as Record<string,(...args:any[])=>any>};
  runInNewContext(code+'\nObject.assign(api,{browserAgentUrl,browserAgentPlan,browserAgentCommand,browserAgentTick,browserAgentParsePlan,browserAgentControls,browserAgentPrompt});',ctx);
  return {storage,tabs,events,control,api:ctx.api};
@@ -249,4 +249,16 @@ it('pauses on a queued main capture without proceeding to another route or learn
  expect(s.job.status).toBe('PAUSED');expect(s.job.results[0].state).toBe('CAPTURE_PENDING');expect(s.job.queue).toEqual([sales]);expect(s.memory).toHaveLength(0);
  await expect(f.api.browserAgentCommand!('resume')).rejects.toThrow('captura incerta');
  await f.api.browserAgentTick!();expect(f.control.captureCount).toBe(1);
+});
+
+it('reconciles a queued main capture after all durable receipts without collecting twice',async()=>{
+ const f=fixture();f.control.marketplace='mercado_livre';f.control.queuedCapture=true;f.control.receiptMetadata=true;
+ await f.api.browserAgentCommand!('siteAdd',{origin,confirmed:true});
+ await f.api.browserAgentCommand!('start',{goal:'ALL',seeds:[root,sales],maxPages:2,confirmed:true,accountId:'store-a'});
+ await f.api.browserAgentTick!();let s=await f.api.browserAgentCommand!('status');
+ expect(s.job.status).toBe('RUNNING');expect(s.job.pendingReceipt.methods).toEqual(['capture.ingest','voc.ingestBatch']);expect(s.job.seen).toEqual([]);
+ await f.api.browserAgentTick!();expect(f.control.captureCount).toBe(1);expect(f.control.receiptQueries).toBe(1);
+ f.control.receiptComplete=true;await f.api.browserAgentTick!();
+ s=await f.api.browserAgentCommand!('status');expect(s.job.seen).toEqual([root]);expect(s.job.results[0].state).toBe('CAPTURED');expect(s.job.pendingReceipt).toBeNull();expect(f.control.captureCount).toBe(1);
+ f.control.queuedCapture=false;await f.api.browserAgentTick!();await f.api.browserAgentTick!();expect((await f.api.browserAgentCommand!('status')).job.status).toBe('COMPLETE');expect(f.control.captureCount).toBe(2);
 });
