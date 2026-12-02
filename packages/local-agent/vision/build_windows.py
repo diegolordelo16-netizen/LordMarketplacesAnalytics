@@ -14,7 +14,14 @@ subprocess.run([sys.executable,"-m","PyInstaller","--noconfirm","--clean","--one
 target=out/"lord-ocr"
 for name in ["models.json","LICENSE","MODEL_LICENSES.md","NOTICE.md"]:
     shutil.copy2(root/name,target/name)
-shutil.copytree(root/"models",target/"models",dirs_exist_ok=True)
+(target/"models").mkdir(exist_ok=True)
+manifest=json.loads((root/"models.json").read_text(encoding="utf-8"))
+for model in manifest["models"]:
+    shutil.copy2(root/"models"/model["name"],target/"models"/model["name"])
+if (root/"omni-runtime.json").is_file():
+    for name in ["omni-runtime.json","omni-model.json","OMNIPARSER-LICENSE"]:
+        shutil.copy2(root/name,target/name)
+    shutil.copy2(root/"models"/"omni-detector.onnx",target/"models"/"omni-detector.onnx")
 notices=target/"dependency-licenses"
 notices.mkdir(exist_ok=True)
 for dist in importlib.metadata.distributions():
