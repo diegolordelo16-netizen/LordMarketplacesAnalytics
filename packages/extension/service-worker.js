@@ -2498,6 +2498,7 @@ async function browserAgentTick(){
      state=result.ok?'CAPTURED':result.queued?'CAPTURE_PENDING':'NO_DATA';
      if(result.ok&&Array.isArray(result.visual?.visualRoutes))visualRoutes=result.visual.visualRoutes.filter(u=>browserAgentUrl(u,s.sites,true)).slice(0,50);
      await browserAgentEvent(j,result.ok?'CAPTURE':result.queued?'CAPTURE_PENDING':'UNKNOWN',origin);
+     if(result.queued){j.results.push({url,state:'CAPTURE_PENDING',tabCaptures:progress.results});await finish('PAUSED','CAPTURE_UNCERTAIN');return;}
     }else{state='UNKNOWN';await browserAgentEvent(j,'UNKNOWN',origin);}
    }
    const previous=s.memory.find(m=>m.url===url&&m.accountId===j.accountId);
