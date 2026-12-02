@@ -1250,7 +1250,8 @@ export class LocalService {
     // Preferences belong to the authenticated actor, never a user ID supplied by the client.
     const dashboardWidget = z.enum(['history','shortcuts','extra','missions','alerts','diagnostics','financial','forecast']);
     const widgetList = z.array(dashboardWidget).max(8).refine(items => new Set(items).size === items.length, 'widgets duplicados');
-    const uiPreferencesSchema = z.object({theme:z.enum(['light','dark','auto']),order:widgetList,hidden:widgetList,compact:widgetList,favorites:z.array(z.string().regex(/^[A-Za-z][A-Za-z0-9]{0,63}$/)).max(57).refine(items=>new Set(items).size===items.length,'favoritos duplicados').optional()}).strict();
+    const layoutSchema=z.object({name:z.string().trim().min(1).max(60),order:widgetList,hidden:widgetList,compact:widgetList}).strict();
+    const uiPreferencesSchema = z.object({theme:z.enum(['light','dark','auto']),order:widgetList,hidden:widgetList,compact:widgetList,accent:z.enum(['indigo','teal','violet','blue']).optional(),layouts:z.array(layoutSchema).max(12).refine(items=>new Set(items.map(l=>l.name.toLocaleLowerCase('pt-BR'))).size===items.length,'nomes de layouts duplicados').optional(),favorites:z.array(z.string().regex(/^[A-Za-z][A-Za-z0-9]{0,63}$/)).max(57).refine(items=>new Set(items).size===items.length,'favoritos duplicados').optional()}).strict();
     this.register('ui.preferences.get', (payload, auth) => {
       z.object({}).strict().parse(payload ?? {});
       if (!auth) throw Error('sessão necessária');
@@ -6153,7 +6154,7 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
     this.register('agent.feedback', (payload, auth) => {
       const input = z.object({
         recommendationId: z.string().min(1),
-        decision: z.enum(['ACEITO','REJEITADO','IMPLEMENTADO','FALHOU']),
+        decision: z.enum(['ACEITO','REJEITADO','IMPLEMENTADO','FALHOU','ADIADO']),
         reason: z.string().max(2000).optional(),
         outcome: z.object({
           success: z.boolean(),

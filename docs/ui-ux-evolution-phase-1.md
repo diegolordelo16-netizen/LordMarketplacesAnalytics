@@ -118,3 +118,10 @@ O diretório usa o mesmo registro e as mesmas ações de navegação. Não ampli
 - Prévia do plano de reversão de tarefas; corrige junção do histórico para preservar account_id mesmo quando identificadores de anúncios coincidem. Não executa rollback.
 - Aplica permissões dos métodos a controles de tarefas e novas ações de concorrência; checagem continua obrigatória no serviço.
 - Testes de isolamento por conta e plano somente leitura. Classificação dos métodos anteriormente sem referência em docs/ui-ipc-coverage-matrix.md.
+
+## Continuação 4.2.1 — etapas 04, 06, 07, 08 e 09
+- Biblioteca de até 12 layouts por usuário, com nome, gravação, aplicação, exclusão e oito presets. Compatível com preferências 4.2.0.
+- Filtro por confiança, busca textual, ordenação por estimativa de impacto, evidências registradas e decisões de aceitação, adiamento e rejeição. Adiamento não realiza ação externa.
+- Central de IA exibe estado/término das execuções, modelo, consumo, erros registrados e política efetiva quando autorizada.
+- Gráfico com recortes de 7/14/30 dias do período observado e exportação CSV/JSON do recorte. Não cria observações ausentes.
+- Quatro cores de destaque e tokens semânticos compartilhados nos novos componentes. Testes de regressão e Chromium ampliados. Não representa ainda auditoria visual de todos os módulos ou cobertura funcional de todos os métodos IPC.

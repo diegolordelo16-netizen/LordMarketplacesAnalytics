@@ -739,3 +739,16 @@ tbody tr:hover { background: var(--surface-2); }
 @media(max-width:680px){.topbar{display:grid;grid-template-columns:minmax(0,1fr);justify-items:stretch;align-items:start}.lord-page-heading{width:auto;min-width:0}.lord-page-heading h1{overflow-wrap:normal;word-break:normal}.lord-breadcrumb{white-space:normal}.topbar-right{width:auto;min-width:0;justify-content:space-between}.topbar-right .account{flex:1 1 120px;align-items:flex-start}.topbar-right .account select{width:100%;max-width:100%}.lord-focus-toggle{flex:none}.lord-pulse-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr))}}
 
 .lord-plan-preview{padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--surface-2)}.lord-plan-preview h3{margin-top:0}.lord-plan-preview td{max-width:340px;white-space:pre-wrap;overflow-wrap:anywhere}
+
+/* Lord Design System — shared semantic tokens and named-layout surfaces. */
+:root{--lord-space-1:4px;--lord-space-2:8px;--lord-space-3:12px;--lord-space-4:16px;--lord-radius-control:9px;--lord-focus-ring:2px solid var(--brand);--lord-duration:140ms}
+.lord-layout-library{display:grid;gap:var(--lord-space-2);padding:var(--lord-space-3);border:1px solid var(--line);border-radius:var(--radius);background:var(--surface-2)}
+.lord-layout-library h3{margin:0;font-size:14px}.lord-layout-library p{margin:0}.lord-layout-library .form-row{align-items:end}
+.lord-opportunity pre{max-height:220px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+:root[data-lord-accent=teal]{--brand:#08756d;--brand-2:#0e9286;--brand-soft:#e3f5ef}
+:root[data-lord-accent=violet]{--brand:#6942b8;--brand-2:#865bd3;--brand-soft:#f1eaff}
+:root[data-lord-accent=blue]{--brand:#1759b0;--brand-2:#3276d2;--brand-soft:#e5f0ff}
+:root[data-lord-theme=dark][data-lord-accent=teal]{--brand:#7fe4d4;--brand-2:#4dbbad;--brand-soft:#173d3c}
+:root[data-lord-theme=dark][data-lord-accent=violet]{--brand:#d2baff;--brand-2:#b99ae9;--brand-soft:#382d59}
+:root[data-lord-theme=dark][data-lord-accent=blue]{--brand:#a4caff;--brand-2:#79a8f0;--brand-soft:#233b62}
+@media(prefers-color-scheme:dark){:root[data-lord-theme=auto][data-lord-accent=teal]{--brand:#7fe4d4;--brand-2:#4dbbad;--brand-soft:#173d3c}:root[data-lord-theme=auto][data-lord-accent=violet]{--brand:#d2baff;--brand-2:#b99ae9;--brand-soft:#382d59}:root[data-lord-theme=auto][data-lord-accent=blue]{--brand:#a4caff;--brand-2:#79a8f0;--brand-soft:#233b62}}

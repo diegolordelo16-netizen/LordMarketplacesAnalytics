@@ -102,11 +102,20 @@ function historyMetricConfig(){
 function validHistoryPoints(points, metric) {
   return (Array.isArray(points) ? points : []).filter(p => p && typeof p.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(p.date) && Number.isFinite(Date.parse(p.date+'T00:00:00Z')) && typeof p[metric] === 'number' && Number.isFinite(p[metric])).sort((a,b)=>a.date.localeCompare(b.date));
 }
-function renderHistoryChart(points, metric = 'gmvCents', mode = 'line') {
+function sliceHistoryPoints(points, days) {
+  if(!Array.isArray(points))return [];
+  const n=Number(days);
+  if(![7,14,30].includes(n))return points;
+  const dates=points.map(p=>Date.parse(p?.date+'T00:00:00Z')).filter(Number.isFinite);
+  if(!dates.length)return [];
+  const from=Math.max(...dates)-(n-1)*86400000;
+  return points.filter(p=>Date.parse(p?.date+'T00:00:00Z')>=from);
+}
+function renderHistoryChart(points, metric = 'gmvCents', mode = 'line', days = 'all') {
   const config=historyMetricConfig();
   const selected = Object.hasOwn(config,metric) ? metric : 'gmvCents';
   const meta = config[selected];
-  const valid = validHistoryPoints(points,selected);
+  const valid = validHistoryPoints(sliceHistoryPoints(points,days),selected);
   if (mode === 'table' && valid.length) return `<div class="table-wrap lord-history-table"><table><thead><tr><th>Data (UTC)</th><th>${esc(meta.label)}</th></tr></thead><tbody>${valid.map(p=>`<tr><td>${esc(p.date)}</td><td>${esc(meta.format(p[selected]))}</td></tr>`).join('')}</tbody></table></div>`;
   if (valid.length < 2) return `<div class="exec-history-empty"><span class="exec-metric-icon blue" aria-hidden="true"><span class="icon-trend">→</span></span>
     <strong>${valid.length ? esc(meta.format(valid[0][selected])) : 'Sem série para este recorte'}</strong>
@@ -411,8 +420,8 @@ async function viewExec() {
             <label><span class="sr-only">Métrica do gráfico</span><select id="history-metric" ${history?.error ? 'disabled' : ''}>${Object.entries(historyMetricConfig()).map(([key, metric]) => `<option value="${esc(key)}" ${key === historyMetric ? 'selected' : ''}>${esc(metric.label)}</option>`).join('')}</select></label>
           </header>
           <div class="card-body">
-            <div class="lord-chart-tools"><label>Visualização<select id="history-chart-mode" ${history?.error ? 'disabled' : ''}>${[['line','Linha'],['area','Área'],['bar','Barras'],['table','Tabela']].map(([key,label])=>`<option value="${key}" ${historyMode===key?'selected':''}>${label}</option>`).join('')}</select></label><button type="button" class="btn" data-act="history-export" ${history?.error?'disabled':''}>Exportar série JSON</button></div>
-            <div id="history-chart" aria-live="polite">${history?.error ? '<div class="empty bad-text">Falha ao carregar o histórico.</div>' : renderHistoryChart(historyPoints, historyMetric, historyMode)}</div>
+            <div class="lord-chart-tools"><label>Visualização<select id="history-chart-mode" ${history?.error ? 'disabled' : ''}>${[['line','Linha'],['area','Área'],['bar','Barras'],['table','Tabela']].map(([key,label])=>`<option value="${key}" ${historyMode===key?'selected':''}>${label}</option>`).join('')}</select></label><label>Recorte visual<select id="history-zoom" ${history?.error?'disabled':''}>${[['all','Todo o período'],['7','Últimos 7 dias observados'],['14','Últimos 14 dias'],['30','Últimos 30 dias']].map(([key,label])=>`<option value="${key}" ${String(state.historyZoom||'all')===key?'selected':''}>${label}</option>`).join('')}</select></label><button type="button" class="btn" data-act="history-csv" ${history?.error?'disabled':''}>CSV</button><button type="button" class="btn" data-act="history-export" ${history?.error?'disabled':''}>Exportar série JSON</button></div>
+            <div id="history-chart" aria-live="polite">${history?.error ? '<div class="empty bad-text">Falha ao carregar o histórico.</div>' : renderHistoryChart(historyPoints, historyMetric, historyMode,state.historyZoom||'all')}</div>
             <p class="exec-chart-caption">Cada ponto é a última observação do dia (UTC). Lacunas indicam dias sem dados.</p>
           </div>
         </section>
@@ -988,8 +997,10 @@ async function viewAgents() {
     read('Modelos',api('agent.workspace.models',{})),
     state.accountId?read('Aprendizado',api('agent.workspace.learning',{accountId:state.accountId})):Promise.resolve(null),
   ]);
+  const limits=Array.isArray(state.allowedMethods)&&state.allowedMethods.includes('control.ai.get')?await read('Limites efetivos',api('control.ai.get',{accountId:state.accountId||null})):null;
   const b = budget || {};
-  return agentCommandSummary(runs,budget,memory,recommendations,aiModels,commercialLearning,failures)+card('Orçamento e consumo do Gemini', `
+  const effective=limits?.effective;
+  return card('Política efetiva de IA',effective?`<div class="lord-ai-summary"><div class="kpi"><span class="l">Execução</span><span class="v">${effective.enabled===true?'Habilitada':effective.enabled===false?'Bloqueada':'—'}</span></div><div class="kpi"><span class="l">Modelo fixado</span><span class="v">${esc(effective.model||'Seleção por política')}</span></div><div class="kpi"><span class="l">Teto diário estimado (USD)</span><span class="v">${num(effective.dailyCostLimitUsd,2)}</span></div><div class="kpi"><span class="l">Teto diário de tokens</span><span class="v">${num(effective.dailyTokenLimit)}</span></div></div><p class="muted small">Limites do serviço local; não confirmam a disponibilidade de provedores externos.</p><button class="btn" data-act="nav" data-view="controlCenter">Configurar limites</button>`:'<p class="muted">Política não disponível para a sessão atual.</p>')+agentCommandSummary(runs,budget,memory,recommendations,aiModels,commercialLearning,failures)+card('Orçamento e consumo do Gemini', `
     <div class="kpi-grid">
       <div class="kpi"><div class="l">Chamadas (24h)</div><div class="v">${num(b.callsToday)}</div></div>
       <div class="kpi"><div class="l">Tokens entrada</div><div class="v">${num(b.tokensIn)}</div></div>
@@ -1029,16 +1040,16 @@ async function viewAgents() {
     <p class="muted small">Consulta externa paga mediante confirmação. Envia métricas numéricas e referências da loja selecionada, sem textos de clientes ou credenciais. Histórico local por usuário.</p><div id="debate-out" class="out"></div>`)
   + card('Aprendizado incremental por resultados comerciais', '<p>Último feedback medido por recomendação, por loja e usuário, na janela configurada. Política de aprendizado da loja controla uso no prompt. As médias não demonstram causalidade.</p><pre class="json">'+esc(JSON.stringify(commercialLearning,null,2))+'</pre>')
   + card('Histórico de debates',table(['Data','Pergunta','Status','Resultado'],(debates||[]).map(r=>`<tr><td>${dt(r.started_at)}</td><td>${esc(r.topic)}</td><td>${esc(r.decision)}</td><td><details><summary>Ver registro</summary><pre class="json">${esc(JSON.stringify(r.context,null,2))}</pre></details></td></tr>`),'Nenhum debate nesta loja.'))
-  + card('Histórico de execuções', table(['Quando', 'Agente', 'Recomendações', 'Conflitos'],
+  + card('Histórico de execuções', table(['Quando', 'Agente', 'Estado / término', 'Recomendações', 'Conflitos','Modelo / consumo','Falha registrada'],
     (runs || []).slice(0, 50).map((r) => `<tr><td>${dt(r.started_at||r.created_at)}</td><td>${esc(r.agent_key || r.agent || '—')}</td>
-      <td>${num(r.recommendation_count ?? (r.recommendations || []).length)}</td><td>${num(r.conflict_count ?? 0)}</td></tr>`),
+      <td>${badge(r.status||'—')}<div class="muted small">${dt(r.finished_at)}</div></td><td>${num(r.recommendation_count ?? (r.recommendations || []).length)}</td><td>${num(r.conflict_count)}</td><td>${esc(r.model||'—')}<div class="muted small">${num(r.tokens_in)} / ${num(r.tokens_out)} tokens</div></td><td>${esc(r.error||'—')}</td></tr>`),
     'Nenhuma execução de agente.'))
   + card('Memória operacional', table(['Tipo', 'Título', 'Confiança', 'Criado'],
     (memory || []).slice(0, 50).map((m) => `<tr><td>${esc(m.scope || '—')}</td><td>${esc(m.title || m.summary || '—')}</td>
       <td>${esc(m.confidence || '—')}</td><td>${dt(m.created_at)}</td></tr>`),
     'Memória vazia.'))
   + card('Feedback e resultados das recomendações', table(['Diagnóstico','Ação sugerida','Confiança','Status','Registrar resultado'],
-    (recommendations || []).map((r) => `<tr><td>${esc(r.diagnosis || '—')}</td><td>${esc(r.action_proposed || '—')}</td><td>${esc(reportedConfidence(r.confidence))}</td><td>${badge(r.status || 'PROPOSTA')}</td><td><div class="actions"><button class="btn tiny" data-act="agent-feedback" data-id="${esc(r.id)}" data-decision="ACEITO">Aceitar</button><button class="btn tiny ghost" data-act="agent-feedback" data-id="${esc(r.id)}" data-decision="REJEITADO">Rejeitar</button><button class="btn tiny" data-act="agent-feedback-implemented" data-id="${esc(r.id)}">Implementada</button><button class="btn tiny ghost" data-act="agent-feedback" data-id="${esc(r.id)}" data-decision="FALHOU">Falhou</button></div></td></tr>`),
+    (recommendations || []).map((r) => `<tr><td>${esc(r.diagnosis || '—')}</td><td>${esc(r.action_proposed || '—')}</td><td>${esc(reportedConfidence(r.confidence))}</td><td>${badge(r.status || 'PROPOSTA')}</td><td><div class="actions"><button class="btn tiny" data-act="agent-feedback" data-id="${esc(r.id)}" data-decision="ACEITO">Aceitar</button><button class="btn tiny ghost" data-act="agent-feedback" data-id="${esc(r.id)}" data-decision="REJEITADO">Rejeitar</button><button class="btn tiny" data-act="agent-feedback" data-id="${esc(r.id)}" data-decision="ADIADO">Adiar</button><button class="btn tiny" data-act="agent-feedback-implemented" data-id="${esc(r.id)}">Implementada</button><button class="btn tiny ghost" data-act="agent-feedback" data-id="${esc(r.id)}" data-decision="FALHOU">Falhou</button></div></td></tr>`),
     'Nenhuma recomendação para a conta selecionada.'));
 }
 
@@ -2447,7 +2458,25 @@ const DASH_PRESETS = {
   finance: ['financial','extra','history','diagnostics','alerts','missions','forecast','shortcuts'],
   marketing: ['diagnostics','history','forecast','extra','missions','alerts','shortcuts','financial'],
   operation: ['missions','alerts','shortcuts','history','extra','diagnostics','financial','forecast'],
+  marketplace: ['shortcuts','diagnostics','history','alerts','extra','missions','financial','forecast'],
+  stock: ['alerts','missions','extra','shortcuts','history','diagnostics','forecast','financial'],
+  ai: ['diagnostics','missions','alerts','shortcuts','history','forecast','extra','financial'],
+  technical: ['alerts','shortcuts','diagnostics','missions','history','extra','financial','forecast'],
 };
+function normalizeSavedLayouts(raw) {
+  if(!Array.isArray(raw))return [];
+  const result=[],names=new Set(),known=Object.keys(DASH_WIDGETS);
+  const list=value=>Array.isArray(value)?[...new Set(value.filter(key=>known.includes(key)))]:[];
+  for(const layout of raw){
+    const name=typeof layout?.name==='string'?layout.name.trim().slice(0,60):'';
+    if(!name||names.has(name.toLocaleLowerCase('pt-BR')))continue;
+    const order=list(layout.order);
+    result.push({name,order:[...order,...known.filter(key=>!order.includes(key))],hidden:list(layout.hidden),compact:list(layout.compact)});
+    names.add(name.toLocaleLowerCase('pt-BR'));
+    if(result.length===12)break;
+  }
+  return result;
+}
 function normalizeDashboardPrefs(raw) {
   const known = Object.keys(DASH_WIDGETS);
   const list = value => Array.isArray(value) ? [...new Set(value.filter(key => known.includes(key)))] : [];
@@ -2455,6 +2484,8 @@ function normalizeDashboardPrefs(raw) {
   return { theme: ['light','dark','auto'].includes(raw?.theme) ? raw.theme : 'light',
     order: [...order, ...DASH_PRESETS.executive.filter(key => !order.includes(key))],
     hidden: list(raw?.hidden), compact: list(raw?.compact),
+    accent:['indigo','teal','violet','blue'].includes(raw?.accent)?raw.accent:'indigo',
+    layouts:normalizeSavedLayouts(raw?.layouts),
     favorites: Array.isArray(raw?.favorites) ? [...new Set(raw.favorites.filter(key => typeof key === 'string' && /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(key)))].slice(0,57) : [] };
 }
 function moveDashboardWidget(order, from, to) {
@@ -2466,7 +2497,10 @@ function moveDashboardWidget(order, from, to) {
 let recentViews = [];
 let dashboardPrefs = normalizeDashboardPrefs(null);
 let dashboardPrefsAvailable = false, dashboardPrefsDirty = false;
-function applyDashboardTheme() { document.documentElement.dataset.lordTheme = dashboardPrefs.theme; }
+function applyDashboardTheme() {
+  document.documentElement.dataset.lordTheme=dashboardPrefs.theme;
+  document.documentElement.dataset.lordAccent=dashboardPrefs.accent;
+}
 function mountDashboardWorkspace(host) {
   const executive = host.querySelector('.executive');
   const directory = executive?.querySelector('.workspace-directory');
@@ -2475,7 +2509,8 @@ function mountDashboardWorkspace(host) {
   const toolbar = document.createElement('section');
   toolbar.className = 'card lord-customizer';
   toolbar.innerHTML = `<header><div><h2>Seu painel</h2><p class="muted small">Organize os módulos sem perder acesso aos dados.</p></div><button type="button" class="btn" data-custom="open" aria-expanded="false">Personalizar</button></header>
-    <div class="lord-custom-body" hidden><div class="form-row"><label>Perfil<select data-custom="preset"><option value="">Escolher modelo</option><option value="executive">Executivo</option><option value="finance">Financeiro</option><option value="marketing">Marketing</option><option value="operation">Operacional</option></select></label><label>Tema<select data-custom="theme"><option value="light">Claro</option><option value="dark">Escuro</option><option value="auto">Sistema</option></select></label></div>
+    <div class="lord-custom-body" hidden><div class="form-row"><label>Perfil<select data-custom="preset"><option value="">Escolher modelo</option><option value="executive">Executivo</option><option value="finance">Financeiro</option><option value="marketing">Marketing</option><option value="operation">Operacional</option><option value="marketplace">Marketplace</option><option value="stock">Estoque</option><option value="ai">Inteligência artificial</option><option value="technical">Técnico</option></select></label><label>Tema<select data-custom="theme"><option value="light">Claro</option><option value="dark">Escuro</option><option value="auto">Sistema</option></select></label><label>Cor de destaque<select data-custom="accent"><option value="indigo">Índigo</option><option value="teal">Verde petróleo</option><option value="violet">Violeta</option><option value="blue">Azul</option></select></label></div>
+    <div class="lord-layout-library"><h3>Meus layouts</h3><div class="form-row"><label>Nome do layout<input maxlength="60" data-custom="layout-name" placeholder="Ex.: Revisão semanal"></label><button type="button" class="btn" data-custom="layout-store">Guardar layout atual</button></div><div class="form-row"><label>Layouts guardados<select data-custom="layout-choice"><option value="">Selecione</option></select></label><button type="button" class="btn" data-custom="layout-load">Aplicar</button><button type="button" class="btn ghost" data-custom="layout-delete">Excluir</button></div><p class="muted small">Até 12 layouts por usuário. Use Salvar preferências para persistir as alterações.</p></div>
     <div class="lord-custom-list"></div><div class="actions"><button type="button" class="btn primary" data-custom="save">Salvar preferências</button><button type="button" class="btn" data-custom="reset">Restaurar padrão</button></div><p class="muted small" data-custom="status" role="status"></p></div>`;
   executive.insertBefore(toolbar, executive.querySelector('.exec-columns') || directory);
   const grid = document.createElement('div'); grid.className = 'lord-widget-grid';
@@ -2483,6 +2518,7 @@ function mountDashboardWorkspace(host) {
   const find = key => toolbar.querySelector('[data-custom="'+key+'"]');
   const body = toolbar.querySelector('.lord-custom-body'), list = toolbar.querySelector('.lord-custom-list');
   const status = find('status'), save = find('save'), theme = find('theme'), preset = find('preset');
+  const accent=find('accent'),layoutChoice=find('layout-choice'),layoutName=find('layout-name');
   const shells = new Map(); let saving = false, dragging = '';
   const quick = document.createElement('section'); quick.className = 'card lord-quick';
   executive.insertBefore(quick, toolbar);
@@ -2514,7 +2550,12 @@ function mountDashboardWorkspace(host) {
       shell.hidden = dashboardPrefs.hidden.includes(key);
       shell.classList.toggle('compact', dashboardPrefs.compact.includes(key)); grid.append(shell);
     }
-    theme.value = dashboardPrefs.theme; applyDashboardTheme(); renderQuick();
+    theme.value = dashboardPrefs.theme; accent.value=dashboardPrefs.accent;
+    const selected=layoutChoice.value;
+    layoutChoice.replaceChildren(...[['','Selecione'],...dashboardPrefs.layouts.map(l=>[l.name,l.name])].map(([value,label])=>{const option=document.createElement('option');option.value=value;option.textContent=label;return option;}));
+    if(dashboardPrefs.layouts.some(l=>l.name===selected))layoutChoice.value=selected;
+    find('layout-load').disabled=find('layout-delete').disabled=!layoutChoice.value;
+    applyDashboardTheme(); renderQuick();
     save.disabled = saving || !dashboardPrefsAvailable || !dashboardPrefsDirty;
     status.textContent = !dashboardPrefsAvailable ? 'Preferências temporárias: armazenamento por usuário indisponível.' : dashboardPrefsDirty ? 'Alterações ainda não salvas.' : 'Preferências carregadas.';
   }
@@ -2533,6 +2574,26 @@ function mountDashboardWorkspace(host) {
   function changed(refresh = true) { dashboardPrefsDirty = true; sync(); if (refresh) renderControls(); }
   find('open').addEventListener('click', event => { body.hidden = !body.hidden; event.currentTarget.setAttribute('aria-expanded', String(!body.hidden)); });
   theme.addEventListener('change', () => { dashboardPrefs.theme = theme.value; changed(false); });
+  accent.addEventListener('change',()=>{dashboardPrefs.accent=accent.value;changed(false);});
+  layoutChoice.addEventListener('change',()=>{find('layout-load').disabled=find('layout-delete').disabled=!layoutChoice.value;});
+  find('layout-store').addEventListener('click',()=>{
+    const name=layoutName.value.trim();
+    if(!name||name.length>60){toast('Informe um nome de até 60 caracteres.','bad');return;}
+    const previous=dashboardPrefs.layouts.find(l=>l.name.toLocaleLowerCase('pt-BR')===name.toLocaleLowerCase('pt-BR'));
+    if(previous&&!confirm('Substituir o layout '+previous.name+'?'))return;
+    if(!previous&&dashboardPrefs.layouts.length>=12){toast('Limite de 12 layouts atingido.','bad');return;}
+    dashboardPrefs.layouts=normalizeSavedLayouts([...dashboardPrefs.layouts.filter(l=>l!==previous),{name,order:dashboardPrefs.order,hidden:dashboardPrefs.hidden,compact:dashboardPrefs.compact}]);
+    changed(false);layoutChoice.value=name;find('layout-load').disabled=find('layout-delete').disabled=false;layoutName.value='';
+  });
+  find('layout-load').addEventListener('click',()=>{
+    const selected=dashboardPrefs.layouts.find(l=>l.name===layoutChoice.value);if(!selected)return;
+    for(const key of ['order','hidden','compact'])dashboardPrefs[key]=[...selected[key]];
+    changed();
+  });
+  find('layout-delete').addEventListener('click',()=>{
+    const name=layoutChoice.value;if(!name||!confirm('Excluir o layout '+name+'?'))return;
+    dashboardPrefs.layouts=dashboardPrefs.layouts.filter(l=>l.name!==name);changed(false);
+  });
   preset.addEventListener('change', () => {
     if (!Object.hasOwn(DASH_PRESETS,preset.value)) return;
     dashboardPrefs.order = [...DASH_PRESETS[preset.value]]; dashboardPrefs.hidden = []; dashboardPrefs.compact = []; changed(); preset.value = '';
@@ -2565,7 +2626,7 @@ function mountDashboardWorkspace(host) {
     dragging = ''; changed();
   });
   list.addEventListener('dragend', () => { dragging = ''; });
-  find('reset').addEventListener('click', () => { dashboardPrefs = normalizeDashboardPrefs(null); changed(); });
+  find('reset').addEventListener('click', () => { dashboardPrefs = normalizeDashboardPrefs({layouts:dashboardPrefs.layouts}); changed(); });
   save.addEventListener('click', async () => {
     const submitted = normalizeDashboardPrefs(dashboardPrefs); saving = true; sync();
     try { await api('ui.preferences.set',submitted); dashboardPrefsDirty = JSON.stringify(submitted) !== JSON.stringify(dashboardPrefs); toast('Preferências salvas para o usuário.'); }
@@ -2586,30 +2647,44 @@ function mountDashboardWorkspace(host) {
 
 
 
-function renderOpportunityPreview(rows, order = 'recent', status = 'all') {
+function recommendationImpactRange(raw) {
+  try {const v=typeof raw==='string'?JSON.parse(raw):raw;return v?.unit==='BRL_PER_PERIOD'&&Number.isSafeInteger(v.lowCents)&&Number.isSafeInteger(v.highCents)&&v.highCents>=v.lowCents?v:null;}catch{return null;}
+}
+function recommendationEvidence(raw) {
+  try {const v=typeof raw==='string'?JSON.parse(raw):raw;return Array.isArray(v)?v.slice(0,30):[];}catch{return [];}
+}
+function filterOpportunities(rows,order,status,query,minConfidence) {
+  const confidence=r=>typeof r.confidence==='number'&&Number.isFinite(r.confidence)&&r.confidence>=0&&r.confidence<=1?r.confidence:null;
+  const q=String(query||'').trim().toLocaleLowerCase('pt-BR');
+  const list=rows.filter(r=>(status==='all'||r.status===status)&&(!q||[r.diagnosis,r.action_proposed,r.listing_id,r.risk].some(v=>String(v||'').toLocaleLowerCase('pt-BR').includes(q)))&&(!minConfidence||(confidence(r)!==null&&confidence(r)>=minConfidence)));
+  if(order==='confidence')list.sort((a,b)=>(confidence(b)??-1)-(confidence(a)??-1));
+  else if(order==='impact')list.sort((a,b)=>(recommendationImpactRange(b.impact_range_json)?.highCents??-Infinity)-(recommendationImpactRange(a.impact_range_json)?.highCents??-Infinity));
+  else list.sort((a,b)=>String(b.created_at||'').localeCompare(String(a.created_at||'')));
+  return list;
+}
+function renderOpportunityPreview(rows, order = 'recent', status = 'all',query='',minConfidence=0,limit=6) {
   if (!Array.isArray(rows)) return '<p class="muted">Consulta indisponível. Nenhum resultado foi inferido.</p>';
   const confidence = r => typeof r.confidence === 'number' && Number.isFinite(r.confidence) && r.confidence >= 0 && r.confidence <= 1 ? r.confidence : null;
-  const list = rows.filter(r=>status==='all'||r.status===status).slice();
-  if(order==='confidence')list.sort((a,b)=>(confidence(b)??-1)-(confidence(a)??-1));
-  else list.sort((a,b)=>String(b.created_at||'').localeCompare(String(a.created_at||'')));
+  const list = filterOpportunities(rows,order,status,query,minConfidence);
   if(!list.length)return '<p class="muted">Nenhuma recomendação registrada para este filtro.</p>';
-  return '<div class="lord-opportunity-list">'+list.slice(0,6).map(r=>`<article class="lord-opportunity"><div class="lord-opportunity-top"><span class="lord-opportunity-tag">${esc(r.status||'Estado não informado')}</span><span class="muted small">${esc(dt(r.created_at))}</span></div><h3>${esc(r.diagnosis||'Diagnóstico não informado')}</h3><p>${esc(r.action_proposed||'Ação não informada')}</p><div class="lord-opportunity-meta"><span>Confiança informada: <strong>${confidence(r)===null?'—':esc(pct(confidence(r)*100))}</strong></span><span>Impacto informado: ${esc(reportedImpact(r.impact_range_json))}</span></div><details><summary>Risco e critérios de verificação</summary><p><strong>Risco:</strong> ${esc(r.risk||'Não informado')}</p><p><strong>Validação:</strong> ${esc(r.verification_criteria||'Não informada')}</p><p class="muted small">A estimativa não representa resultado realizado.</p></details></article>`).join('')+'</div>';
+  return '<p class="muted small">'+num(Math.min(limit,list.length))+' de '+num(list.length)+' recomendações filtradas</p><div class="lord-opportunity-list">'+list.slice(0,limit).map(r=>`<article class="lord-opportunity"><div class="lord-opportunity-top"><span class="lord-opportunity-tag">${esc(r.status||'Estado não informado')}</span><span class="muted small">${esc(dt(r.created_at))}</span></div><h3>${esc(r.diagnosis||'Diagnóstico não informado')}</h3><p>${esc(r.action_proposed||'Ação não informada')}</p><div class="lord-opportunity-meta"><span>Confiança informada: <strong>${confidence(r)===null?'—':esc(pct(confidence(r)*100))}</strong></span><span>Impacto informado: ${esc(reportedImpact(r.impact_range_json))}</span></div><details><summary>Risco e critérios de verificação</summary><p><strong>Risco:</strong> ${esc(r.risk||'Não informado')}</p><p><strong>Validação:</strong> ${esc(r.verification_criteria||'Não informada')}</p><p class="muted small">A estimativa não representa resultado realizado.</p><p><strong>Evidências registradas:</strong></p><pre class="json">${esc(JSON.stringify(recommendationEvidence(r.evidence_json),null,2))}</pre></details>${r.id?'<div class="actions"><button type="button" class="btn tiny" data-act="agent-feedback" data-id="'+esc(r.id)+'" data-decision="ACEITO">Aceitar</button><button type="button" class="btn tiny" data-act="agent-feedback" data-id="'+esc(r.id)+'" data-decision="ADIADO">Adiar</button><button type="button" class="btn tiny ghost" data-act="agent-feedback" data-id="'+esc(r.id)+'" data-decision="REJEITADO">Rejeitar</button></div>':''}</article>`).join('')+'</div>';
 }
 function mountOpportunityPreview(panel, result) {
   const section=panel.querySelector('.lord-opportunities');
   if(!section)return;
   const order=section.querySelector('[data-opp-order]'),status=section.querySelector('[data-opp-status]'),output=section.querySelector('[data-opp-results]');
   const rows=Array.isArray(result.value)?result.value:null;
+  const query=section.querySelector('[data-opp-query]'),confidence=section.querySelector('[data-opp-confidence]'),limit=section.querySelector('[data-opp-limit]');
   const current=status.value;
   const values=rows?[...new Set(rows.map(r=>r.status).filter(s=>typeof s==='string'&&s))].sort():[];
   status.replaceChildren(...[['all','Todos os estados'],...values.filter(s=>s!=='all').map(s=>[s,s])].map(([v,label])=>{const option=document.createElement('option');option.value=v;option.textContent=label;return option;}));
   if(values.includes(current))status.value=current;
-  function render(){output.innerHTML=result.error?'<p class="muted" role="status">'+esc(result.error)+'</p>':renderOpportunityPreview(rows,order.value,status.value);}
-  order.onchange=render;status.onchange=render;render();
+  function render(){output.innerHTML=result.error?'<p class="muted" role="status">'+esc(result.error)+'</p>':renderOpportunityPreview(rows,order.value,status.value,query.value,Number(confidence.value),Number(limit.value));applyAgentActionPermissions(output);}
+  order.onchange=render;status.onchange=render;query.oninput=render;confidence.onchange=render;limit.onchange=render;render();
 }
 
 function executivePulseMarkup() {
-  return `<section class="card lord-pulse" aria-labelledby="lord-pulse-title"><header><div><h2 id="lord-pulse-title">Central de comando</h2><p class="muted small">Dados operacionais locais · atualização a cada 60 s com o painel aberto.</p></div><button class="btn" type="button" data-pulse-refresh>Atualizar</button></header><div class="lord-pulse-grid" aria-busy="true"><p class="muted" role="status">Consultando fontes…</p></div><p class="lord-pulse-caption muted small" role="status"></p><div class="lord-opportunities"><header><div><h3>Central de oportunidades</h3><p class="muted small">Até 100 recomendações registradas; confira evidências e resultados antes de agir.</p></div><div class="actions"><button type="button" class="btn" data-act="nav" data-view="agents">Revisar recomendações</button><button type="button" class="btn primary" data-act="nav" data-view="growthOpportunities">Análise de crescimento</button></div></header><div class="lord-opp-filters"><label>Ordenação<select data-opp-order><option value="recent">Mais recentes</option><option value="confidence">Confiança informada</option></select></label><label>Estado<select data-opp-status><option value="all">Todos os estados</option></select></label></div><div data-opp-results aria-live="polite"><p class="muted">Consultando recomendações…</p></div></div></section>`;
+  return `<section class="card lord-pulse" aria-labelledby="lord-pulse-title"><header><div><h2 id="lord-pulse-title">Central de comando</h2><p class="muted small">Dados operacionais locais · atualização a cada 60 s com o painel aberto.</p></div><button class="btn" type="button" data-pulse-refresh>Atualizar</button></header><div class="lord-pulse-grid" aria-busy="true"><p class="muted" role="status">Consultando fontes…</p></div><p class="lord-pulse-caption muted small" role="status"></p><div class="lord-opportunities"><header><div><h3>Central de oportunidades</h3><p class="muted small">Até 100 recomendações registradas; confira evidências e resultados antes de agir.</p></div><div class="actions"><button type="button" class="btn" data-act="nav" data-view="agents">Revisar recomendações</button><button type="button" class="btn primary" data-act="nav" data-view="growthOpportunities">Análise de crescimento</button></div></header><div class="lord-opp-filters"><label>Ordenação<select data-opp-order><option value="recent">Mais recentes</option><option value="confidence">Confiança informada</option><option value="impact">Maior impacto estimado</option></select></label><label>Estado<select data-opp-status><option value="all">Todos os estados</option></select></label><label>Busca<input data-opp-query type="search" placeholder="Diagnóstico, anúncio ou risco"></label><label>Confiança mínima<select data-opp-confidence><option value="0">Todas</option><option value=".5">50%</option><option value=".8">80%</option></select></label><label>Exibir<select data-opp-limit><option value="6">6</option><option value="20">20</option><option value="100">100</option></select></label></div><div data-opp-results aria-live="polite"><p class="muted">Consultando recomendações…</p></div></div></section>`;
 }
 async function refreshExecutivePulse(host) {
   const panel = host?.querySelector('.lord-pulse');
@@ -2827,10 +2902,19 @@ const ACTIONS = {
       initializeTables(host);host.scrollIntoView({block:'nearest'});
     }catch(error){if(host.isConnected&&host.dataset.sequence===sequence&&generation===viewRenderSequence)host.textContent='Falha na consulta: '+error.message;}
   },
+  'history-csv':()=>{
+    const metric=state.historyMetric||'gmvCents';
+    if(!Object.hasOwn(historyMetricConfig(),metric))throw Error('Métrica inválida');
+    const points=validHistoryPoints(sliceHistoryPoints(state.historyPoints,state.historyZoom),metric);
+    if(!points.length)throw Error('Nenhum dado observado para exportar');
+    const csv='data_utc;metrica;valor_bruto\r\n'+points.map(p=>p.date+';'+metric+';'+String(p[metric])).join('\r\n');
+    const url=URL.createObjectURL(new Blob(['\uFEFF',csv],{type:'text/csv;charset=utf-8'}));
+    const a=document.createElement('a');a.href=url;a.download='serie-'+metric+'.csv';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  },
   'history-export':()=>{
     const metric=state.historyMetric||'gmvCents',config=historyMetricConfig();
     if(!Object.hasOwn(config,metric))throw Error('Métrica inválida');
-    const points=validHistoryPoints(state.historyPoints,metric);
+    const points=validHistoryPoints(sliceHistoryPoints(state.historyPoints,state.historyZoom),metric);
     if(!points.length)throw Error('Nenhum dado observado para exportar');
     controlDownload('serie-'+metric+'.json',{accountId:state.accountId||null,filters:state.execFilters,metric,label:config[metric].label,timezone:'UTC',semantics:'Última observação por dia; não é uma soma de vendas',points:points.map(p=>({date:p.date,value:p[metric]}))});
   },
@@ -4787,11 +4871,12 @@ document.addEventListener('change', (e) => {
     ['cmp-primary-from','cmp-primary-to','cmp-previous-from','cmp-previous-to'].forEach((id,i)=>{const input=$('#'+id);if(input)input.value=dates[i];});
   }
   if(['cmp-primary-from','cmp-primary-to','cmp-previous-from','cmp-previous-to'].includes(e.target?.id)&&$('#cmp-preset'))$('#cmp-preset').value='custom';
-  if (e.target?.id === 'history-metric' || e.target?.id === 'history-chart-mode') {
+  if (['history-metric','history-chart-mode','history-zoom'].includes(e.target?.id)) {
     if(e.target.id==='history-metric')state.historyMetric=e.target.value;
+    else if(e.target.id==='history-zoom')state.historyZoom=e.target.value;
     else state.historyChartMode=e.target.value;
     const host = $('#history-chart');
-    if (host) host.innerHTML = renderHistoryChart(state.historyPoints, state.historyMetric || 'gmvCents',state.historyChartMode || 'line');
+    if (host) host.innerHTML = renderHistoryChart(state.historyPoints, state.historyMetric || 'gmvCents',state.historyChartMode || 'line',state.historyZoom||'all');
   }
 });
 
@@ -4891,7 +4976,7 @@ async function boot() {
   });
   window.matchMedia('(max-width: 600px)').addEventListener('change', () => {
     const metric = $('#history-metric');
-    if (metric && !metric.disabled) $('#history-chart').innerHTML = renderHistoryChart(state.historyPoints, metric.value,state.historyChartMode || 'line');
+    if (metric && !metric.disabled) $('#history-chart').innerHTML = renderHistoryChart(state.historyPoints, metric.value,state.historyChartMode || 'line',state.historyZoom||'all');
   });
 
   // A escolha de mostrar o Pré-Start é do servidor (rota `/`), não do navegador:

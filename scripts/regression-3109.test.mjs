@@ -762,3 +762,21 @@ test('impacto de recomendações é estimativa validada e confiança ausente nã
   assert.equal(vm.runInContext('reportedImpact({lowCents:10,highCents:20,unit:"BRL_PER_PERIOD"})',ctx),'10 a 20 / período (estimativa)');
   assert.equal(vm.runInContext('reportedImpact({lowCents:20,highCents:10,unit:"BRL_PER_PERIOD"})',ctx),'—');
 });
+
+
+test('named layouts keep independent widget lists and reject duplicate names',()=>{
+  const ctx=vm.createContext({});
+  vm.runInContext(dashboard.slice(dashboard.indexOf('const DASH_WIDGETS ='),dashboard.indexOf('function mountDashboardWorkspace(')),ctx);
+  const value=JSON.parse(vm.runInContext('JSON.stringify(normalizeDashboardPrefs({accent:"teal",layouts:[{name:"Financeiro",order:["financial"],hidden:["history"]},{name:"financeiro"},{name:"Marketing",order:["history"],compact:["history"]}]}))',ctx));
+  assert.equal(value.layouts.length,2);assert.equal(value.layouts[0].order[0],'financial');assert.equal(value.layouts[1].order[0],'history');assert.equal(value.accent,'teal');
+});
+test('history zoom is based on calendar days, preserving gaps',()=>{
+  const ctx=vm.createContext({});vm.runInContext(dashboard.slice(dashboard.indexOf('function sliceHistoryPoints('),dashboard.indexOf('function renderHistoryChart(')),ctx);
+  assert.equal(vm.runInContext('sliceHistoryPoints([{date:"2026-11-01"},{date:"2026-11-20"},{date:"2026-11-25"}],7).length',ctx),2);
+});
+test('opportunity ranking does not treat unknown impact as zero and filters by observed confidence',()=>{
+  const ctx=vm.createContext({});
+  vm.runInContext(dashboard.slice(dashboard.indexOf('function recommendationImpactRange('),dashboard.indexOf('function renderOpportunityPreview(')),ctx);
+  const result=vm.runInContext('filterOpportunities([{id:"missing",confidence:.9},{id:"observed",confidence:.8,impact_range_json:{unit:"BRL_PER_PERIOD",lowCents:-10,highCents:-5}},{id:"unknown",confidence:null}],"impact","all","",.5).map(r=>r.id).join(",")',ctx);
+  assert.equal(result,'observed,missing');
+});

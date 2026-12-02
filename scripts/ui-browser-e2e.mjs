@@ -53,6 +53,9 @@ try{
   await favorite.locator('xpath=ancestor::details[1]/summary').click();
   await favorite.locator('.lord-star').click();
   assert.equal(await favorite.locator('.lord-star').getAttribute('aria-pressed'),'true');
+  await page.locator('[data-custom=layout-name]').fill('Financeiro semanal');
+  await page.locator('[data-custom=layout-store]').click();
+  await page.locator('[data-custom=accent]').selectOption('teal');
   const response=page.waitForResponse(res=>res.url().endsWith('/api/ipc')&&res.request().postDataJSON()?.method==='ui.preferences.set');
   await page.locator('[data-custom=save]').click();
   assert.equal((await (await response).json()).ok,true);
@@ -63,6 +66,13 @@ try{
   assert.equal(await page.locator('.lord-widget[data-widget=history]').isVisible(),false);
   assert.equal(await page.locator('.lord-widget').first().getAttribute('data-widget'),'extra');
   assert.ok(await page.locator('.lord-quick [data-view=agents]').isVisible());
+  assert.equal(await page.locator('html').getAttribute('data-lord-accent'),'teal');
+  await page.getByRole('button',{name:'Personalizar',exact:true}).click();
+  await page.locator('[data-custom=layout-choice]').selectOption('Financeiro semanal');
+  await page.locator('[data-custom=preset]').selectOption('marketing');
+  await page.locator('[data-custom=layout-load]').click();
+  assert.equal(await page.locator('.lord-widget').first().getAttribute('data-widget'),'extra');
+  await page.getByRole('button',{name:'Personalizar',exact:true}).click();
   await page.screenshot({path:join(output,'dashboard-dark.png'),fullPage:true});
   await page.getByRole('button',{name:'Modo foco',exact:true}).click();
   assert.equal(await page.locator('.sidebar').isVisible(),false);
