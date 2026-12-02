@@ -7,10 +7,10 @@ const code=worker.slice(worker.indexOf('const BROWSER_AGENT_KEY='),worker.indexO
 const origin='https://example.com',root=origin+'/home',sales=origin+'/sales';
 function fixture(){
  const storage:Record<string,any>={},tabs=new Map<number,any>(),events:string[]=[];
- const control={permission:true,owner:'user-a',marketplace:'',account:'store-a',captureCount:0,failCapture:false,failInspection:false,links:[sales,origin+'/checkout','https://other.com/sales'],webSent:false,apiCalls:0,apiAnswer:'LISTINGS',webAvailable:false,webAnswer:'LISTINGS'};
+ const control={permission:true,owner:'user-a',marketplace:'',account:'store-a',captureCount:0,failCapture:false,failInspection:false,links:[sales,origin+'/checkout','https://other.com/sales'],navigationLinks:[] as string[],webSent:false,apiCalls:0,apiAnswer:'LISTINGS',webAvailable:false,webAnswer:'LISTINGS'};
  let seq=0;
  const ctx={URL,TextEncoder,visionRunning:false,GEMINI_VISION_URL:'https://gemini.google.com/app',geminiWebRead:()=>null,crypto:{subtle:webcrypto.subtle,randomUUID},setTimeout:(f:()=>void)=>f(),
-  chrome:{storage:{local:{get:async(k:string)=>({[k]:structuredClone(storage[k])}),set:async(o:Record<string,any>)=>Object.assign(storage,structuredClone(o))}},permissions:{contains:async({origins}:any)=>origins[0].includes('gemini.google.com')?control.webAvailable:control.permission},tabs:{get:async(id:number)=>{if(!tabs.has(id))throw Error('missing');return tabs.get(id);},create:async({url}:any)=>{const t={id:++seq,url,active:false,status:'complete'};tabs.set(t.id,t);return t;},remove:async(id:number)=>{tabs.delete(id);}},scripting:{executeScript:async({func}:any)=>{if(func.name==='browserAgentWebPrepare')return [{result:true}];if(func.name==='browserAgentWebSend'){control.webSent=true;return [{result:{sent:true}}];}if(func.name==='geminiWebRead')return [{result:control.webAnswer}];if(control.failInspection)throw Error('offline');return [{result:{blocked:false,links:control.links,shape:[['MAIN','',2]],controls:{menus:2,buttons:3,fields:4,filters:1}}}];}}},
+  chrome:{storage:{local:{get:async(k:string)=>({[k]:structuredClone(storage[k])}),set:async(o:Record<string,any>)=>Object.assign(storage,structuredClone(o))}},permissions:{contains:async({origins}:any)=>origins[0].includes('gemini.google.com')?control.webAvailable:control.permission},tabs:{get:async(id:number)=>{if(!tabs.has(id))throw Error('missing');return tabs.get(id);},create:async({url}:any)=>{const t={id:++seq,url,active:false,status:'complete'};tabs.set(t.id,t);return t;},remove:async(id:number)=>{tabs.delete(id);}},scripting:{executeScript:async({func}:any)=>{if(func.name==='browserAgentWebPrepare')return [{result:true}];if(func.name==='browserAgentWebSend'){control.webSent=true;return [{result:{sent:true}}];}if(func.name==='geminiWebRead')return [{result:control.webAnswer}];if(control.failInspection)throw Error('offline');return [{result:{blocked:false,links:control.links,navigationLinks:control.navigationLinks,shape:[['MAIN','',2]],controls:{menus:2,buttons:3,fields:4,filters:1}}}];}}},
   callHttp:async()=>{control.apiCalls++;return {ok:true,result:{ok:true,category:control.apiAnswer}};},
   callService:async(method:string,p:any)=>{if(method==='account.list')return {ok:true,result:[{id:'store-a',is_active:1,verified_by_user:1}]};if(p.ownerId&&p.ownerId!==control.owner)return {ok:false};events.push(p.event);return {ok:true,result:{ok:true,ownerId:control.owner}};},
   waitForTabComplete:async()=>{},marketplaceOf:()=>control.marketplace,AUTHORIZED_AREA_KINDS:new Set(['seller_dashboard']),readCapturePageInfo:async(id:number)=>({ok:true,accountId:control.account,pageKind:'seller_dashboard',url:tabs.get(id).url,filterSignature:''}),
@@ -81,5 +81,28 @@ describe('4.0.9 guided planning',()=>{
  it('requires explicit consent before enabling external planning',async()=>{
   const f=fixture();await f.api.browserAgentCommand!('siteAdd',{origin,confirmed:true});
   await expect(f.api.browserAgentCommand!('start',{goal:'ALL',seeds:[root],maxPages:1,confirmed:true,aiApi:true,maxAi:1})).rejects.toThrow('confirme o planejamento externo');
+ });
+});
+
+describe('expanded read navigation',()=>{
+ it('allows bounded report filters and hash routes while rejecting sensitive parameters and paths',()=>{
+  const {api}=fixture();
+  for(const path of ['/sales?page=2&start_date=2026-11-01','/home#/analytics?period=30d','/sales?sort=price&order=desc'])expect(api.browserAgentUrl!(origin+path,[origin])).toBe(origin+path);
+  for(const path of ['/sales?token=x','/sales?next=checkout','/sales?page=1&page=2','/sales?status=delete','/home#/checkout','/home#//other.com/sales','/sales?accountId=2','/sales?period=%2Fcheckout','/alterar','/sales#/excluir'])expect(api.browserAgentUrl!(origin+path,[origin],true)).toBeNull();
+ });
+ it('learns previously unknown menu routes only with discovery enabled and rejects forbidden and foreign links',async()=>{
+  const f=fixture(),unknown=origin+'/insights-center';
+  f.control.links=[unknown,origin+'/arbitrary',origin+'/checkout'];
+  f.control.navigationLinks=[unknown,origin+'/checkout','https://other.com/insights-center'];
+  await f.api.browserAgentCommand!('siteAdd',{origin,confirmed:true});
+  await f.api.browserAgentCommand!('start',{goal:'ALL',seeds:[root],maxPages:2,confirmed:true,explore:true});
+  await f.api.browserAgentTick!();
+  let s=await f.api.browserAgentCommand!('status');expect(s.job.queue).toEqual([unknown]);
+  await f.api.browserAgentTick!();s=await f.api.browserAgentCommand!('status');
+  expect(s.job.seen).toEqual([root,unknown]);
+ });
+ it('keeps legacy strict discovery unless explicitly enabled',async()=>{
+  const f=fixture();f.control.links=[origin+'/insights-center'];f.control.navigationLinks=[origin+'/insights-center'];
+  await start(f);await f.api.browserAgentTick!();expect((await f.api.browserAgentCommand!('status')).job.queue).toEqual([]);
  });
 });
