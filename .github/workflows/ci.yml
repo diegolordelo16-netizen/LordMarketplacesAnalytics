@@ -70,10 +70,23 @@ jobs:
           path: update-payload/
           if-no-files-found: error
 
+  vision-cpu:
+    name: Lord Vision actual CPU inference
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r packages/local-agent/vision/requirements.txt
+      - run: python packages/local-agent/vision/prepare_models.py
+      - run: python packages/local-agent/vision/benchmark.py
+
   windows-upgrade:
     name: Windows installer and actual update/rollback smoke
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -87,6 +100,12 @@ jobs:
       - run: node --test installer/scripts/update-manager.test.mjs
       - name: Install, boot and rollback real built service in temporary Windows directories
         run: node installer/scripts/update-windows-smoke.mjs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r packages/local-agent/vision/requirements.txt
+      - name: Build and benchmark bundled Lord Vision worker
+        run: python packages/local-agent/vision/build_windows.py
       - name: Install Inno Setup
         run: choco install innosetup --no-progress -y
       - name: Package Windows installer
