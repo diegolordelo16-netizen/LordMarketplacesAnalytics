@@ -212,6 +212,14 @@
     "layoutHash": "sha256",
     "pageKind": "commercial page kind"
   },
+  "capture.vision.local": {
+    "accountId": "verified account",
+    "origin": "seller origin",
+    "layoutHash": "sha256",
+    "pageKind": "seller read area",
+    "screenshotPng": "bounded PNG base64 for local inference only",
+    "expectedRevision": "uuid"
+  },
   "capture.vision.api": {
     "accountId": "verified account",
     "origin": "seller origin",
