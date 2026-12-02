@@ -77,6 +77,16 @@ try{
   assert.equal((await health.json()).version,version);
   assert.ok(!readFileSync(join(data,'panel-url.txt'),'utf8').includes('token='));
   const base='http://127.0.0.1:'+port;
+  // Verify the running installed service serves the exact current premium layout,
+  // rather than a stale installed copy or pre-upgrade UI.
+  for(const [route,name] of [['/app','index.html'],['/app.css','app.css'],['/app.js','app.js'],['/prestart.js','prestart.js']]){
+    const response=await fetch(base+route,{signal:AbortSignal.timeout(5000)});
+    assert.equal(response.status,200,'Installed panel route '+route);
+    const expected=readFileSync(join('packages','local-agent','panel','src',name));
+    const actual=Buffer.from(await response.arrayBuffer());
+    assert.ok(actual.equals(expected),'Installed panel asset differs from current source: '+name);
+  }
+  console.log('INSTALLED_PREMIUM_LAYOUT_EVIDENCE exact HTML, CSS, JS and prestart assets PASS');
   const session=await fetch(base+'/api/token',{headers:{'sec-fetch-site':'same-origin'},signal:AbortSignal.timeout(3000)});
   assert.equal(session.ok,true);const token=(await session.json()).result.token;
   assert.ok(token);
