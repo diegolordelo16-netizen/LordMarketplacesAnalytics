@@ -520,6 +520,30 @@ describe('Control Center — auditoria e revogação',()=>{
   });
 });
 
+describe('Rastreabilidade IPC — pesquisa competitiva autônoma',()=>{
+  it('registra execução autorizada, isola a conta e exige evidência nova para concluir',async()=>{
+    const accountId='autonomous-ipc-a',other='autonomous-ipc-b';seedImportAccount(accountId);seedImportAccount(other);
+    const created=await call('competitor.ownProduct.upsert',{accountId,marketplace:'mercado_livre',title:'Produto IPC autônomo',brand:'Marca CI',researchOnly:true});
+    expect(created.ok).toBe(true);
+    const ownProductId=(created.result as {id:string}).id;
+    expect((await call('competitor.autonomous',{action:'enqueue',accountId:other,ownProductId,marketplaces:['mercado_livre']})).ok).toBe(false);
+    expect((await call('competitor.autonomous',{action:'enqueue',accountId,ownProductId,marketplaces:['mercado_livre'],cycles:1})).result).toMatchObject({queued:1});
+    const claim=await call('competitor.autonomous',{action:'claim'});
+    expect(claim.ok).toBe(true);
+    const job=claim.result as {id:string;lease:string;claimed:boolean;ownProductId:string};
+    expect(job).toMatchObject({claimed:true,ownProductId});
+    expect((await call('competitor.autonomous',{action:'finish',id:job.id,lease:job.lease,outcomes:[{marketplace:'mercado_livre',status:'OBSERVED',observedCards:1}]})).result).toMatchObject({status:'NOT_VERIFIED',verified:false,remaining:1});
+    expect((await call('competitor.autonomous',{action:'resume',accountId,id:job.id})).ok).toBe(true);
+    const retry=(await call('competitor.autonomous',{action:'claim'})).result as {id:string;lease:string};
+    expect(retry.id).toBe(job.id);
+    const captured=await call('competitor.capturePublicSearch',{accountId,ownProductId,marketplace:'mercado_livre',sourceUrl:'https://lista.mercadolivre.com.br/produto',observedAt:new Date().toISOString(),candidates:[{externalId:'MLB987654',title:'Produto IPC concorrente',url:'https://produto.mercadolivre.com.br/MLB-987654-produto',priceCents:12000,sponsored:null,observedOrder:1,soldLowerBound:100,soldEvidence:'+100 vendidos'}]});
+    expect(captured.ok).toBe(true);
+    expect((await call('competitor.autonomous',{action:'finish',id:retry.id,lease:retry.lease,outcomes:[{marketplace:'mercado_livre',status:'OBSERVED',observedCards:1}]})).result).toMatchObject({status:'OBSERVED',verified:true,remaining:0});
+    expect((await call('competitor.autonomous',{action:'list',accountId})).result).toEqual(expect.arrayContaining([expect.objectContaining({id:job.id,status:'OBSERVED'})]));
+    expect((await call('competitor.autonomous',{action:'list',accountId:other})).result).toEqual([]);
+  });
+});
+
 describe('Plano de busca competitiva',()=>{
   it('prepara links públicos sem inventar candidatos e isola a conta',async()=>{
     const accountId='search-plan-a',other='search-plan-b';seedImportAccount(accountId);seedImportAccount(other);

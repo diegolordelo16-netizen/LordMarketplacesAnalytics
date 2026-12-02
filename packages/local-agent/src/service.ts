@@ -285,6 +285,7 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'competitor.ownProduct.list': 'view_reports',
   'competitor.search': 'manage_competitors',
   'competitor.searchPlan': 'view_reports',
+  'competitor.autonomous': 'manage_competitors',
   'competitor.capturePublicSearch': 'manage_competitors',
   'competitor.relations': 'view_reports',
   'competitor.approve': 'manage_competitors',
@@ -3354,18 +3355,73 @@ export class LocalService {
       return this.competitors.listOwnProducts(i.accountId);
     });
 
+    this.register('competitor.autonomous',(payload,auth)=>db.transaction(()=>{
+      if(!auth)throw Error('sessão necessária');
+      const markets=z.array(z.enum(['mercado_livre','shopee','amazon'])).min(1).max(3);
+      const schedule={marketplaces:markets,cycles:z.number().int().min(1).max(30).default(1),intervalMinutes:z.number().int().min(15).max(43200).default(1440)};
+      const i=z.discriminatedUnion('action',[
+        z.object({action:z.literal('enqueue'),accountId:z.string().min(1),ownProductId:z.string().min(1).optional(),maxProducts:z.number().int().min(1).max(500).default(50),...schedule}).strict(),
+        z.object({action:z.literal('list'),accountId:z.string().min(1)}).strict(),
+        z.object({action:z.literal('pause'),accountId:z.string().min(1),id:z.string().uuid()}).strict(),
+        z.object({action:z.literal('resume'),accountId:z.string().min(1),id:z.string().uuid()}).strict(),
+        z.object({action:z.literal('claim')}).strict(),
+        z.object({action:z.literal('finish'),id:z.string().uuid(),lease:z.string().uuid(),outcomes:z.array(z.object({marketplace:z.enum(['mercado_livre','shopee','amazon']),status:z.enum(['OBSERVED','NOT_VERIFIED']),observedCards:z.number().int().min(0).max(20).optional(),reason:z.string().max(500).optional()}).strict()).max(3)}).strict()
+      ]).parse(payload);
+      const now=nowIso();
+      if(i.action==='claim'){
+        const row=db.row<{id:string;account_id:string;own_product_id:string;marketplaces_json:string}>(`SELECT j.id,j.account_id,j.own_product_id,j.marketplaces_json FROM competitor_autonomous_jobs j JOIN accounts a ON a.id=j.account_id AND a.is_active=1 WHERE j.requested_by=? AND j.cycles_remaining>0 AND ((j.status='QUEUED' AND j.due_at<=?) OR (j.status='RUNNING' AND j.lease_until<=?)) ORDER BY j.due_at,j.id LIMIT 1`,auth.userId,now,now);
+        if(!row)return {claimed:false};
+        const lease=randomUUID();
+        db.db.prepare("UPDATE competitor_autonomous_jobs SET status='RUNNING',lease_hash=?,lease_until=?,updated_at=? WHERE id=?").run(createHash('sha256').update(lease).digest('hex'),new Date(Date.now()+10*60000).toISOString(),now,row.id);
+        return {claimed:true,id:row.id,accountId:row.account_id,ownProductId:row.own_product_id,marketplaces:JSON.parse(row.marketplaces_json),lease};
+      }
+      if(i.action==='finish'){
+        const row=db.row<{lease_hash:string;lease_until:string;cycles_remaining:number;interval_minutes:number;marketplaces_json:string;own_product_id:string;account_id:string;updated_at:string}>( "SELECT * FROM competitor_autonomous_jobs WHERE id=? AND requested_by=? AND status='RUNNING'",i.id,auth.userId);
+        if(!row||row.lease_until<now||row.lease_hash!==createHash('sha256').update(i.lease).digest('hex'))throw Error('reserva inválida');
+        const requested=JSON.parse(row.marketplaces_json) as string[];
+        if(new Set(i.outcomes.map(o=>o.marketplace)).size!==i.outcomes.length||i.outcomes.some(o=>!requested.includes(o.marketplace)))throw Error('resultado fora do escopo');
+        const verified=requested.every(m=>i.outcomes.some(o=>o.marketplace===m&&o.status==='OBSERVED'&&(o.observedCards??0)>0)&&Boolean(db.row('SELECT id FROM competitor_public_search_observations WHERE account_id=? AND own_product_id=? AND marketplace=? AND observed_at>=? LIMIT 1',row.account_id,row.own_product_id,m,row.updated_at)));
+        const remaining=verified?row.cycles_remaining-1:row.cycles_remaining;
+        const status=verified?(remaining>0?'QUEUED':'OBSERVED'):'NOT_VERIFIED';
+        db.db.prepare('UPDATE competitor_autonomous_jobs SET status=?,cycles_remaining=?,due_at=?,lease_hash=NULL,lease_until=NULL,result_json=?,updated_at=? WHERE id=?').run(status,remaining,new Date(Date.now()+row.interval_minutes*60000).toISOString(),JSON.stringify(i.outcomes),now,i.id);
+        this.audit(auth,'COMPETITOR_AUTONOMOUS_FINISH','competitor_job',i.id,verified?'OK':'FAILED');
+        return {status,remaining,verified};
+      }
+      if(!db.row('SELECT id FROM accounts WHERE id=? AND is_active=1',i.accountId))throw Error('conta ativa necessária');
+      if(i.action==='list')return db.rows('SELECT id,own_product_id,status,cycles_remaining,interval_minutes,due_at,result_json,updated_at FROM competitor_autonomous_jobs WHERE account_id=? AND requested_by=? ORDER BY updated_at DESC LIMIT 500',i.accountId,auth.userId);
+      if(i.action==='pause'||i.action==='resume'){
+        const status=i.action==='pause'?'PAUSED':'QUEUED';
+        const from=i.action==='pause'?"('QUEUED','NOT_VERIFIED')":"('PAUSED','NOT_VERIFIED')";
+        const change=db.db.prepare(`UPDATE competitor_autonomous_jobs SET status=?,due_at=?,updated_at=? WHERE id=? AND account_id=? AND requested_by=? AND cycles_remaining>0 AND status IN ${from}`).run(status,now,now,i.id,i.accountId,auth.userId);
+        if(!change.changes)throw Error('tarefa indisponível para esta ação');
+        this.audit(auth,'COMPETITOR_AUTONOMOUS_'+i.action.toUpperCase(),'competitor_job',i.id,'OK');return {status};
+      }
+      if(i.action!=='enqueue')throw Error('ação inválida');
+      const products=db.rows<{id:string}>(`SELECT id FROM own_products WHERE account_id=? AND ((? IS NOT NULL AND id=?) OR (? IS NULL AND listing_id IS NOT NULL AND research_only=0)) ORDER BY id LIMIT ?`,i.accountId,i.ownProductId??null,i.ownProductId??null,i.ownProductId??null,i.maxProducts+1);
+      if(!products.length)throw Error('nenhum produto encontrado; capture anúncios da loja primeiro');
+      const active=db.row<{n:number}>("SELECT COUNT(*) n FROM competitor_autonomous_jobs WHERE account_id=? AND status IN ('QUEUED','RUNNING','PAUSED','NOT_VERIFIED') AND cycles_remaining>0",i.accountId)?.n??0;
+      if(active+Math.min(products.length,i.maxProducts)>500)throw Error('limite de 500 tarefas ativas por conta');
+      let queued=0;
+      for(const p of products.slice(0,i.maxProducts)){
+        if(db.row("SELECT id FROM competitor_autonomous_jobs WHERE account_id=? AND own_product_id=? AND cycles_remaining>0 AND status IN ('QUEUED','RUNNING','PAUSED','NOT_VERIFIED')",i.accountId,p.id))continue;
+        db.db.prepare("INSERT INTO competitor_autonomous_jobs(id,account_id,own_product_id,marketplaces_json,status,cycles_remaining,interval_minutes,due_at,requested_by,created_at,updated_at) VALUES(?,?,?,?,'QUEUED',?,?,?,?,?,?)").run(randomUUID(),i.accountId,p.id,JSON.stringify([...new Set(i.marketplaces)]),i.cycles,i.intervalMinutes,now,auth.userId,now,now);queued++;
+      }
+      this.audit(auth,'COMPETITOR_AUTONOMOUS_ENQUEUE','account',i.accountId,'OK',String(queued)+' tarefas');
+      return {queued,truncated:products.length>i.maxProducts};
+    }));
+
     this.register('competitor.searchPlan',payload=>{
       const i=z.object({accountId:z.string().min(1),ownProductId:z.string().min(1),marketplaces:z.array(z.enum(['mercado_livre','shopee','amazon'])).min(1).max(3)}).strict().parse(payload);
-      const own=db.row<{title:string;brand:string|null;model:string|null;attributes_json:string|null;sku:string|null}>(`SELECT o.title,o.brand,o.model,o.attributes_json,s.sku_code AS sku FROM own_products o JOIN accounts a ON a.id=o.account_id AND a.is_active=1 LEFT JOIN listings l ON l.id=o.listing_id AND l.account_id=o.account_id LEFT JOIN skus s ON s.id=l.sku_id AND s.account_id=o.account_id WHERE o.id=? AND o.account_id=?`,i.ownProductId,i.accountId);
+      const own=db.row<{title:string;brand:string|null;model:string|null;attributes_json:string|null;research_only:number;sku:string|null}>(`SELECT o.title,o.brand,o.model,o.attributes_json,o.research_only,s.sku_code AS sku FROM own_products o JOIN accounts a ON a.id=o.account_id AND a.is_active=1 LEFT JOIN listings l ON l.id=o.listing_id AND l.account_id=o.account_id LEFT JOIN skus s ON s.id=l.sku_id AND s.account_id=o.account_id WHERE o.id=? AND o.account_id=?`,i.ownProductId,i.accountId);
       if(!own)throw Error('produto não pertence à conta ativa');
       const attrs=parseJsonObject(own.attributes_json??'{}');
-      const queries=[{kind:'TITLE',term:own.title},{kind:'BRAND_MODEL',term:[own.brand,own.model].filter(Boolean).join(' ')},{kind:'SKU',term:own.sku??''},{kind:'ATTRIBUTES',term:[own.brand,own.model,...Object.values(attrs).filter(v=>typeof v==='string').slice(0,3)].filter(Boolean).join(' ')}];
+      const queries=[{kind:'TITLE',term:[own.title,own.research_only===1&&own.brand&&!own.title.toLocaleLowerCase('pt-BR').includes(own.brand.toLocaleLowerCase('pt-BR'))?own.brand:null].filter(Boolean).join(' ')},{kind:'BRAND_MODEL',term:[own.brand,own.model].filter(Boolean).join(' ')},{kind:'SKU',term:own.sku??''},{kind:'ATTRIBUTES',term:[own.brand,own.model,...Object.values(attrs).filter(v=>typeof v==='string').slice(0,3)].filter(Boolean).join(' ')}];
       const unique=new Set<string>();
       const links=queries.filter(q=>{q.term=q.term.trim().slice(0,200);const key=q.term.toLowerCase();if(q.term.length<2||unique.has(key))return false;unique.add(key);return true;}).flatMap(q=>[...new Set(i.marketplaces)].map(m=>({marketplace:m,...q,url:m==='mercado_livre'?'https://lista.mercadolivre.com.br/'+encodeURIComponent(q.term):m==='shopee'?'https://shopee.com.br/search?keyword='+encodeURIComponent(q.term):'https://www.amazon.com.br/s?k='+encodeURIComponent(q.term),targetResults:20})));
       return {links,note:'Abra as buscas públicas e importe candidatos observados. Nenhuma busca remota ou posição foi confirmada pelo plano.'};
     });
     this.register('competitor.capturePublicSearch',(payload,auth)=>db.transaction(()=>{
-      const i=z.object({accountId:z.string().min(1),ownProductId:z.string().min(1),marketplace:z.enum(['mercado_livre','shopee','amazon']),sourceUrl:z.string().url().max(2048),observedAt:z.string().datetime(),candidates:z.array(z.object({externalId:z.string().min(1).max(100),title:z.string().trim().min(2).max(500),url:z.string().url().max(2048),priceCents:z.number().int().nonnegative().nullable(),sponsored:z.boolean().nullable(),observedOrder:z.number().int().min(1).max(20)}).strict()).min(1).max(20)}).strict().parse(payload);
+      const i=z.object({accountId:z.string().min(1),ownProductId:z.string().min(1),marketplace:z.enum(['mercado_livre','shopee','amazon']),sourceUrl:z.string().url().max(2048),observedAt:z.string().datetime(),candidates:z.array(z.object({externalId:z.string().min(1).max(100),title:z.string().trim().min(2).max(500),url:z.string().url().max(2048),priceCents:z.number().int().nonnegative().nullable(),sponsored:z.boolean().nullable(),observedOrder:z.number().int().min(1).max(20),soldLowerBound:z.number().int().min(0).max(1000000000).nullable().optional(),soldEvidence:z.string().max(100).nullable().optional(),rating:z.number().min(0).max(5).nullable().optional(),reviews:z.number().int().min(0).max(1000000000).nullable().optional()}).strict()).min(1).max(20)}).strict().parse(payload);
       if(!db.row('SELECT o.id FROM own_products o JOIN accounts a ON a.id=o.account_id AND a.is_active=1 WHERE o.id=? AND o.account_id=?',i.ownProductId,i.accountId))throw Error('produto não pertence à conta ativa');
       if(Math.abs(Date.now()-Date.parse(i.observedAt))>5*60000)throw Error('captura pública fora da janela de 5 minutos');
       const source=new URL(i.sourceUrl),allowed=(url:URL)=>url.protocol==='https:'&&!url.username&&!url.password&&!url.port;
@@ -3373,16 +3429,22 @@ export class LocalService {
       if(!searchPage)throw Error('página pública de busca não reconhecida');
       if(new Set(i.candidates.map(r=>r.externalId)).size!==i.candidates.length||new Set(i.candidates.map(r=>r.observedOrder)).size!==i.candidates.length)throw Error('candidatos/ordem duplicados');
       for(const row of i.candidates){
+        if(row.soldLowerBound!=null){
+          const evidence=row.soldEvidence??'';
+          const m=evidence.match(/^(?:mais de\s+|\+\s*)?(\d{1,3}(?:\.\d{3})+|\d+)(?:\s*(mil))?\s+(?:vendidos?|vendidas?|comprados?|compradas?)(?:\s+no mês passado)?$/i);
+          const minimum=m?Number(m[1]!.replace(/\./g,''))*(m[2]?1000:1):NaN;
+          if(!Number.isSafeInteger(minimum)||minimum!==row.soldLowerBound)throw Error('quantidade vendida sem evidência explícita correspondente');
+        }else if(row.soldEvidence)throw Error('evidência de vendas sem valor interpretável');
         const url=new URL(row.url);
         const id=i.marketplace==='mercado_livre'?url.pathname.match(/(?:MLB-?)(\d{5,17})(?=[^0-9]|$)/i)?.[1]:i.marketplace==='shopee'?url.pathname.match(/(?:-i\.|\/product\/)(\d+)[./](\d+)(?:$|\/)/)?.slice(1).join('.'):url.pathname.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})(?:$|\/)/i)?.[1]?.toUpperCase();
         const canonical=i.marketplace==='mercado_livre'&&id?'MLB'+id:id;
         const host=i.marketplace==='mercado_livre'?/(^|\.)mercadolivre\.com\.br$/i.test(url.hostname):i.marketplace==='shopee'?url.hostname==='shopee.com.br':url.hostname==='www.amazon.com.br';
         if(!allowed(url)||!host||!canonical||canonical!==row.externalId||url.search||url.hash)throw Error('identidade pública do candidato incompatível');
       }
-      const result=this.competitors.search({ownProductId:i.ownProductId,marketplaces:[i.marketplace],sourceClass:'A_PRIMARY_UI',discoveryMethod:'BUSCA_ASSISTIDA',candidates:i.candidates.map(row=>({marketplace:i.marketplace,externalId:row.externalId,title:row.title,url:row.url,priceCents:row.priceCents}))});
+      const result=this.competitors.search({ownProductId:i.ownProductId,marketplaces:[i.marketplace],sourceClass:'A_PRIMARY_UI',discoveryMethod:'BUSCA_ASSISTIDA',candidates:i.candidates.map(row=>({marketplace:i.marketplace,externalId:row.externalId,title:row.title,url:row.url,priceCents:row.priceCents,rating:row.rating??null,reviews:row.reviews??null}))});
       for(const row of i.candidates){
         const candidate=db.row<{id:string}>('SELECT id FROM competitor_candidates WHERE own_product_id=? AND marketplace=? AND external_id=?',i.ownProductId,i.marketplace,row.externalId);if(!candidate)throw Error('candidato não persistido');
-        db.db.prepare('INSERT INTO competitor_public_search_observations(id,run_id,account_id,own_product_id,candidate_id,marketplace,source_url,observed_at,observed_order,title,price_cents,sponsored) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run(randomUUID(),result.runId,i.accountId,i.ownProductId,candidate.id,i.marketplace,source.origin+source.pathname,i.observedAt,row.observedOrder,row.title,row.priceCents,row.sponsored===null?null:Number(row.sponsored));
+        db.db.prepare('INSERT INTO competitor_public_search_observations(id,run_id,account_id,own_product_id,candidate_id,marketplace,source_url,observed_at,observed_order,title,price_cents,sponsored,sold_lower_bound,sold_evidence,rating,reviews) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(randomUUID(),result.runId,i.accountId,i.ownProductId,candidate.id,i.marketplace,source.origin+source.pathname,i.observedAt,row.observedOrder,row.title,row.priceCents,row.sponsored===null?null:Number(row.sponsored),row.soldLowerBound??null,row.soldEvidence??null,row.rating??null,row.reviews??null);
         const active=db.row<{id:string}>("SELECT id FROM competitor_relations WHERE own_product_id=? AND candidate_id=? AND status='APROVADO' AND monitoring_state='ATIVO'",i.ownProductId,candidate.id);
         if(active && !db.row('SELECT id FROM competitor_monitoring_points WHERE relation_id=? AND captured_at=?',active.id,i.observedAt)){
           db.db.prepare('INSERT INTO competitor_monitoring_points(id,relation_id,captured_at,price_cents,title,sponsored,source_class,evidence_json) VALUES(?,?,?,?,?,?,?,?)').run(randomUUID(),active.id,i.observedAt,row.priceCents,row.title,row.sponsored===null?null:Number(row.sponsored),'A_PRIMARY_UI',JSON.stringify({source:'PUBLIC_SEARCH_CARD',observedOrder:String(row.observedOrder)}));

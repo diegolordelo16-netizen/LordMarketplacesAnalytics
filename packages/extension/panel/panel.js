@@ -769,7 +769,7 @@ async function compProducts(){
   $('comp-content-relation').replaceChildren();++compRelationsLoad;
   if(!accountId)return;
   const r=await call('competitor.ownProduct.list',{accountId});if(generation!==compLoad||accountId!==$('comp-account').value)return;
-  for(const row of r?.ok?r.result??[]:[]){const o=document.createElement('option');o.value=row.id;o.textContent=row.title;select.append(o);}
+  for(const row of r?.ok?r.result??[]:[]){const o=document.createElement('option');o.value=row.id;o.textContent=(row.research_only?'Pesquisa: ':'')+row.title;select.append(o);}
   await compRelations();
 }
 async function compAccounts(){
@@ -806,6 +806,36 @@ document.addEventListener('DOMContentLoaded', async () => {
     try{const r=await call('competitor.executePublicPlan',{accountId,ownProductId,kind,marketplaces,confirmed:true});out.textContent=r?.ok?JSON.stringify(r.result.outcomes):r?.error?.message||'Busca não concluída.';}
     finally{button.disabled=false;}
   });
+  const selectedResearchMarkets=()=>[['comp-ml','mercado_livre'],['comp-shopee','shopee'],['comp-amazon','amazon']].filter(([id])=>$(id).checked).map(([,value])=>value);
+  $('comp-research').addEventListener('click',async()=>{
+    const accountId=$('comp-account').value,title=$('comp-research-product').value.trim(),brand=$('comp-research-brand').value.trim(),marketplaces=selectedResearchMarkets(),out=$('comp-out'),button=$('comp-research');
+    if(!accountId||title.length<2||!marketplaces.length){out.textContent='Informe loja, produto e marketplaces.';return;}
+    if(!confirm('Pesquisar os resultados públicos e salvar a referência de pesquisa sem alterar o catálogo da loja?'))return;
+    button.disabled=true;out.textContent='Pesquisando produto e marca…';
+    try{
+      const r=await call('competitor.ownProduct.upsert',{accountId,marketplace:marketplaces[0],title,brand:brand||null,researchOnly:true});
+      if(!r?.ok||!r.result?.id)throw Error(r?.error?.message||'Referência não registrada.');
+      const result=await call('competitor.executePublicPlan',{accountId,ownProductId:r.result.id,kind:'TITLE',marketplaces,confirmed:true});
+      if(!result?.ok)throw Error(result?.error?.message||'Pesquisa não concluída.');
+      out.textContent=JSON.stringify(result.result.outcomes)+' · Consulte o ranking no painel principal.';
+      await compProducts();$('comp-product').value=r.result.id;await compRelations();
+    }catch(e){out.textContent=String(e?.message||e);}finally{button.disabled=false;}
+  });
+  async function catalogAction(action){
+    const out=$('comp-catalog-out'),button=$('comp-catalog-'+action),accountId=$('comp-account').value,marketplaces=selectedResearchMarkets(),maxProducts=Number($('comp-catalog-limit').value);
+    if(action==='start'){
+      if(!accountId||!marketplaces.length||!Number.isInteger(maxProducts)||maxProducts<1||maxProducts>500){out.textContent='Selecione loja, marketplaces e limite válido.';return;}
+      if(!confirm('Pesquisar concorrentes de até '+maxProducts+' produtos capturados, um produto por ciclo?'))return;
+    }
+    button.disabled=true;
+    try{
+      const r=await call('competitor.catalog.'+action,{accountId,marketplaces,maxProducts,confirmed:action==='start'});
+      if(!r?.ok)throw Error(r?.error?.message||'Operação recusada.');
+      const v=r.result;if(!v){out.textContent='Nenhuma fila.';return;}
+      out.textContent=(v.enabled?'Ativa':'Pausada/concluída')+' · '+(v.index??0)+'/'+(v.total??0)+' produtos processados · '+(v.results??[]).filter(x=>x.status==='OBSERVED').length+' com evidência · '+(v.results??[]).filter(x=>x.status==='NOT_VERIFIED').length+' não verificados'+(v.truncated?' · limite de produtos atingido':'')+(v.error?' · '+v.error:'');
+    }catch(e){out.textContent=String(e?.message||e);}finally{button.disabled=false;}
+  }
+  for(const action of ['start','stop','status'])$('comp-catalog-'+action).addEventListener('click',()=>void catalogAction(action));
   async function scheduleAction(action){
     const out=$('comp-schedule-out'),buttons=['comp-schedule-start','comp-schedule-stop','comp-schedule-status'].map($);
     const accountId=$('comp-account').value,ownProductId=$('comp-product').value,kind=$('comp-kind').value,runs=Number($('comp-runs').value);

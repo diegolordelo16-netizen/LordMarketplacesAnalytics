@@ -72,6 +72,15 @@
       <label class="field-label" for="comp-kind">Critério do plano</label><select id="comp-kind"><option value="TITLE">Título</option><option value="BRAND_MODEL">Marca/modelo</option><option value="SKU">SKU</option><option value="ATTRIBUTES">Atributos</option></select>
       <label><input id="comp-ml" type="checkbox" checked> Mercado Livre</label><label><input id="comp-shopee" type="checkbox"> Shopee</label><label><input id="comp-amazon" type="checkbox"> Amazon</label>
       <button id="comp-plan">Executar plano de busca (até 3 abas)</button>
+      <label class="field-label" for="comp-research-product">Produto para pesquisa livre</label><input id="comp-research-product" maxlength="200">
+      <label class="field-label" for="comp-research-brand">Marca (opcional)</label><input id="comp-research-brand" maxlength="200">
+      <button id="comp-research">Pesquisar produto e marca</button>
+      <label class="field-label" for="comp-catalog-limit">Limite de produtos por varredura</label><input id="comp-catalog-limit" type="number" min="1" max="500" step="1" value="50">
+      <button id="comp-catalog-start">Varrer concorrentes do catálogo</button>
+      <button id="comp-catalog-stop">Pausar varredura de catálogo</button>
+      <button id="comp-catalog-status">Consultar progresso do catálogo</button>
+      <p id="comp-catalog-out" class="hint" role="status">Nenhuma varredura solicitada.</p>
+      <p class="hint">Resultados e ranking por vendas visíveis ficam no painel principal. Posição da busca não é volume de vendas.</p>
       <label class="field-label" for="comp-runs">Monitoramento diário (1 a 30 ciclos)</label><input id="comp-runs" type="number" min="1" max="30" step="1" value="7">
       <button id="comp-schedule-start">Autorizar agendamento diário</button>
       <button id="comp-schedule-stop">Desativar agendamento</button>

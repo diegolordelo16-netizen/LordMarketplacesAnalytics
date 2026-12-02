@@ -566,7 +566,7 @@ async function viewListings() {
       <td>${qualityBadge(s.quality || s.status)}</td></tr>`),
     'Nenhum snapshot. Use a extensão na página do anúncio para capturar.')
     + '<div class="actions"><button class="btn" data-act="nav" data-view="browserSync">Abrir Extensão & Coletas</button></div>')
-  + card('Indicadores observados da loja',table(['Área','Conversão exibida','Conversão Ads exibida','Cliques orgânicos','Período/filtros observados','Capturado em'],(accountSnaps||[]).map(s=>`<tr><td>${esc(s.page_kind)}</td><td>${typeof s.metrics?.conversionRatePct==='number'?num(s.metrics.conversionRatePct)+'%':'—'}</td><td>${typeof s.metrics?.adConversionRatePct==='number'?num(s.metrics.adConversionRatePct)+'%':'—'}</td><td>${typeof s.metrics?.organicClicks==='number'?num(s.metrics.organicClicks):'—'}</td><td>${esc(s.evidence?.filtersAndPeriod||'não informado')}</td><td>${dt(s.captured_at)}</td></tr>`),'Selecione uma loja com capturas. Valores ausentes não são zeros.')+'<p class="muted small">Taxas exibidas na origem; não substituem KPIs calculados nem comprovam períodos compatíveis.</p>')
+  + card('Indicadores observados da loja',table(['Área','Vendas brutas','Pedidos','Conversão exibida','Conversão Ads exibida','Cliques orgânicos','Período/filtros observados','Capturado em'],(accountSnaps||[]).map(s=>`<tr><td>${esc(s.page_kind)}</td><td>${typeof s.metrics?.gmv==='number'?brl(Math.round(s.metrics.gmv*100)):'—'}<div class="small muted">${esc(s.evidence?.gmv||'')}</div></td><td>${typeof s.metrics?.orders==='number'?num(s.metrics.orders):'—'}</td><td>${typeof s.metrics?.conversionRatePct==='number'?num(s.metrics.conversionRatePct)+'%':'—'}</td><td>${typeof s.metrics?.adConversionRatePct==='number'?num(s.metrics.adConversionRatePct)+'%':'—'}</td><td>${typeof s.metrics?.organicClicks==='number'?num(s.metrics.organicClicks):'—'}</td><td>${esc(s.evidence?.filtersAndPeriod||'não informado')}</td><td>${dt(s.captured_at)}</td></tr>`),'Selecione uma loja com capturas. Valores ausentes não são zeros.')+'<p class="muted small">Taxas exibidas na origem; não substituem KPIs calculados nem comprovam períodos compatíveis.</p>')
   + card('Reputação observada da loja',table(['Indicador','Valor','Evidência','Data'],(accountSnaps||[]).filter(s=>s.page_kind==='seller_reputation').flatMap(s=>Object.entries({"sellerCancellationRatePct":"Cancelamento pelo vendedor","complaintRatePct":"Reclamações","onTimeShippingRatePct":"Envio no prazo","responseRatePct":"Resposta","orderDefectRatePct":"Pedidos com defeito","lateShipmentRatePct":"Envios atrasados","validTrackingRatePct":"Rastreio válido","nonFulfillmentRatePct":"Não cumprimento","chatResponseRatePct":"Resposta do chat","mediatedComplaintRatePct":"Reclamações mediadas"}).filter(([key])=>typeof s.metrics?.[key]==='number').map(([key,label])=>`<tr><td>${esc(label)}</td><td>${num(s.metrics[key])}%</td><td>${esc(s.evidence?.[key]||'—')}</td><td>${dt(s.captured_at)}</td></tr>`)),'Nenhum indicador explícito de reputação capturado.'))
   + card('Campanhas, anúncios Ads, variações e armazéns capturados',table(['Tipo','Identificador','Entidade pai','Indicadores observados','Origem / filtros','Capturado em'],(details||[]).map(s=>`<tr><td>${esc(s.kind)}</td><td>${esc(s.external_id)}${s.label?`<div class="muted small">${esc(s.label)}</div>`:''}</td><td>${esc(s.parent_external_id||'—')}</td><td>${Object.entries(s.metrics||{}).map(([key,value])=>`${esc(key)}: ${esc(value)}`).join('<br>')}</td><td>${esc(s.context?.filtersAndPeriod||'período não informado')}</td><td>${dt(s.captured_at)}</td></tr>`),'Nenhum detalhe com identidade e dados reconhecidos. Abra uma página correspondente do vendedor.')+'<p class="muted small">Dados capturados por entidade; não são somados aos totais da loja.</p>')
   + card('Dados textuais de gráficos',table(['Gráfico','Série','Dimensão','Valor observado','Unidade','Filtros','Capturado em'],(chartPoints||[]).map(p=>`<tr><td>${esc(p.chart_title)}</td><td>${esc(p.series)}</td><td>${esc(p.dimension)}</td><td>${esc(p.raw_text)}</td><td>${esc(p.unit==='UNSPECIFIED'?'Não especificada':p.unit)}</td><td>${esc(p.filter_signature||'—')}</td><td>${dt(p.captured_at)}</td></tr>`),'Nenhuma série textual reconhecida. Gráficos somente visuais não são estimados.')+'<p class="muted small">Pontos observados em tabelas visíveis associadas aos gráficos, sem soma automática aos KPIs.</p>')
@@ -772,7 +772,34 @@ async function viewCompetition() {
   const rules = s.learningRules || [];
   const legacy=accountId?await api('competitor.list',{accountId}).catch(error=>({error:error.message})):null;
 
-  return card('Meu produto', `
+  const ranking=Array.isArray(s.publicRanking)?s.publicRanking:[];
+  const rankGroups=new Map();
+  for(const row of ranking){
+    const period=row.sold_lower_bound==null?'Sem volume informado':/no mês passado$/i.test(row.sold_evidence||'')?'Mês passado':'Período não declarado';
+    const key=row.marketplace+' · '+period;
+    if(!rankGroups.has(key))rankGroups.set(key,[]);
+    rankGroups.get(key).push(row);
+  }
+  const rankingCard=card('Ranking competitivo — evidências públicas',
+    '<p class="muted small">Selecione um produto ou referência de pesquisa. Os grupos separam marketplace e período informado. Ordenação por quantidade mínima vendida visível; quando ausente, por posição observada na busca. Não representa faturamento, participação de mercado ou ranking absoluto.</p>'+
+    ([...rankGroups].map(([group,rows])=>'<h3>'+esc(group)+'</h3>'+table(['Ordem','Produto','Vendas exibidas','Preço','Avaliação','Avaliações','Posição observada','Patrocinado','Similaridade','Captura'],rows.map((r,index)=>'<tr><td>'+num(index+1)+'</td><td>'+esc(r.title)+(r.url?'<div class="small muted">'+esc(r.url)+'</div>':'')+'</td><td>'+esc(r.sold_evidence||'Não informado')+'</td><td>'+(r.price_cents==null?'—':brl(r.price_cents))+'</td><td>'+(r.rating==null?'—':num(r.rating,2))+'</td><td>'+(r.reviews==null?'—':num(r.reviews))+'</td><td>'+num(r.observed_order)+'</td><td>'+(r.sponsored===1?'Sim':'Não identificado')+'</td><td>'+(r.similarity_pct==null?'—':num(r.similarity_pct,1)+'%')+'</td><td>'+dt(r.observed_at)+'</td></tr>'),'Sem resultados.')).join('')||'<p>Nenhuma evidência pública coletada. Use a pesquisa de produto e marca ou a varredura do catálogo na extensão.</p>'));
+  const jobs=accountId?await api('competitor.autonomous',{action:'list',accountId}).catch(()=>[]):[];
+  const autonomousCard=card('Pesquisa e monitoramento autônomos', `
+    <div class="form-grid">
+      <label>Produto para pesquisa livre<input id="autocomp-title" maxlength="200"></label>
+      <label>Marca (opcional)<input id="autocomp-brand" maxlength="200"></label>
+      <label>Limite de produtos do catálogo<input id="autocomp-limit" type="number" min="1" max="500" value="50"></label>
+      <label>Ciclos de monitoramento<input id="autocomp-cycles" type="number" min="1" max="30" value="1"></label>
+      <label>Intervalo (minutos)<input id="autocomp-interval" type="number" min="15" max="43200" value="1440"></label>
+      <div><span class="small muted">Marketplaces</span>${['mercado_livre','shopee','amazon'].map(m=>'<label class="chk"><input class="autocomp-mp" type="checkbox" value="'+m+'" '+(m==='mercado_livre'?'checked':'')+'> '+m+'</label>').join('')}</div>
+    </div><div class="actions">
+      <button class="btn primary" data-act="autocomp-research" ${accountId?'':'disabled'}>Pesquisar produto e marca</button>
+      <button class="btn" data-act="autocomp-selected" ${ownProductId?'':'disabled'}>Pesquisar produto selecionado</button>
+      <button class="btn" data-act="autocomp-catalog" ${accountId?'':'disabled'}>Varrer catálogo capturado</button>
+      <button class="btn ghost" data-act="autocomp-refresh">Atualizar resultados</button>
+    </div><p class="muted small">A extensão executa as tarefas com o navegador aberto. A pesquisa não altera anúncios. Amazon exige permissão pública concedida na extensão. Ciclos falhos ficam disponíveis para revisão.</p>`
+    +table(['Produto','Estado','Ciclos restantes','Próxima execução','Resultado','Ações'],(Array.isArray(jobs)?jobs:[]).map(j=>'<tr><td>'+esc(products.find(p=>p.id===j.own_product_id)?.title||j.own_product_id)+'</td><td>'+esc(j.status)+'</td><td>'+num(j.cycles_remaining)+'</td><td>'+dt(j.due_at)+'</td><td>'+esc(j.result_json||'—')+'</td><td>'+(['QUEUED','NOT_VERIFIED','PAUSED'].includes(j.status)&&j.cycles_remaining>0?(j.status==='QUEUED'?'<button class="btn tiny" data-act="autocomp-pause" data-id="'+esc(j.id)+'">Pausar</button>':'<button class="btn tiny" data-act="autocomp-resume" data-id="'+esc(j.id)+'">Retomar</button>'):'')+'</td></tr>'),'Nenhuma tarefa registrada.'));
+  return autonomousCard + rankingCard + card('Meu produto', `
     <div class="form-grid">
       <label>Título <input id="op-title" placeholder="Capacete Norisk FF302 Fechado Fosco Preto"></label>
       <label>Marca <input id="op-brand" placeholder="Norisk"></label>
@@ -788,7 +815,7 @@ async function viewCompetition() {
     <p class="muted small">Informe o link e a extensão preenche os dados ao capturar a página; o cadastro manual continua válido.</p>`)
   + card('Produtos cadastrados', table(['Produto', 'Marketplace', 'Preço', 'Ações'],
     (products || []).map((p) => `<tr>
-      <td>${esc(p.title)}</td><td>${esc(p.marketplace)}</td><td>${brl(p.price_cents)}</td>
+      <td>${p.research_only?'<span class="small muted">Referência de pesquisa · </span>':''}${esc(p.title)}</td><td>${esc(p.marketplace)}</td><td>${p.price_cents==null?'—':brl(p.price_cents)}</td>
       <td><button class="btn tiny ${ownProductId === p.id ? 'primary' : ''}" data-act="own-select" data-id="${p.id}">Selecionar</button></td></tr>`),
     'Nenhum produto próprio cadastrado.'))
   + card('Busca assistida de concorrentes', `
@@ -1595,7 +1622,7 @@ async function viewBrowserSync() {
     +table(['Origem','Destino','Observações'],memory.transitions.map(r=>'<tr><td>'+esc(r.from_route)+'</td><td>'+esc(r.to_route)+'</td><td>'+esc(r.observations)+'</td></tr>'),'Nenhuma transição observada.')
     +table(['Rota','Ação observada','Observações'],memory.actions.map(r=>'<tr><td>'+esc(r.route)+'</td><td>'+esc(r.action_kind)+'</td><td>'+esc(r.observations)+'</td></tr>'),'Nenhuma ação interna observada.'));
   const transport = connection.diagnosis;
-  return navigationCard + card('Conexão com a extensão', `
+  return card('Central de varredura autônoma', `<p>Inicie a leitura das lojas cadastradas por aqui. A extensão reutiliza a sessão autenticada, abre o portal quando necessário e grava as páginas reconhecidas no banco. Não troca de conta nem realiza alterações comerciais.</p><div class="actions"><button class="btn primary" data-act="browser-sync-all-now">Varrer todas as lojas ativas</button><button class="btn" data-act="browser-sync-account-now" ${state.accountId?'':'disabled'}>Varrer loja selecionada</button><button class="btn ghost" data-act="browser-sync-refresh">Atualizar progresso</button></div>`) + navigationCard + card('Conexão com a extensão', `
     <p>${connection.error ? esc(connection.error) : connection.connected ? 'A extensão respondeu ao serviço local.' : 'Aguardando sinal da extensão.'}</p>
     <dl>
       <dt>Último sinal</dt><dd>${dt(connection.lastSeenAt)}</dd>
@@ -1614,13 +1641,13 @@ async function viewBrowserSync() {
     <p class="muted small">O perfil define a política de análise. Configure a frequência nas rotinas de coleta, análise e relatório.</p>
   `)
   + card('Solicitar coleta no navegador', `
-    <p class="muted small">O worker recebe a solicitação quando a extensão estiver aberta. Abra as abas de vendedor autenticadas das lojas que deseja coletar.</p>
+    <p class="muted small">A extensão recebe a solicitação mesmo com o painel lateral fechado, enquanto o navegador estiver em execução. Se necessário, abre o portal conhecido; o login e a identidade da loja precisam estar válidos.</p>
     <div class="form-grid">
       <label>Escopo<select id="browser-sync-scope">${Object.entries(SYNC_SCOPES).map(([value, label]) => `<option value="${value}" ${value === 'ACCOUNT' && !state.accountId ? 'disabled' : ''}>${esc(label)}</option>`).join('')}</select></label>
       <label>Recorrência<select id="browser-sync-cadence"><option value="1h">A cada hora</option><option value="6h">A cada 6 horas</option><option value="daily">Diária</option><option value="weekly">Semanal</option><option value="custom">Personalizada</option></select></label>
       <label id="browser-sync-interval-wrap" hidden>Intervalo em minutos<input id="browser-sync-interval" type="number" min="15" max="43200" step="1" value="60"></label>
     </div>
-    <div class="actions"><button class="btn primary" data-act="browser-sync-request">Solicitar agora</button><button class="btn" data-act="browser-sync-schedule">Agendar coleta</button></div>
+    <div class="actions"><button class="btn primary" data-act="browser-sync-request">Iniciar varredura</button><button class="btn" data-act="browser-sync-schedule">Agendar coleta</button></div>
     <p class="muted small">Coleta avançada: selecione uma loja, abra sua lista de anúncios e mantenha a página inicial e os filtros para retomar. Processa até cinco novas páginas por execução, até 50 por lote lógico.</p>
     <button class="btn" data-act="browser-sync-advanced" ${state.accountId?'':'disabled'}>Solicitar coleta avançada de anúncios</button>
   `)
@@ -1657,7 +1684,7 @@ async function showBrowserSyncBatch() {
   const rows = data.accounts.map((row) => `<tr><td>${esc(row.account_id)}</td><td>${esc(row.marketplace)}</td>
     <td>${esc(syncLabel(row.status))}</td><td>${num(row.pages_succeeded)}/${num(row.pages_scanned)}</td><td>${esc(row.error ?? '')}<div class="muted small">${num(row.pendingPages??0)} páginas na fila${row.unsupportedLinks?' · cobertura exige revisão manual':''}${row.stoppedReason?` · ${esc(row.stoppedReason)}`:''}</div></td></tr>`);
   const pages = data.pageRuns.map((row) => `<tr><td>${esc(row.account_id)}</td><td>${num(row.page_no)}${row.spa_page?` · SPA ${num(row.spa_page)}`:''}</td>
-    <td>${esc(row.page_kind)}</td><td>${esc(syncLabel(row.status))}</td><td>${esc(row.error ?? '')}</td></tr>`);
+    <td>${esc(row.page_kind)}<div class="small muted" style="overflow-wrap:anywhere">${esc(row.page_url??'')}</div></td><td>${esc(syncLabel(row.status))}</td><td>${esc(row.error ?? '')}</td></tr>`);
   const content = card(`Progresso do lote · ${esc(syncLabel(data.batch?.status))}`,
     table(['Conta','Marketplace','Estado','Páginas concluídas','Observação'], rows) +
     table(['Conta','Página','Área','Estado','Observação'], pages, 'Nenhuma página registrada.')+`<div class="actions"><button class="btn" data-act="browser-sync-prev-page" ${offset===0?'disabled':''}>Anteriores</button><span>${data.totalPageRuns?offset+1:0}–${Math.min(offset+100,data.totalPageRuns??0)} de ${num(data.totalPageRuns??0)}</span><button class="btn" data-act="browser-sync-next-page" ${offset+100>=(data.totalPageRuns??0)?'disabled':''}>Próximas</button></div>`);
@@ -3827,6 +3854,15 @@ const ACTIONS = {
   'browser-sync-prev-page': async()=>{syncPageOffset=Math.max(0,syncPageOffset-100);await showBrowserSyncBatch();},
   'browser-sync-next-page': async()=>{syncPageOffset+=100;await showBrowserSyncBatch();},
   'browser-sync-refresh': renderView,
+  'browser-sync-all-now': async () => {
+    const result=await api('sync.createAll',{scope:'ALL_ACTIVE_ACCOUNTS',browserRequest:true});
+    selectedSyncBatch=result.batchId;toast('Varredura registrada. Acompanhe as páginas gravadas.');await renderView();
+  },
+  'browser-sync-account-now': async () => {
+    if(!state.accountId)throw Error('Selecione uma loja.');
+    const result=await api('sync.createAll',{scope:'ACCOUNT',accountId:state.accountId,browserRequest:true});
+    selectedSyncBatch=result.batchId;toast('Varredura registrada. Acompanhe as páginas gravadas.');await renderView();
+  },
   'browser-sync-request': async () => {
     const result = await api('sync.createAll', { ...browserSyncScope(), browserRequest: true });
     selectedSyncBatch = result.batchId;
@@ -3976,6 +4012,27 @@ const ACTIONS = {
     $('#search-out').innerHTML='<p class="muted small">Exemplo ilustrativo, sem gravação no banco.</p>'+table(['Título fictício','Marketplace','Preço fictício'],['<tr><td>Capacete demonstrativo</td><td>Mercado Livre</td><td>R$ 439,00</td></tr>'],'');
     initializeTables($('#search-out'));
   },
+  'autocomp-research':async()=>{
+    const accountId=state.accountId,title=$('#autocomp-title').value.trim(),brand=$('#autocomp-brand').value.trim(),marketplaces=$$('.autocomp-mp').filter(c=>c.checked).map(c=>c.value);
+    const cycles=Number($('#autocomp-cycles').value),intervalMinutes=Number($('#autocomp-interval').value);
+    if(!accountId||title.length<2||!marketplaces.length)throw Error('Informe loja, produto e marketplace.');
+    const reference=await api('competitor.ownProduct.upsert',{accountId,marketplace:marketplaces[0],title,brand:brand||null,researchOnly:true});
+    await api('competitor.autonomous',{action:'enqueue',accountId,ownProductId:reference.id,marketplaces,cycles,intervalMinutes});
+    state.ownProductId=reference.id;toast('Pesquisa registrada.');await renderView();
+  },
+  'autocomp-selected':async()=>{
+    const accountId=state.accountId,ownProductId=state.ownProductId,marketplaces=$$('.autocomp-mp').filter(c=>c.checked).map(c=>c.value);
+    await api('competitor.autonomous',{action:'enqueue',accountId,ownProductId,marketplaces,cycles:Number($('#autocomp-cycles').value),intervalMinutes:Number($('#autocomp-interval').value)});
+    toast('Pesquisa registrada.');await renderView();
+  },
+  'autocomp-catalog':async()=>{
+    const accountId=state.accountId,marketplaces=$$('.autocomp-mp').filter(c=>c.checked).map(c=>c.value);
+    const result=await api('competitor.autonomous',{action:'enqueue',accountId,marketplaces,maxProducts:Number($('#autocomp-limit').value),cycles:Number($('#autocomp-cycles').value),intervalMinutes:Number($('#autocomp-interval').value)});
+    toast(result.queued+' produtos na fila'+(result.truncated?' · limite atingido':''));await renderView();
+  },
+  'autocomp-pause':async(d)=>{await api('competitor.autonomous',{action:'pause',accountId:state.accountId,id:d.id});await renderView();},
+  'autocomp-resume':async(d)=>{await api('competitor.autonomous',{action:'resume',accountId:state.accountId,id:d.id});await renderView();},
+  'autocomp-refresh':renderView,
   'search-plan':async()=>{
     const accountId=state.accountId,ownProductId=state.ownProductId,generation=viewRenderSequence,host=$('#search-plan-out'),marketplaces=$$('.mp-chk').filter(c=>c.checked).map(c=>c.value);
     const r=await api('competitor.searchPlan',{accountId,ownProductId,marketplaces});

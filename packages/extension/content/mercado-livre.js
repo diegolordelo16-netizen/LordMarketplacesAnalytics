@@ -62,10 +62,21 @@
     ]);
     const current = new URL(location.href);
     const found = new Map();
-    for (const anchor of Array.from(document.querySelectorAll('a[href]'))) {
+    const candidates=Array.from(document.querySelectorAll('a[href]')).map(anchor=>({anchor,href:anchor.href}));
+    // Modern menus sometimes declare their read-only destination in data-route
+    // instead of href. Read only explicit routes in semantic navigation.
+    for(const anchor of document.querySelectorAll('[data-href],[data-url],[data-route]')){
+      if(!anchor.matches?.('button,[role="button"],[role="link"],[role="menuitem"]')||!anchor.closest?.('nav,aside,[role="navigation"],[role="menu"],[role="menubar"]')||anchor.closest('form,[contenteditable="true"]')||anchor.disabled)continue;
+      const label=String(anchor.getAttribute('aria-label')||anchor.textContent||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+      if(/\b(?:editar|alterar|salvar|excluir|cancelar|publicar|criar|comprar|pagar|enviar|confirmar|transferir|sair|configurar|edit|delete|save|logout)\b/i.test(label))continue;
+      const routes=[...new Set(['data-href','data-url','data-route'].map(k=>anchor.getAttribute(k)).filter(Boolean))];
+      if(routes.length===1&&/^(?:https:\/\/|\/)/i.test(routes[0]))candidates.push({anchor,href:routes[0]});
+    }
+    for (const {anchor,href} of candidates) {
       if (!window.MI_DOM.isVisible(anchor)) continue;
       let target;
-      try { target = new URL(anchor.href, current.href); } catch { continue; }
+      try { target = new URL(href, current.href); } catch { continue; }
+      if(/(?:^|\/)(?:edit|editar|update|delete|remove|logout|signout|checkout|criar|create|cancelar|cancel)(?:\/|$)/i.test(target.pathname))continue;
       if (target.protocol !== 'https:' || target.origin !== current.origin) continue;
       const kind = detectPageKind(target.href);
       if (!allowed.has(kind)) continue;
@@ -77,7 +88,7 @@
         pageKind: kind,
         label: String(anchor.getAttribute('aria-label') || anchor.textContent || kind).replace(/\s+/g, ' ').trim().slice(0, 80),
       });
-      if (found.size >= 20) break;
+      if (found.size >= 100) break;
     }
     return [...found.values()];
   }
@@ -143,6 +154,29 @@
     if (!found) return null;
     const value = window.MI_DOM.parseNumberPtBr(found.text);
     return value === null ? null : { value, evidence: found.label };
+  }
+
+  // Current seller summary card: the amount, comparison badge and period are
+  // separate descendants. Never treat the percentage badge as a money value.
+  function readGrossSalesSummary() {
+    const dom=window.MI_DOM, matches=[];
+    for(const label of document.querySelectorAll('h2,h3,h4,span,p,div,strong')){
+      if(!dom.isVisible(label)||dom.normalizeLabel(label.innerText??label.textContent??'')!=='vendas brutas')continue;
+      for(let card=label.parentElement,depth=0;card&&depth<3;card=card.parentElement,depth++){
+        if(!dom.isVisible(card))break;
+        const raw=String(card.innerText??'').replace(/\u00a0/g,' ').trim();
+        if(raw.length>250)break;
+        const period=raw.match(/(?:^|\s)((?:últimos|ultimos)\s+(\d{1,3})\s+dias)\b/i);
+        const amounts=[...raw.matchAll(/R\$\s*([\d.]+(?:,\d{1,2})?)(?![\d.,])/g)];
+        if(amounts.length>1)break;
+        if(!period||amounts.length!==1)continue;
+        const value=dom.parseNumberPtBr('R$ '+amounts[0][1]);
+        if(value!==null&&value>=0&&Number(period[2])>0)matches.push({value,period:period[1],raw:amounts[0][0]});
+        break;
+      }
+    }
+    const distinct=[...new Map(matches.map(m=>[JSON.stringify([m.value,m.period]),m])).values()];
+    return distinct.length===1?distinct[0]:null;
   }
 
   function visibleFilterPeriodContext() {
@@ -269,6 +303,10 @@
       }
     }
 
+    if(currentKind==='seller_dashboard'&&accountMetrics.gmv===undefined){
+      const gross=readGrossSalesSummary();
+      if(gross){accountMetrics.gmv=gross.value;evidence.gmv='Vendas brutas: '+gross.raw+' · '+gross.period;}
+    }
     const extra=window.MI_DOM.observedExtraMetrics?.(document.body,!accountPage);
     if(extra){Object.assign(accountPage?accountMetrics:listing,extra.metrics);Object.assign(evidence,extra.evidence);}
     return {

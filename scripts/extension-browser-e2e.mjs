@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {spawn} from 'node:child_process';
+import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as sleep} from 'node:timers/promises';
 assert.ok(process.env.LORD_PLAYWRIGHT_MODULE,'LORD_PLAYWRIGHT_MODULE is required');
 const {chromium}=await import(pathToFileURL(process.env.LORD_PLAYWRIGHT_MODULE).href);
@@ -50,6 +51,96 @@ try{
  assert.equal(report.ok,true);assert.equal(report.result.heartbeat.ok,true);assert.equal(report.result.http.authenticated,true);
  assert.equal((await status(rotated.result.token)).connected,true);
  assert.equal((await fetch(origin+'/api/prestart/extension',{headers:{authorization:'Bearer '+token}})).status,401);
+ // Regression of the reported seller-summary issue: use an isolated synthetic
+ // seller site, actual packaged content script/worker and actual local SQLite.
+ // No external marketplace request or real account data is involved.
+ const sellerOrigin='https://vendedores.mercadolivre.com.br';
+ await context.route(sellerOrigin+'/**',async route=>{
+   const pathname=new URL(route.request().url()).pathname;
+   if(pathname==='/anuncios'){await route.fulfill({status:302,headers:{location:sellerOrigin+'/resumo'}});return;}
+   const sales=pathname==='/vendas';
+   const body=sales
+     ? '<main><h1>Vendas</h1><div><span>Pedidos confirmados</span><strong>7</strong></div></main>'
+     : '<main><h1>Resumo</h1><div id="metrics"></div><nav><button type="button" data-route="/vendas">Vendas</button></nav></main><script>setTimeout(()=>{document.querySelector("#metrics").innerHTML=\'<section><h3>Vendas brutas</h3><div><strong>R$ 14.321</strong><span>▲ 42%</span></div><p>Últimos 7 dias</p></section>\';},2200)</script>';
+   await route.fulfill({status:200,contentType:'text/html',body:'<!doctype html><html lang="pt-BR"><head><meta charset="UTF-8"></head><body><header><button data-testid="user-name">Loja CI Autônoma</button></header>'+body+'</body></html>'});
+ });
+ const seller=await context.newPage();
+ await seller.goto(sellerOrigin+'/resumo#menu-user');
+ const collection=await page.evaluate(()=>new Promise(resolve=>chrome.runtime.sendMessage({type:'MI_CALL',method:'capture.discoverSellerTabs',payload:{marketplace:'mercado_livre',scan:true}},resolve)));
+ assert.equal(collection?.ok,true,JSON.stringify(collection));
+ const outcome=collection.result.outcomes.find(o=>o.accountHandle==='Loja CI Autônoma');
+ assert.ok(outcome?.accountId,JSON.stringify(collection));
+ assert.ok(outcome.pagesSucceeded>=2,JSON.stringify(outcome));
+ const db=new DatabaseSync(join(data,'marketplace-intelligence.db'),{readOnly:true});
+ try{
+   const snapshots=db.prepare('SELECT page_kind,metrics_json,evidence_json FROM account_snapshots WHERE account_id=?').all(outcome.accountId);
+   const summary=snapshots.find(r=>r.page_kind==='seller_dashboard');
+   const orders=snapshots.find(r=>r.page_kind==='seller_orders');
+   assert.equal(JSON.parse(summary?.metrics_json??'{}').gmv,14321);
+   assert.match(JSON.parse(summary.evidence_json).gmv,/Últimos 7 dias/i);
+   assert.equal(JSON.parse(orders?.metrics_json??'{}').orders,7);
+   const runs=db.prepare('SELECT records_written FROM data_source_runs WHERE account_id=? AND records_written>0').all(outcome.accountId);
+   assert.ok(runs.length>=2,'Successful navigation must persist actual records');
+ }finally{db.close();}
+ await seller.close();
+ // The actual dashboard button must queue a second scan without a seller tab.
+ const dashboard=await context.newPage();
+ await dashboard.goto(origin+'/app');
+ await dashboard.locator('.workspace-directory').waitFor();
+ await dashboard.keyboard.press('Control+k');
+ await dashboard.locator('#nav-search').fill('extensao');
+ await dashboard.locator('#nav-result-items [data-view=browserSync]').click();
+ const queued=dashboard.waitForResponse(r=>r.url().endsWith('/api/ipc')&&r.request().postDataJSON()?.method==='sync.createAll');
+ await dashboard.locator('[data-act=browser-sync-all-now]').click();
+ const request=await (await queued).json();
+ assert.equal(request.ok,true,JSON.stringify(request.error??request));
+ const batchId=request.result.batchId;
+ // Trigger the actual alarm handler's routine without waiting a full minute.
+ await context.serviceWorkers()[0].evaluate(()=>processScheduledSyncs());
+ const resultDb=new DatabaseSync(join(data,'marketplace-intelligence.db'),{readOnly:true});
+ try{
+   let result;
+   for(let i=0;i<120;i++){
+     result=resultDb.prepare('SELECT status,pages_succeeded FROM sync_batch_accounts WHERE batch_id=? AND account_id=?').get(batchId,outcome.accountId);
+     if(['COMPLETED','PARTIAL','FAILED','SKIPPED'].includes(result?.status))break;
+     await sleep(500);
+   }
+   assert.equal(result?.status,'COMPLETED',JSON.stringify(result));
+   assert.equal(result.pages_succeeded,2);
+   const runs=resultDb.prepare('SELECT page_url,status FROM sync_batch_page_runs WHERE batch_id=? AND account_id=?').all(batchId,outcome.accountId);
+   assert.equal(runs.length,2);
+   assert.ok(runs.every(r=>r.status==='COMPLETED'&&r.page_url.startsWith(sellerOrigin+'/')));
+ }finally{resultDb.close();}
+ // Public search fixture: real extension reads DOM and persists the observations.
+ await context.route('https://lista.mercadolivre.com.br/**',route=>route.fulfill({status:200,contentType:'text/html',body:'<!doctype html><html lang="pt-BR"><meta charset="UTF-8"><body><ul><li class="ui-search-layout__item"><a href="https://produto.mercadolivre.com.br/MLB-123456-capacete"><h2 class="poly-component__title">Capacete CI Marca A</h2></a><span class="andes-money-amount">R$ 199,90</span><span>+100 vendidos</span><span>Patrocinado</span></li><li class="ui-search-layout__item"><a href="https://produto.mercadolivre.com.br/MLB-123457-capacete"><h2 class="poly-component__title">Capacete CI Marca B</h2></a><span class="andes-money-amount">R$ 249,90</span><span>+1 mil vendidos</span><span>4,8 de 5</span><span>30 avaliações</span></li></ul></body></html>'}));
+ await dashboard.locator('#account').selectOption(outcome.accountId);
+ await dashboard.keyboard.press('Control+k');
+ await dashboard.locator('#nav-search').fill('concorr');
+ await dashboard.locator('#nav-result-items [data-view=competition]').click();
+ await dashboard.locator('#autocomp-title').fill('Capacete CI');
+ await dashboard.locator('#autocomp-brand').fill('Marca');
+ const researched=dashboard.waitForResponse(r=>r.url().endsWith('/api/ipc')&&r.request().postDataJSON()?.method==='competitor.autonomous'&&r.request().postDataJSON()?.payload?.action==='enqueue');
+ await dashboard.locator('[data-act=autocomp-research]').click();
+ assert.equal((await (await researched).json()).ok,true);
+ await context.serviceWorkers()[0].evaluate(()=>dashboardCompetitorTick());
+ const competitionDb=new DatabaseSync(join(data,'marketplace-intelligence.db'),{readOnly:true});
+ try{
+   let job;
+   for(let i=0;i<120;i++){
+     job=competitionDb.prepare('SELECT * FROM competitor_autonomous_jobs WHERE account_id=? ORDER BY created_at DESC LIMIT 1').get(outcome.accountId);
+     if(['OBSERVED','NOT_VERIFIED'].includes(job?.status))break;
+     await sleep(500);
+   }
+   assert.equal(job?.status,'OBSERVED',JSON.stringify(job));
+   const rows=competitionDb.prepare('SELECT sold_lower_bound,observed_order FROM competitor_public_search_observations WHERE own_product_id=? ORDER BY sold_lower_bound DESC').all(job.own_product_id);
+   assert.deepEqual(rows.map(r=>[r.sold_lower_bound,r.observed_order]),[[1000,2],[100,1]]);
+ }finally{competitionDb.close();}
+ await dashboard.locator('[data-act=autocomp-refresh]').click();
+ await dashboard.getByText('+1 mil vendidos',{exact:true}).waitFor();
+ console.log('DASHBOARD_COMPETITOR_EVIDENCE actual dashboard, browser search, persisted sales evidence and ranking PASS');
+ await dashboard.close();
+ console.log('DASHBOARD_AUTONOMOUS_SCAN_EVIDENCE dashboard action, queued request, automatic portal opening, menu route discovery and two persisted page runs PASS');
+ console.log('AUTONOMOUS_CAPTURE_EVIDENCE actual extension DOM, delayed seller summary, navigation, IPC and persisted SQLite rows PASS');
  // Do not place credentials in the screenshot artifact.
  await page.locator('#manual-token').fill('');
  await page.locator('#section-search').fill('agente');
