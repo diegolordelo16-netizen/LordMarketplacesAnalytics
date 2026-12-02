@@ -131,15 +131,26 @@ describe('tela de pré-start', () => {
       const ping = await fetch(`${started.url}api/prestart/ping`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${started.token}` },
-        body: JSON.stringify({ version: '3.1.0', marketplace: 'mercado_livre', tabTitle: 'Vendas' }),
+        body: JSON.stringify({ version: '4.2.2', marketplace: 'mercado_livre', tabTitle: 'Vendas', diagnosis:{version:'4.2.2',http:{ok:true,port:Number(new URL(started.url!).port)},nativeHost:{ok:true},token:true,mode:'light',stability:{counts:{CONNECTED:1},queueDepth:0}} }),
       });
       expect(ping.status).toBe(200);
       const status = await fetch(`${started.url}api/prestart/extension`, {
         headers: { authorization: `Bearer ${started.token}` },
       });
-      const body = (await status.json()) as { result: { connected: boolean; marketplace: string } };
+      const body = (await status.json()) as { result: { connected: boolean; marketplace: string; diagnosis:unknown } };
       expect(body.result.connected).toBe(true);
       expect(body.result.marketplace).toBe('mercado_livre');
+      expect(body.result.diagnosis).toMatchObject({stability:{counts:{CONNECTED:1},queueDepth:0}});
+      const auth={authorization:`Bearer ${started.token}`,'content-type':'application/json'};
+      for(const counts of [{},{DISCONNECTED:2,CAPTURE_OK:3}]){
+        const reply=await fetch(`${started.url}api/prestart/ping`,{method:'POST',headers:auth,body:JSON.stringify({version:'4.2.2',diagnosis:{stability:{counts,queueDepth:0}}})});
+        expect(reply.status).toBe(200);
+        expect(await reply.json()).toMatchObject({ok:true,result:{ok:true,receivedAt:expect.any(String)}});
+      }
+      for(const counts of [{UNKNOWN_EVENT:1},{CONNECTED:301},{CONNECTED:-1}]){
+        const reply=await fetch(`${started.url}api/prestart/ping`,{method:'POST',headers:auth,body:JSON.stringify({version:'4.2.2',diagnosis:{stability:{counts,queueDepth:0}}})});
+        expect(reply.ok).toBe(false);
+      }
     } finally {
       await started.panel?.close();
       await started.close();
