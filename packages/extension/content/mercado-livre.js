@@ -62,10 +62,21 @@
     ]);
     const current = new URL(location.href);
     const found = new Map();
-    for (const anchor of Array.from(document.querySelectorAll('a[href]'))) {
+    const candidates=Array.from(document.querySelectorAll('a[href]')).map(anchor=>({anchor,href:anchor.href}));
+    // Modern menus sometimes declare their read-only destination in data-route
+    // instead of href. Read only explicit routes in semantic navigation.
+    for(const anchor of document.querySelectorAll('[data-href],[data-url],[data-route]')){
+      if(!anchor.matches?.('button,[role="button"],[role="link"],[role="menuitem"]')||!anchor.closest?.('nav,aside,[role="navigation"],[role="menu"],[role="menubar"]')||anchor.closest('form,[contenteditable="true"]')||anchor.disabled)continue;
+      const label=String(anchor.getAttribute('aria-label')||anchor.textContent||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+      if(/\b(?:editar|alterar|salvar|excluir|cancelar|publicar|criar|comprar|pagar|enviar|confirmar|transferir|sair|configurar|edit|delete|save|logout)\b/i.test(label))continue;
+      const routes=[...new Set(['data-href','data-url','data-route'].map(k=>anchor.getAttribute(k)).filter(Boolean))];
+      if(routes.length===1&&/^(?:https:\/\/|\/)/i.test(routes[0]))candidates.push({anchor,href:routes[0]});
+    }
+    for (const {anchor,href} of candidates) {
       if (!window.MI_DOM.isVisible(anchor)) continue;
       let target;
-      try { target = new URL(anchor.href, current.href); } catch { continue; }
+      try { target = new URL(href, current.href); } catch { continue; }
+      if(/(?:^|\/)(?:edit|editar|update|delete|remove|logout|signout|checkout|criar|create|cancelar|cancel)(?:\/|$)/i.test(target.pathname))continue;
       if (target.protocol !== 'https:' || target.origin !== current.origin) continue;
       const kind = detectPageKind(target.href);
       if (!allowed.has(kind)) continue;
@@ -77,7 +88,7 @@
         pageKind: kind,
         label: String(anchor.getAttribute('aria-label') || anchor.textContent || kind).replace(/\s+/g, ' ').trim().slice(0, 80),
       });
-      if (found.size >= 20) break;
+      if (found.size >= 100) break;
     }
     return [...found.values()];
   }
