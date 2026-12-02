@@ -7,14 +7,14 @@ const code=worker.slice(worker.indexOf('const BROWSER_AGENT_KEY='),worker.indexO
 const origin='https://example.com',root=origin+'/home',sales=origin+'/sales';
 function fixture(){
  const storage:Record<string,any>={},tabs=new Map<number,any>(),events:string[]=[];
- const control={permission:true,owner:'user-a',marketplace:'',account:'store-a',captureCount:0,failCapture:false,failInspection:false,links:[sales,origin+'/checkout','https://other.com/sales'],navigationLinks:[] as string[],menuPasses:0,menuOpened:0,menuLinks:[] as string[][],readTabResults:[] as any[],readTabCalls:0,webSent:false,apiCalls:0,apiAnswer:'LISTINGS',webAvailable:false,webAnswer:'LISTINGS'};
+ const control={permission:true,owner:'user-a',marketplace:'',account:'store-a',captureCount:0,failCapture:false,failInspection:false,links:[sales,origin+'/checkout','https://other.com/sales'],navigationLinks:[] as string[],menuPasses:0,menuOpened:0,menuLinks:[] as string[][],readTabResults:[] as any[],readTabCalls:0,filterSignature:'',captureScopes:[] as string[],heldFilter:'period=30d',queuedCapture:false,webSent:false,apiCalls:0,apiAnswer:'LISTINGS',webAvailable:false,webAnswer:'LISTINGS'};
  let seq=0;
  const ctx={URL,TextEncoder,visionRunning:false,GEMINI_VISION_URL:'https://gemini.google.com/app',geminiWebRead:()=>null,crypto:{subtle:webcrypto.subtle,randomUUID},setTimeout:(f:()=>void)=>f(),
-  chrome:{storage:{local:{get:async(k:string)=>({[k]:structuredClone(storage[k])}),set:async(o:Record<string,any>)=>Object.assign(storage,structuredClone(o))}},permissions:{contains:async({origins}:any)=>origins[0].includes('gemini.google.com')?control.webAvailable:control.permission},tabs:{get:async(id:number)=>{if(!tabs.has(id))throw Error('missing');return tabs.get(id);},create:async({url}:any)=>{const t={id:++seq,url,active:false,status:'complete'};tabs.set(t.id,t);return t;},remove:async(id:number)=>{tabs.delete(id);}},scripting:{executeScript:async({func,args}:any)=>{if(func.name==='browserAgentWebPrepare')return [{result:true}];if(func.name==='browserAgentWebSend'){control.webSent=true;return [{result:{sent:true}}];}if(func.name==='geminiWebRead')return [{result:control.webAnswer}];if(control.failInspection)throw Error('offline');if(func.name==='browserAgentReadTab'){control.readTabCalls++;return [{result:control.readTabResults.shift()??{ok:true,opened:false,links:[]}}];}if(func.name==='browserAgentInspect'&&args?.[1]){const links=control.menuLinks[control.menuPasses++]??[];if(links.length)control.menuOpened++;return [{result:{blocked:false,links,navigationLinks:links,opened:links.length?1:0,openedKey:links.length?'menu-'+control.menuPasses:null,shape:[['MAIN','',2]],controls:{menus:2,buttons:3,fields:4,filters:1}}}];}return [{result:{blocked:false,links:control.links,navigationLinks:control.navigationLinks,shape:[['MAIN','',2]],controls:{menus:2,buttons:3,fields:4,filters:1}}}];}}},
+  chrome:{storage:{local:{get:async(k:string)=>({[k]:structuredClone(storage[k])}),set:async(o:Record<string,any>)=>Object.assign(storage,structuredClone(o))}},permissions:{contains:async({origins}:any)=>origins[0].includes('gemini.google.com')?control.webAvailable:control.permission},tabs:{get:async(id:number)=>{if(!tabs.has(id))throw Error('missing');return tabs.get(id);},create:async({url}:any)=>{const t={id:++seq,url,active:false,status:'complete'};tabs.set(t.id,t);return t;},remove:async(id:number)=>{tabs.delete(id);}},scripting:{executeScript:async({func,args}:any)=>{if(func.name==='browserAgentWebPrepare')return [{result:true}];if(func.name==='browserAgentWebSend'){control.webSent=true;return [{result:{sent:true}}];}if(func.name==='geminiWebRead')return [{result:control.webAnswer}];if(control.failInspection)throw Error('offline');if(func.name==='browserAgentReadTab'){control.readTabCalls++;if(args?.[3]){control.filterSignature='';return [{result:{ok:true}}];}const result=control.readTabResults.shift()??{ok:true,opened:false,links:[]};if(result.held)control.filterSignature=control.heldFilter;return [{result}];}if(func.name==='browserAgentInspect'&&args?.[1]){const links=control.menuLinks[control.menuPasses++]??[];if(links.length)control.menuOpened++;return [{result:{blocked:false,links,navigationLinks:links,opened:links.length?1:0,openedKey:links.length?'menu-'+control.menuPasses:null,shape:[['MAIN','',2]],controls:{menus:2,buttons:3,fields:4,filters:1}}}];}return [{result:{blocked:false,links:control.links,navigationLinks:control.navigationLinks,shape:[['MAIN','',2]],controls:{menus:2,buttons:3,fields:4,filters:1}}}];}}},
   callHttp:async()=>{control.apiCalls++;return {ok:true,result:{ok:true,category:control.apiAnswer}};},
   callService:async(method:string,p:any)=>{if(method==='account.list')return {ok:true,result:[{id:'store-a',is_active:1,verified_by_user:1}]};if(p.ownerId&&p.ownerId!==control.owner)return {ok:false};events.push(p.event);return {ok:true,result:{ok:true,ownerId:control.owner}};},
-  waitForTabComplete:async()=>{},marketplaceOf:()=>control.marketplace,AUTHORIZED_AREA_KINDS:new Set(['seller_dashboard']),readCapturePageInfo:async(id:number)=>({ok:true,accountId:control.account,pageKind:'seller_dashboard',url:tabs.get(id).url,filterSignature:''}),
-  captureTab:async()=>{control.captureCount++;if(control.failCapture)throw Error('uncertain');return {ok:true};},
+  waitForTabComplete:async()=>{},marketplaceOf:()=>control.marketplace,AUTHORIZED_AREA_KINDS:new Set(['seller_dashboard']),readCapturePageInfo:async(id:number)=>({ok:true,accountId:control.account,pageKind:'seller_dashboard',url:tabs.get(id).url,filterSignature:control.filterSignature}),
+  captureTab:async(_id:number,expected:any)=>{control.captureCount++;control.captureScopes.push(expected.filterSignature);if(control.failCapture)throw Error('uncertain');return control.queuedCapture?{ok:false,queued:true}:{ok:true};},
   api:{} as Record<string,(...args:any[])=>any>};
  runInNewContext(code+'\nObject.assign(api,{browserAgentUrl,browserAgentPlan,browserAgentCommand,browserAgentTick,browserAgentParsePlan,browserAgentControls,browserAgentPrompt});',ctx);
  return {storage,tabs,events,control,api:ctx.api};
@@ -183,5 +183,29 @@ describe('read-only route inspection in isolated DOM',()=>{
   const context={URL,location:new URL(root),getComputedStyle:()=>({visibility:'visible'}),setTimeout:(f:()=>void)=>f(),document:{querySelector:()=>null,querySelectorAll:()=>[group],getElementById:(id:string)=>id==='pa'?aPanel:bPanel}};
   const result=await runInNewContext(code+'\nbrowserAgentReadTab('+JSON.stringify(root)+',[])',context);
   expect(result).toMatchObject({ok:true,opened:true,key:'b',links:[origin+'/reports']});expect(clicked).toEqual(['b','a']);expect(selected).toBe('a');
+ });
+});
+
+describe('independent analytical captures',()=>{
+ async function setup(f:ReturnType<typeof fixture>){
+  f.control.marketplace='mercado_livre';f.control.links=[];
+  f.control.readTabResults=[{ok:true,opened:true,held:true,key:'report',original:'overview',links:[]}];
+  await f.api.browserAgentCommand!('siteAdd',{origin,confirmed:true});
+  await f.api.browserAgentCommand!('start',{goal:'ALL',seeds:[root],maxPages:2,confirmed:true,explore:true,readTabs:true,collectTabs:true,accountId:'store-a'});
+ }
+ it('collects a distinct filter scope and the restored original separately',async()=>{
+  const f=fixture();await setup(f);await f.api.browserAgentTick!();
+  expect(f.control.captureScopes).toEqual(['period=30d','']);
+  const s=await f.api.browserAgentCommand!('status');expect(s.job.results[0].tabCaptures).toEqual([{state:'CAPTURED',pageKind:'seller_dashboard',filterSignature:'period=30d'}]);
+ });
+ it('does not ingest another tab if its scope cannot be distinguished',async()=>{
+  const f=fixture();await setup(f);f.control.heldFilter='';await f.api.browserAgentTick!();
+  expect(f.control.captureScopes).toEqual(['']);expect((await f.api.browserAgentCommand!('status')).job.results[0].tabCaptures).toEqual([{state:'SCOPE_NOT_DISTINCT'}]);
+ });
+ it('pauses without duplicating an uncertain independent capture',async()=>{
+  const f=fixture();await setup(f);f.control.queuedCapture=true;await f.api.browserAgentTick!();
+  expect(f.control.captureCount).toBe(1);expect((await f.api.browserAgentCommand!('status')).job.status).toBe('PAUSED');
+  await expect(f.api.browserAgentCommand!('resume')).rejects.toThrow('captura incerta');
+  await f.api.browserAgentTick!();expect(f.control.captureCount).toBe(1);
  });
 });
