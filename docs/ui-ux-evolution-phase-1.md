@@ -109,3 +109,6 @@ O diretório usa o mesmo registro e as mesmas ações de navegação. Não ampli
 - Oportunidades mostram risco, critérios e intervalo financeiro somente quando registrado e válido, distinguindo estimativa de realizado.
 - Consulta periódica da fila usa agregação SQL por estado, sem carregar itens e aprovações de cada tarefa.
 - Novos testes de permissões, valores ausentes, estimativas e navegação real até central de IA. Ainda requer homologação desta revisão; não representa cobertura funcional integral de todos os 408 métodos.
+
+## Incremento 8 — inspeção visual de evidências reais
+- Capturas do Chromium da CI 46905122391 revisadas: título móvel sofria quebra letra a letra e estado de saúde exibido como enum técnico. Corrigido layout da barra em duas linhas, rótulos em português e adicionadas asserções de dimensões no viewport 390px. Nova execução necessária.

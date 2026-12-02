@@ -88,6 +88,10 @@ try{
   await page.keyboard.press('Control+k');
   assert.ok(await page.locator('#nav-search').isVisible());
   await page.keyboard.press('Escape');
+  await page.evaluate(()=>window.scrollTo(0,0));
+  const heading=await page.locator('#view-title').boundingBox();
+  assert.ok(heading&&heading.width>=250&&heading.height<=60,'Mobile title must remain readable');
+  assert.ok(await page.locator('.topbar').evaluate(el=>el.getBoundingClientRect().height<160),'Mobile header must fit in two compact rows');
   await page.screenshot({path:join(output,'dashboard-mobile.png'),fullPage:true});
   assert.deepEqual(errors,[],'Uncaught browser JavaScript errors');
   console.log('Chromium UI: real service, SQLite preferences, keyboard navigation, focus, favorites, responsive layout: passed');

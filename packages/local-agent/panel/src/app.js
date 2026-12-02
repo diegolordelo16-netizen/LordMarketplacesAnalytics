@@ -2624,7 +2624,7 @@ async function refreshExecutivePulse(host) {
     if (!panel.isConnected || state.view !== 'exec' || state.accountId !== accountId || state.token !== sessionAtStart) return;
     const count = (row, filter) => Array.isArray(row?.value) ? num(filter ? row.value.filter(filter).length : row.value.length) : '—';
     const items = [
-      ['Saúde do sistema',health.value?.overall || '—',health.error || 'Diagnóstico local, não comprova APIs externas','systemHealth'],
+      ['Saúde do sistema',({NO_DETECTED_ISSUES:'Sem alertas locais',WARNING:'Atenção',CRITICAL:'Crítico'})[health.value?.overall] || '—',health.error || 'Diagnóstico local, não comprova APIs externas','systemHealth'],
       ['Extensão',ext.value ? (ext.value.connected === true ? 'Conectada' : ext.value.connected === false ? 'Sem sinal' : '—') : '—',ext.error || ('Último sinal: '+dt(ext.value?.lastSeenAt)),'browserSync'],
       ['Chamadas Gemini',num(budget.value?.callsToday),budget.error || 'Chamadas registradas nas últimas 24 h','agents'],
       ['Execuções de IA',count(runs),runs.error || 'Até 100 execuções recentes registradas','agents'],
