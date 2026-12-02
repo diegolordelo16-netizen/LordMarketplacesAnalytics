@@ -44,3 +44,7 @@ const observed=existsSync(observedPath)?JSON.parse(readFileSync(observedPath,'ut
 const matrix=methods.map(method=>({method,observed:observed[method]||null,testReferences:testSources.flatMap(([file,source])=>source.split('\n').flatMap((line,n)=>line.includes("'"+method+"'")||line.includes('"'+method+'"')?[{file,line:n+1}]:[])),policy:policies.get(method)||(publicMethods.includes(method)?'PUBLIC':'SESSION'),references:surfaces.flatMap((file,i)=>sources[i].split('\n').flatMap((line,n)=>line.includes("'"+method+"'")||line.includes('"'+method+'"')?[{file,line:n+1}]:[])),classification:exceptions[method]||'literal reference; runtime functionality not implied'}));
 mkdirSync(new URL('../ui-audit-artifacts/',import.meta.url),{recursive:true});
 writeFileSync(new URL('../ui-audit-artifacts/ipc-matrix.json',import.meta.url),JSON.stringify(matrix,null,2)+'\n');
+
+const accepted=matrix.filter(r=>r.observed?.accepted>0);
+const noAccepted=matrix.filter(r=>!(r.observed?.accepted>0));
+console.log('IPC_OBSERVED_SUMMARY '+JSON.stringify({methods:matrix.length,accepted:accepted.length,withReferences:matrix.filter(r=>r.testReferences.length).length,withoutAccepted:noAccepted.map(r=>({method:r.method,observed:r.observed,referenceCount:r.testReferences.length}))}));
