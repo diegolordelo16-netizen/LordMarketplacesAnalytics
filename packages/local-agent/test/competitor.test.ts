@@ -356,3 +356,27 @@ describe('catálogo capturado e pesquisa independente com evidências',()=>{
     await expect(call('competitor.capturePublicSearch',{...payload,candidates:[{...candidates[0],soldLowerBound:9999}]})).rejects.toThrow();
   });
 });
+
+
+describe('fila competitiva autônoma do painel',()=>{
+  it('reivindica, verifica gravação real, mantém recorrência e permite pausa/retomada',async()=>{
+    const own=await call('competitor.ownProduct.upsert',{accountId,marketplace:'mercado_livre',title:'Produto fila CI',brand:'Marca CI',researchOnly:true});
+    expect(await call('competitor.autonomous',{action:'enqueue',accountId,ownProductId:own.id,marketplaces:['mercado_livre'],cycles:2,intervalMinutes:60})).toMatchObject({queued:1});
+    const job=await call('competitor.autonomous',{action:'claim'});
+    expect(job).toMatchObject({claimed:true,accountId,ownProductId:own.id});
+    expect(await call('competitor.autonomous',{action:'claim'})).toEqual({claimed:false});
+    await expect(call('competitor.autonomous',{action:'finish',id:job.id,lease:'00000000-0000-4000-8000-000000000000',outcomes:[]})).rejects.toThrow();
+    const payload={accountId,ownProductId:own.id,marketplace:'mercado_livre',sourceUrl:'https://lista.mercadolivre.com.br/produto',observedAt:new Date().toISOString(),candidates:[{externalId:'MLB777778',title:'Produto fila CI concorrente',url:'https://produto.mercadolivre.com.br/MLB-777778-produto',priceCents:12900,sponsored:null,observedOrder:1,soldLowerBound:100,soldEvidence:'+100 vendidos'}]};
+    await call('competitor.capturePublicSearch',payload);
+    const completed=await call('competitor.autonomous',{action:'finish',id:job.id,lease:job.lease,outcomes:[{marketplace:'mercado_livre',status:'OBSERVED',observedCards:1}]});
+    expect(completed).toEqual({status:'QUEUED',remaining:1,verified:true});
+    expect(await call('competitor.autonomous',{action:'list',accountId})).toEqual(expect.arrayContaining([expect.objectContaining({id:job.id,status:'QUEUED',cycles_remaining:1})]));
+    expect(await call('competitor.autonomous',{action:'pause',accountId,id:job.id})).toEqual({status:'PAUSED'});
+    expect(await call('competitor.autonomous',{action:'resume',accountId,id:job.id})).toEqual({status:'QUEUED'});
+    const retry=await call('competitor.autonomous',{action:'claim'});
+    expect(retry.id).toBe(job.id);
+    const failed=await call('competitor.autonomous',{action:'finish',id:retry.id,lease:retry.lease,outcomes:[{marketplace:'mercado_livre',status:'NOT_VERIFIED',reason:'sem cartões'}]});
+    expect(failed.status).toBe('NOT_VERIFIED');
+    expect(failed.verified).toBe(false);
+  });
+});
