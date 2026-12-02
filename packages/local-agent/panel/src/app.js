@@ -99,11 +99,15 @@ function historyMetricConfig(){
     returnRatePct: { label: "Taxa de devolução observada", format: (v) => pct(v), color: '#5b8def' },
   };
 }
-function renderHistoryChart(points, metric = 'gmvCents') {
+function validHistoryPoints(points, metric) {
+  return (Array.isArray(points) ? points : []).filter(p => p && typeof p.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(p.date) && Number.isFinite(Date.parse(p.date+'T00:00:00Z')) && typeof p[metric] === 'number' && Number.isFinite(p[metric])).sort((a,b)=>a.date.localeCompare(b.date));
+}
+function renderHistoryChart(points, metric = 'gmvCents', mode = 'line') {
   const config=historyMetricConfig();
-  const selected = config[metric] ? metric : 'gmvCents';
+  const selected = Object.hasOwn(config,metric) ? metric : 'gmvCents';
   const meta = config[selected];
-  const valid = (Array.isArray(points) ? points : []).filter((p) => typeof p[selected] === 'number' && Number.isFinite(p[selected]));
+  const valid = validHistoryPoints(points,selected);
+  if (mode === 'table' && valid.length) return `<div class="table-wrap lord-history-table"><table><thead><tr><th>Data (UTC)</th><th>${esc(meta.label)}</th></tr></thead><tbody>${valid.map(p=>`<tr><td>${esc(p.date)}</td><td>${esc(meta.format(p[selected]))}</td></tr>`).join('')}</tbody></table></div>`;
   if (valid.length < 2) return `<div class="exec-history-empty"><span class="exec-metric-icon blue" aria-hidden="true"><span class="icon-trend">→</span></span>
     <strong>${valid.length ? esc(meta.format(valid[0][selected])) : 'Sem série para este recorte'}</strong>
     <p>${valid.length ? `Observação de ${esc(valid[0].date)}. O gráfico aparece a partir de duas datas.` : `Selecione outra métrica ou amplie a recência das capturas para consultar ${esc(meta.label.toLowerCase())}.`}</p>
@@ -126,9 +130,14 @@ function renderHistoryChart(points, metric = 'gmvCents') {
     return `<g><line class="trend-grid" x1="${left}" y1="${yy}" x2="${width-right}" y2="${yy}"/><text class="trend-axis" x="${left-10}" y="${yy+4}" text-anchor="end">${esc(label)}</text></g>`;
   }).join('');
   const dots = valid.map((p,index) => `<circle class="trend-dot" cx="${x(index)}" cy="${y(p[selected])}" r="4" stroke="${meta.color}"><title>${esc(p.date)} · ${esc(meta.format(p[selected]))}</title></circle>`).join('');
+  const baseline = y(0);
+  const barWidth = Math.max(1,Math.min(20,(width-left-right)/Math.max(1,(end-start)/86400000+1)*.7));
+  const bars = valid.map((p,index) => `<rect class="trend-bar" x="${x(index)-barWidth/2}" y="${Math.min(baseline,y(p[selected]))}" width="${barWidth}" height="${Math.max(1,Math.abs(baseline-y(p[selected])))}" fill="${meta.color}"><title>${esc(p.date)} · ${esc(meta.format(p[selected]))}</title></rect>`).join('');
+  const areas = valid.slice(1).map((p,i) => dates[i+1]-dates[i]===86400000 ? `<path d="M ${x(i)} ${baseline} L ${x(i)} ${y(valid[i][selected])} L ${x(i+1)} ${y(p[selected])} L ${x(i+1)} ${baseline} Z" fill="${meta.color}" opacity=".16"/>` : '').join('');
+  const series = mode === 'bar' ? bars : (mode === 'area' ? areas : '') + `<path class="trend-path" d="${path}" stroke="${meta.color}"/>${dots}`;
   const first = valid[0].date, last = valid[valid.length-1].date;
   const dateLabel = iso => iso.slice(8, 10) + '/' + iso.slice(5, 7);
-  return `<div class="trend-chart-wrap"><svg class="trend-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="Evolução de ${esc(meta.label)} de ${esc(first)} a ${esc(last)}">${ticks}<path class="trend-path" d="${path}" stroke="${meta.color}"/>${dots}<text class="trend-axis" x="${left}" y="${height-8}">${dateLabel(first)}</text><text class="trend-axis" x="${width-right}" y="${height-8}" text-anchor="end">${dateLabel(last)}</text></svg></div>
+  return `<div class="trend-chart-wrap"><svg class="trend-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="Evolução de ${esc(meta.label)} de ${esc(first)} a ${esc(last)}">${ticks}${series}<text class="trend-axis" x="${left}" y="${height-8}">${dateLabel(first)}</text><text class="trend-axis" x="${width-right}" y="${height-8}" text-anchor="end">${dateLabel(last)}</text></svg></div>
     <div class="exec-chart-legend"><span class="exec-legend-marker" style="--series: ${meta.color}"></span>${esc(meta.label)} <span>·</span> ${valid.length} dias com dados</div>`;
 }
 
@@ -305,6 +314,7 @@ async function viewExec() {
   const historyPoints = Array.isArray(history?.points) ? history.points : [];
   if (generation === viewRenderSequence) state.historyPoints = historyPoints;
   const historyMetric = state.historyMetric || 'gmvCents';
+  const historyMode = state.historyChartMode || 'line';
   const marketNames = { mercado_livre: 'Mercado Livre', shopee: 'Shopee', amazon: 'Amazon' };
   const k = kpis?.totals;
   const stockCoverage = k && typeof k.stockCoverageDays === 'number' && Number.isFinite(k.stockCoverageDays)
@@ -396,7 +406,8 @@ async function viewExec() {
             <label><span class="sr-only">Métrica do gráfico</span><select id="history-metric" ${history?.error ? 'disabled' : ''}>${Object.entries(historyMetricConfig()).map(([key, metric]) => `<option value="${esc(key)}" ${key === historyMetric ? 'selected' : ''}>${esc(metric.label)}</option>`).join('')}</select></label>
           </header>
           <div class="card-body">
-            <div id="history-chart" aria-live="polite">${history?.error ? '<div class="empty bad-text">Falha ao carregar o histórico.</div>' : renderHistoryChart(historyPoints, historyMetric)}</div>
+            <div class="lord-chart-tools"><label>Visualização<select id="history-chart-mode" ${history?.error ? 'disabled' : ''}>${[['line','Linha'],['area','Área'],['bar','Barras'],['table','Tabela']].map(([key,label])=>`<option value="${key}" ${historyMode===key?'selected':''}>${label}</option>`).join('')}</select></label><button type="button" class="btn" data-act="history-export" ${history?.error?'disabled':''}>Exportar série JSON</button></div>
+            <div id="history-chart" aria-live="polite">${history?.error ? '<div class="empty bad-text">Falha ao carregar o histórico.</div>' : renderHistoryChart(historyPoints, historyMetric, historyMode)}</div>
             <p class="exec-chart-caption">Cada ponto é a última observação do dia (UTC). Lacunas indicam dias sem dados.</p>
           </div>
         </section>
@@ -2711,6 +2722,13 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'history-export':()=>{
+    const metric=state.historyMetric||'gmvCents',config=historyMetricConfig();
+    if(!Object.hasOwn(config,metric))throw Error('Métrica inválida');
+    const points=validHistoryPoints(state.historyPoints,metric);
+    if(!points.length)throw Error('Nenhum dado observado para exportar');
+    controlDownload('serie-'+metric+'.json',{accountId:state.accountId||null,filters:state.execFilters,metric,label:config[metric].label,timezone:'UTC',semantics:'Última observação por dia; não é uma soma de vendas',points:points.map(p=>({date:p.date,value:p[metric]}))});
+  },
   'repeat-import-preview':()=>previewGrowthOrders('repeat','repeatPurchase'),
   'repeat-import-apply':()=>applyGrowthOrders('repeat'),
   'cohort-import-preview':()=>previewGrowthOrders('cohort','cohorts'),
@@ -4664,10 +4682,11 @@ document.addEventListener('change', (e) => {
     ['cmp-primary-from','cmp-primary-to','cmp-previous-from','cmp-previous-to'].forEach((id,i)=>{const input=$('#'+id);if(input)input.value=dates[i];});
   }
   if(['cmp-primary-from','cmp-primary-to','cmp-previous-from','cmp-previous-to'].includes(e.target?.id)&&$('#cmp-preset'))$('#cmp-preset').value='custom';
-  if (e.target?.id === 'history-metric') {
-    state.historyMetric = e.target.value;
+  if (e.target?.id === 'history-metric' || e.target?.id === 'history-chart-mode') {
+    if(e.target.id==='history-metric')state.historyMetric=e.target.value;
+    else state.historyChartMode=e.target.value;
     const host = $('#history-chart');
-    if (host) host.innerHTML = renderHistoryChart(state.historyPoints, e.target.value);
+    if (host) host.innerHTML = renderHistoryChart(state.historyPoints, state.historyMetric || 'gmvCents',state.historyChartMode || 'line');
   }
 });
 
@@ -4758,7 +4777,7 @@ async function boot() {
   });
   window.matchMedia('(max-width: 600px)').addEventListener('change', () => {
     const metric = $('#history-metric');
-    if (metric && !metric.disabled) $('#history-chart').innerHTML = renderHistoryChart(state.historyPoints, metric.value);
+    if (metric && !metric.disabled) $('#history-chart').innerHTML = renderHistoryChart(state.historyPoints, metric.value,state.historyChartMode || 'line');
   });
 
   // A escolha de mostrar o Pré-Start é do servidor (rota `/`), não do navegador:

@@ -743,3 +743,13 @@ test('favoritos são únicos, limitados e não aceitam identificadores inválido
   const ctx=vm.createContext({});vm.runInContext(code,ctx);
   assert.equal(vm.runInContext('normalizeDashboardPrefs({favorites:["agents","agents","<script>","finance"]}).favorites.join(",")',ctx),'agents,finance');
 });
+
+test('modos de gráfico preservam lacunas, zero e observações reais',()=>{
+  const ctx=vm.createContext({esc:String,brl:String,num:String,pct:String});
+  vm.runInContext(dashboard.slice(dashboard.indexOf('function historyMetricConfig('),dashboard.indexOf('function dt(')),ctx);
+  const result=vm.runInContext(`(() => {const points=[{date:'2026-11-01',orders:0},{date:'2026-11-02',orders:2},{date:'2026-11-04',orders:4},{date:'inválida',orders:5}];return {bar:renderHistoryChart(points,'orders','bar'),area:renderHistoryChart(points,'orders','area'),table:renderHistoryChart(points,'orders','table')};})()`,ctx);
+  assert.equal((result.bar.match(/class="trend-bar"/g)||[]).length,3);
+  assert.equal((result.area.match(/opacity="\.16"/g)||[]).length,1);
+  assert.match(result.table,/<td>0<\/td>/);
+  assert.doesNotMatch(result.table,/inválida/);
+});

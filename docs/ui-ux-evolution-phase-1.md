@@ -83,3 +83,8 @@ O diretório usa o mesmo registro e as mesmas ações de navegação. Não ampli
 - Central de comando com sete fontes de leitura reais, atualização manual e a cada 60 segundos enquanto visível; erros e limites das consultas explícitos. Não interpreta ausência de registros como zero e não declara saúde externa.
 - Links internos para widgets ocultos restauram sua visibilidade no painel.
 - A navegação permanece sujeita à autorização do backend. A cobertura de todas as permissões de interface e revisão visual ainda requer validação.
+
+## Incremento 4
+- Gráficos da série histórica em linha, área, barras e tabela; exportação JSON dos valores observados no recorte e dados ausentes preservados. Não preenche lacunas.
+- Matriz inicial de 408 métodos IPC com permissão declarada e referências literais nas superfícies de interface. Não comprova acesso funcional, uso indireto ou autorização efetiva.
+- Correções nas fixtures de concorrência de renderização (troca de loja) e destino das recomendações.
