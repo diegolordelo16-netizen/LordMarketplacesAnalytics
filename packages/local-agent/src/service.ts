@@ -212,6 +212,7 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'capture.vision.learn': 'execute_task',
   'navigation.observe': 'execute_task',
   'browser.agent.event': 'execute_task',
+  'browser.agent.status': 'view_reports',
   'browser.agent.plan': 'execute_task',
   'navigation.list': 'execute_task',
   'navigation.graph': 'execute_task',
@@ -430,6 +431,7 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'agent.runs': 'view_reports',
   'agent.recommendations': 'view_reports',
   'agent.feedback': 'use_gemini_workspace',
+  'agent.opportunity.classify': 'use_gemini_workspace',
   'agent.debate': 'use_gemini_workspace',
   'agent.workspace.ask': 'use_gemini_workspace',
   'agent.workspace.history': 'use_gemini_workspace',
@@ -1250,7 +1252,9 @@ export class LocalService {
     // Preferences belong to the authenticated actor, never a user ID supplied by the client.
     const dashboardWidget = z.enum(['history','shortcuts','extra','missions','alerts','diagnostics','financial','forecast']);
     const widgetList = z.array(dashboardWidget).max(8).refine(items => new Set(items).size === items.length, 'widgets duplicados');
-    const uiPreferencesSchema = z.object({theme:z.enum(['light','dark','auto']),order:widgetList,hidden:widgetList,compact:widgetList,favorites:z.array(z.string().regex(/^[A-Za-z][A-Za-z0-9]{0,63}$/)).max(57).refine(items=>new Set(items).size===items.length,'favoritos duplicados').optional()}).strict();
+    const layoutFiltersSchema=z.object({marketplace:z.enum(['','mercado_livre','shopee','amazon']),days:z.union([z.literal(1),z.literal(7),z.literal(30),z.literal(90),z.literal(365)]),listingId:z.string().max(200),skuId:z.string().max(200),comparisonDays:z.union([z.literal(7),z.literal(30)])}).strict();
+    const layoutSchema=z.object({name:z.string().trim().min(1).max(60),order:widgetList,hidden:widgetList,compact:widgetList,theme:z.enum(['light','dark','auto']).optional(),accent:z.enum(['indigo','teal','violet','blue']).optional(),filters:layoutFiltersSchema.optional(),accountId:z.string().min(1).max(200).nullable().optional()}).strict();
+    const uiPreferencesSchema = z.object({theme:z.enum(['light','dark','auto']),order:widgetList,hidden:widgetList,compact:widgetList,accent:z.enum(['indigo','teal','violet','blue']).optional(),layouts:z.array(layoutSchema).max(12).refine(items=>new Set(items.map(l=>l.name.toLocaleLowerCase('pt-BR'))).size===items.length,'nomes de layouts duplicados').optional(),favorites:z.array(z.string().regex(/^[A-Za-z][A-Za-z0-9]{0,63}$/)).max(57).refine(items=>new Set(items).size===items.length,'favoritos duplicados').optional()}).strict();
     this.register('ui.preferences.get', (payload, auth) => {
       z.object({}).strict().parse(payload ?? {});
       if (!auth) throw Error('sessão necessária');
@@ -1789,19 +1793,25 @@ export class LocalService {
       if(i.ownerId!==auth.userId)throw Error('responsável pela navegação mudou');
       const allowed=()=>!this.readEmergency().paused&&this.permitted(auth,'execute_task')&&effectiveAiLimits(db,i.accountId??undefined).enabled&&(!i.accountId||!!db.row('SELECT id FROM accounts WHERE id=? AND is_active=1 AND verified_by_user=1',i.accountId));
       if(!allowed())throw Error('planejamento externo não autorizado');
-      if(i.mode==='WEB_CHECK'){this.audit(auth,'BROWSER_AGENT_PLAN_WEB','browser_agent',i.jobId,'OK');return {ok:true};}
+      if(i.mode==='WEB_CHECK'){this.audit(auth,'BROWSER_AGENT_PLAN_WEB','browser_agent',i.jobId,'OK',undefined,{goal:i.goal});return {ok:true};}
       if(!gemini.hasKey())return {ok:false,error:'NO_KEY'};
       db.transaction(()=>{
         const key='lord_control:browser_plan_api_attempts',row=db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?',key),now=Date.now();
         const recent=z.array(z.number()).parse(row?JSON.parse(row.value_json):[]).filter(t=>t<=now&&now-t<86400000);
         if(recent.length>=5||recent.some(t=>now-t<60000))throw Error('limite API de planejamento atingido');
         saveControlSetting(key,[...recent,now],auth.userId);
-        this.audit(auth,'BROWSER_AGENT_PLAN_API','browser_agent',i.jobId,'STARTED');
+        this.audit(auth,'BROWSER_AGENT_PLAN_API','browser_agent',i.jobId,'STARTED',undefined,{goal:i.goal});
       });
       const answer=await gemini.call({agentKey:'browser.plan',model:'gemini-2.5-flash-lite',...(i.accountId?{accountId:i.accountId}:{}),systemPrompt:'Priorize uma categoria de navegação dentre as opções fornecidas. Responda exclusivamente uma categoria literal. Não forneça comandos, URLs, valores ou instruções de clique.',userContent:JSON.stringify({goal:i.goal,categories:i.categories,controls:i.controls}),temperature:0,budget:{maxOutputTokens:32}});
       const parsed=answer.ok?browserPlanCategories.safeParse(answer.text.trim()):null;
       if(!allowed()||!parsed?.success||!i.categories.includes(parsed.data)){this.audit(auth,'BROWSER_AGENT_PLAN_API','browser_agent',i.jobId,'FAILED',answer.ok?'resposta inválida ou autorização alterada':answer.errorCode);return {ok:false,error:answer.ok?'INVALID_RESPONSE':answer.errorCode};}
-      this.audit(auth,'BROWSER_AGENT_PLAN_API','browser_agent',i.jobId,'OK',undefined,{category:parsed.data});return {ok:true,category:parsed.data};
+      this.audit(auth,'BROWSER_AGENT_PLAN_API','browser_agent',i.jobId,'OK',undefined,{category:parsed.data,goal:i.goal});return {ok:true,category:parsed.data};
+    });
+    // Read-only personal timeline; browser events are not a heartbeat or a guarantee of progress.
+    this.register('browser.agent.status',(payload,auth)=>{
+      if(!auth||auth.technicalExecutor)throw Error('sessão de usuário necessária');
+      const i=z.object({limit:z.number().int().min(1).max(100).default(50)}).strict().parse(payload??{});
+      return db.rows("SELECT at,entity_id jobId,action,result,reason,CASE WHEN json_valid(after_json) THEN json_extract(after_json,'$.origin') END origin,CASE WHEN json_valid(after_json) THEN json_extract(after_json,'$.count') END count,CASE WHEN json_valid(after_json) THEN json_extract(after_json,'$.goal') END goal,CASE WHEN json_valid(after_json) THEN json_extract(after_json,'$.category') END category FROM audit_log WHERE entity='browser_agent' AND actor_user_id=? AND action GLOB 'BROWSER_AGENT_*' ORDER BY id DESC LIMIT ?",auth.userId,i.limit);
     });
     this.register('browser.agent.event',(payload,auth)=>{
       if(!auth||auth.technicalExecutor)throw Error('sessão de usuário necessária');
@@ -2676,7 +2686,7 @@ export class LocalService {
       return tasks.list(undefined, i.accountId).map((task) => {
         const items = db.rows<Record<string, unknown>>(
           `SELECT i.*,l.external_id,l.title AS listing_title FROM task_items i
-             JOIN listings l ON l.id=i.listing_id WHERE i.task_id=? AND (? IS NULL OR i.account_id=?) ORDER BY i.order_index`,
+             JOIN listings l ON l.id=i.listing_id AND l.account_id=i.account_id WHERE i.task_id=? AND (? IS NULL OR i.account_id=?) ORDER BY i.order_index`,
           task.id, i.accountId ?? null, i.accountId ?? null,
         ).map(({ draft_claim_token: _claimToken, ...item }) => item);
         const approvals = db.rows<{ id: string; item_id: string; status: string; expires_at: string }>(
@@ -6142,18 +6152,33 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
     });
 
     this.register('agent.runs',payload=>{const i=z.object({accountId:z.string().optional()}).parse(payload??{});return db.rows<Record<string,unknown>>(`SELECT r.*, (SELECT COUNT(*) FROM agent_recommendations a WHERE a.agent_run_id=r.id) AS recommendation_count FROM agent_runs r WHERE (? IS NULL OR r.account_id=?) ORDER BY r.started_at DESC LIMIT 100`,i.accountId??null,i.accountId??null);});
-    this.register('agent.recommendations', (payload) => {
+    const opportunityLevel=z.enum(['LOW','MEDIUM','HIGH']);
+    const opportunityClassification=z.object({priority:opportunityLevel.nullable(),urgency:opportunityLevel.nullable(),complexity:opportunityLevel.nullable(),risk:opportunityLevel.nullable(),effort:opportunityLevel.nullable(),category:z.string().trim().min(1).max(80).nullable()}).strict();
+    this.register('agent.recommendations', (payload,auth) => {
+      if(!auth)throw Error('sessão necessária');
       const i = z.object({ accountId: z.string().optional(), listingId: z.string().optional(), status: z.string().optional(), limit: z.number().int().min(1).max(500).default(100) }).parse(payload ?? {});
       return db.rows<Record<string, unknown>>(
-        `SELECT * FROM agent_recommendations WHERE (? IS NULL OR account_id=?) AND (? IS NULL OR listing_id=?) AND (? IS NULL OR status=?) ORDER BY created_at DESC LIMIT ?`,
-        i.accountId ?? null, i.accountId ?? null, i.listingId ?? null, i.listingId ?? null, i.status ?? null, i.status ?? null, i.limit,
+        `SELECT r.*,a.agent_key,cl.value_json classification_json FROM agent_recommendations r LEFT JOIN agent_runs a ON a.id=r.agent_run_id LEFT JOIN settings cl ON cl.key=(? || r.id) WHERE (? IS NULL OR r.account_id=?) AND (? IS NULL OR r.listing_id=?) AND (? IS NULL OR r.status=?) ORDER BY r.created_at DESC LIMIT ?`,
+        'lord_ui:opportunity:'+auth.userId+':',i.accountId ?? null, i.accountId ?? null, i.listingId ?? null, i.listingId ?? null, i.status ?? null, i.status ?? null, i.limit,
       );
     });
 
+    this.register('agent.opportunity.classify',(payload,auth)=>{
+      if(!auth)throw Error('sessão necessária');
+      const i=z.object({recommendationId:z.string().min(1).max(200),accountId:z.string().min(1).nullable(),classification:opportunityClassification}).strict().parse(payload);
+      const rec=db.row<{account_id:string|null}>('SELECT account_id FROM agent_recommendations WHERE id=?',i.recommendationId);
+      if(!rec||rec.account_id!==i.accountId)throw Error('recomendação não pertence ao escopo selecionado');
+      const key='lord_ui:opportunity:'+auth.userId+':'+i.recommendationId;
+      db.transaction(()=>{
+        db.db.prepare('INSERT INTO settings(key,value_json,updated_at,updated_by) VALUES(?,?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at,updated_by=excluded.updated_by').run(key,JSON.stringify(i.classification),nowIso(),auth.userId);
+        this.audit(auth,'OPPORTUNITY_CLASSIFIED','agent_recommendation',i.recommendationId,'OK',undefined,i.classification);
+      });
+      return {ok:true,classification:i.classification};
+    });
     this.register('agent.feedback', (payload, auth) => {
       const input = z.object({
         recommendationId: z.string().min(1),
-        decision: z.enum(['ACEITO','REJEITADO','IMPLEMENTADO','FALHOU']),
+        decision: z.enum(['ACEITO','REJEITADO','IMPLEMENTADO','FALHOU','ADIADO']),
         reason: z.string().max(2000).optional(),
         outcome: z.object({
           success: z.boolean(),
@@ -6165,6 +6190,7 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
           notes: z.string().max(2000).optional(),
         }).optional(),
       }).parse(payload ?? {});
+      if(input.decision==='ADIADO'&&input.outcome)throw Error('adiamento não é resultado observado');
       if (input.decision === 'IMPLEMENTADO' && !input.outcome) throw new Error('para registrar uma ação implementada, informe métricas de antes/depois, amostra e origem');
       const outcome = input.outcome;
       if (outcome) {

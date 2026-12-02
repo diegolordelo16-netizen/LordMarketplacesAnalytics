@@ -4573,3 +4573,104 @@ describe('UI read-only history and rollback preview',()=>{
     expect(db.row<{n:number}>("SELECT COUNT(*) n FROM change_sets WHERE rolled_back_at IS NOT NULL")?.n).toBe(0);
   });
 });
+
+
+describe('Named workspace layouts',()=>{
+  it('persists multiple named layouts and rejects duplicates and invalid fields',async()=>{
+    const a={name:'Financeiro',order:['financial'],hidden:['history'],compact:[],theme:'dark',accent:'teal',accountId:null,filters:{marketplace:'',days:30,listingId:'',skuId:'',comparisonDays:30}};
+    const b={name:'Marketing',order:['history'],hidden:[],compact:['history'],theme:'light',accent:'blue'};
+    const prefs={theme:'dark',accent:'teal',order:['history'],hidden:[],compact:[],layouts:[a,b]};
+    expect((await call('ui.preferences.set',prefs)).ok).toBe(true);
+    service=build();
+    expect((await call('ui.preferences.get',{})).result).toEqual(prefs);
+    expect((await call('ui.preferences.set',{...prefs,layouts:[{...a,accent:'invalid'}]})).ok).toBe(false);
+    expect((await call('ui.preferences.set',{...prefs,layouts:[{...a,filters:{...a.filters,comparisonDays:8}}]})).ok).toBe(false);
+    expect((await call('ui.preferences.set',{...prefs,layouts:[a,{...b,name:'financeiro'}]})).ok).toBe(false);
+    expect((await call('ui.preferences.set',{...prefs,layouts:[{...a,order:['unknown']}]})).ok).toBe(false);
+    expect((await call('ui.preferences.get',{})).result).toEqual(prefs);
+  });
+});
+
+
+describe('Opportunity triage',()=>{
+  it('records deferral without inventing a measured outcome',async()=>{
+    seedImportAccount('opp-defer');
+    const at=new Date().toISOString();
+    db.db.prepare('INSERT INTO agent_runs(id,agent_key,account_id,started_at,status) VALUES(?,?,?,?,?)').run('opp-run','seo_demand','opp-defer',at,'OK');
+    db.db.prepare('INSERT INTO agent_recommendations(id,agent_run_id,account_id,diagnosis,evidence_json,confidence,status,created_at) VALUES(?,?,?,?,?,?,?,?)').run('opp-id','opp-run','opp-defer','Review','[]',.8,'PROPOSTA',at);
+    const classification={priority:'HIGH',urgency:'MEDIUM',complexity:null,risk:'LOW',effort:null,category:'SEO'};
+    expect((await call('agent.opportunity.classify',{recommendationId:'opp-id',accountId:'other',classification})).ok).toBe(false);
+    expect((await call('agent.opportunity.classify',{recommendationId:'opp-id',accountId:'opp-defer',classification:{...classification,risk:'INVALID'}})).ok).toBe(false);
+    const classified=await call('agent.opportunity.classify',{recommendationId:'opp-id',accountId:'opp-defer',classification});
+    expect(classified.ok,JSON.stringify(classified.error)).toBe(true);
+    service=build();
+    const recommendations=(await call('agent.recommendations',{accountId:'opp-defer'})).result as {classification_json:string}[];
+    expect(recommendations).toHaveLength(1);
+    expect(JSON.parse(recommendations[0]!.classification_json)).toEqual(classification);
+    expect((await call('user.upsert',{email:'opportunity-viewer@local.test',displayName:'Viewer',role:'visualizador',password:'senha-viewer-123'})).ok).toBe(true);
+    const otherLogin=await call('auth.login',{email:'opportunity-viewer@local.test',password:'senha-viewer-123'},false);
+    const otherToken=(otherLogin.result as {token:string}).token;
+    const other=(method:string,payload:unknown)=>service.handle({id:'opp-other',protocolVersion:1,method,payload,token:otherToken});
+    expect((await other('agent.recommendations',{accountId:'opp-defer'})).result).toEqual([expect.objectContaining({id:'opp-id',classification_json:null})]);
+    expect((await other('agent.opportunity.classify',{recommendationId:'opp-id',accountId:'opp-defer',classification})).error?.code).toBe('FORBIDDEN');
+    const result=await call('agent.feedback',{recommendationId:'opp-id',decision:'ADIADO',reason:'Revisão na próxima janela'});
+    expect(result.ok).toBe(true);
+    expect(result.result).toMatchObject({decision:'ADIADO',verificationStatus:'NOT_PROVIDED'});
+    expect((await call('agent.recommendations',{accountId:'opp-defer',status:'ADIADO'})).result).toEqual([expect.objectContaining({id:'opp-id'})]);
+    expect(db.row<{outcome_json:string|null}>("SELECT outcome_json FROM human_feedback WHERE recommendation_id='opp-id'")?.outcome_json).toBeNull();
+  });
+});
+
+describe('Personal browser supervision',()=>{
+  it('returns authenticated actor events only and validates bounded requests',async()=>{
+    const jobId='123e4567-e89b-42d3-a456-426614174000';
+    expect((await call('browser.agent.event',{jobId,event:'START'})).ok).toBe(true);
+    expect((await call('browser.agent.event',{jobId,event:'CAPTURE',count:0})).ok).toBe(true);
+    expect((await call('browser.agent.status',{limit:0})).ok).toBe(false);
+    expect((await call('browser.agent.status',{limit:10})).result).toEqual([expect.objectContaining({jobId,action:'BROWSER_AGENT_CAPTURE',count:0}),expect.objectContaining({jobId,action:'BROWSER_AGENT_START'})]);
+    expect((await call('user.upsert',{email:'browser-viewer@local.test',displayName:'Viewer',role:'visualizador',password:'senha-viewer-123'})).ok).toBe(true);
+    const login=await call('auth.login',{email:'browser-viewer@local.test',password:'senha-viewer-123'},false);
+    const other=(login.result as {token:string}).token;
+    expect((await service.handle({id:'other-browser',protocolVersion:1,method:'browser.agent.status',payload:{},token:other})).result).toEqual([]);
+  });
+});
+describe('Exhaustive registered IPC authorization boundary',()=>{
+  it('denies every nonpublic handler without a session before executing it',async()=>{
+    const registered=[...(service as unknown as {handlers:Map<string,unknown>}).handlers.keys()];
+    const publicMethods=new Set(['ping','auth.bootstrap','auth.login','auth.session']);
+    expect(registered.length).toBeGreaterThanOrEqual(409);
+    for(const method of registered.filter(m=>!publicMethods.has(m))){
+      const result=await call(method,{},false);
+      expect(result.error?.code,method).toBe('UNAUTHORIZED');
+    }
+  });
+});
+
+describe('Registered IPC role boundary — every forbidden method',()=>{
+  it('rejects disallowed methods for both existing roles, before dispatch',async()=>{
+    const handlers=(service as unknown as {handlers:Map<string,unknown>}).handlers;
+    const registered=[...handlers.keys()];
+    const exempt=new Set(['ping','auth.bootstrap','auth.login','auth.session','auth.logout']);
+    for(const role of ['operador','visualizador'] as const){
+      const email=role+'-audit@local.test',password='senha-audit-role-123';
+      expect((await call('user.upsert',{email,displayName:role,role,password})).ok).toBe(true);
+      const login=await call('auth.login',{email,password},false);
+      expect(login.ok).toBe(true);
+      const roleToken=(login.result as {token:string}).token;
+      const send=(method:string,payload:unknown={})=>service.handle({id:'role-audit',protocolVersion:1,method,payload,token:roleToken});
+      const session=await send('auth.session',{token:roleToken,includePermissions:true});
+      const allowed=new Set((session.result as {allowedMethods:string[]}).allowedMethods);
+      const forbidden=registered.filter(m=>!exempt.has(m)&&!allowed.has(m));
+      expect(forbidden.length).toBeGreaterThan(0);
+      for(const method of forbidden){
+        const original=handlers.get(method);
+        const unreachable=vi.fn(()=>({ok:true}));
+        handlers.set(method,unreachable);
+        try{
+          expect((await send(method)).error?.code,method+' / '+role).toBe('FORBIDDEN');
+          expect(unreachable,method).not.toHaveBeenCalled();
+        }finally{handlers.set(method,original);}
+      }
+    }
+  });
+});

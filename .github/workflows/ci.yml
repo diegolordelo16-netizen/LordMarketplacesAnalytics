@@ -49,6 +49,13 @@ jobs:
         run: node --test scripts/regression-3109.test.mjs
       - name: Auditoria estática
         run: npm run audit
+      - name: Rastreabilidade IPC reproduzível
+        run: node scripts/audit-ui-ipc.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lord-IPC-functional-inventory
+          path: ui-audit-artifacts/ipc-matrix.json
+          if-no-files-found: error
       - name: Smoke local
         run: npm run smoke:local
       - name: Smoke de publicação assistida

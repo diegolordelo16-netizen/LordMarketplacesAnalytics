@@ -145,9 +145,9 @@ test('tabela virtualizada impede conclusão integral',async()=>{
 
 function renderFixture() {
   const pending = [];
-  const host = { innerHTML: '', querySelector: () => null }, title = { textContent: '' };
+  const host = { innerHTML: '', dataset: {}, querySelector: () => null }, title = { textContent: '' };
   const state = { view: 'exec', accountId: 'a' };
-  const ctx = vm.createContext({ state, VIEWS: { exec: { label: 'Dashboard', render: () => new Promise((resolve, reject) => pending.push({ resolve, reject })) } }, $: (sel) => sel === '#view' ? host : title, initializeTables: () => {}, mountDashboardWorkspace: () => {}, esc: String });
+  const ctx = vm.createContext({ state, VIEWS: { exec: { label: 'Dashboard', render: () => new Promise((resolve, reject) => pending.push({ resolve, reject })) } }, $: (sel) => sel === '#view' ? host : title, initializeTables: () => {}, mountDashboardWorkspace: () => {}, applyAgentActionPermissions: () => {}, esc: String });
   vm.runInContext(dashboard.slice(dashboard.indexOf('let viewRenderSequence'), dashboard.indexOf('// ------------------------------------------------------------------ ações')), ctx);
   return { pending, state, host, render: () => vm.runInContext('renderView()', ctx) };
 }
@@ -158,6 +158,7 @@ test('resposta de loja anterior não substitui a loja atual', async () => {
   f.pending[1].resolve('loja b'); assert.equal(await second, true);
   f.pending[0].resolve('loja a'); assert.equal(await first, false);
   assert.equal(f.host.innerHTML, 'loja b');
+  assert.equal(f.host.dataset.renderState,'ready');
 });
 
 test('erro atrasado não apaga a tela atual', async () => {
@@ -166,12 +167,14 @@ test('erro atrasado não apaga a tela atual', async () => {
   f.pending[1].resolve('atual'); await second;
   f.pending[0].reject(new Error('erro antigo')); assert.equal(await first, false);
   assert.equal(f.host.innerHTML, 'atual');
+  assert.equal(f.host.dataset.renderState,'ready');
 });
 
 test('erro atual é exibido e não retorna sucesso', async () => {
   const f = renderFixture(); const call = f.render();
   f.pending[0].reject(new Error('serviço indisponível'));
   assert.equal(await call, false); assert.match(f.host.innerHTML, /serviço indisponível/);
+  assert.equal(f.host.dataset.renderState,'error');
 });
 
 test('concorrência consulta o produto da loja atual, nunca o produto selecionado de outra loja', async () => {
@@ -658,7 +661,7 @@ test('funil lê apenas contagens explícitas e não converte percentuais em even
 
 test('painel Growth utiliza o escopo da conta e preserva valores ausentes',async()=>{
   const calls=[];
-  const ctx=vm.createContext({state:{accountId:'loja-b'},comparisonPreset:()=>['2025-01-08','2025-01-14','2025-01-01','2025-01-07'],api:async(method,payload)=>{
+  const ctx=vm.createContext({state:{accountId:'loja-b'},renderObservedFunnel:()=>'',comparisonPreset:()=>['2025-01-08','2025-01-14','2025-01-01','2025-01-07'],api:async(method,payload)=>{
     calls.push([method,structuredClone(payload)]);
     if(method==='control.policy.get')return {policy:{paused:false,days:7,modules:{funnel:{enabled:true,level:1}},recoveryPct:[25,50,100],minVisits:100,minOrders:10}};
     return {rows:[{id:'one',accountId:'loja-b',label:'Anúncio B',comparisonQuality:{comparable:true},growthOpportunity:{funnel:{visits:100,orders:10,conversionPct:10},scenarios:[],best:null},funnelDetails:{totalImpressions:200,checkout:12}},{id:'two',accountId:'loja-a',label:'Não exibir',comparisonQuality:{comparable:true},growthOpportunity:{funnel:{},scenarios:[]}}]};
@@ -761,4 +764,49 @@ test('impacto de recomendações é estimativa validada e confiança ausente nã
   assert.equal(vm.runInContext('reportedConfidence(0)',ctx),'0%');
   assert.equal(vm.runInContext('reportedImpact({lowCents:10,highCents:20,unit:"BRL_PER_PERIOD"})',ctx),'10 a 20 / período (estimativa)');
   assert.equal(vm.runInContext('reportedImpact({lowCents:20,highCents:10,unit:"BRL_PER_PERIOD"})',ctx),'—');
+});
+
+
+test('named layouts keep independent widget lists and reject duplicate names',()=>{
+  const ctx=vm.createContext({});
+  vm.runInContext(dashboard.slice(dashboard.indexOf('const DASH_WIDGETS ='),dashboard.indexOf('function mountDashboardWorkspace(')),ctx);
+  const value=JSON.parse(vm.runInContext('JSON.stringify(normalizeDashboardPrefs({accent:"teal",layouts:[{name:"Financeiro",order:["financial"],hidden:["history"]},{name:"financeiro"},{name:"Marketing",order:["history"],compact:["history"]}]}))',ctx));
+  assert.equal(value.layouts.length,2);assert.equal(value.layouts[0].order[0],'financial');assert.equal(value.layouts[1].order[0],'history');assert.equal(value.accent,'teal');
+});
+test('history zoom is based on calendar days, preserving gaps',()=>{
+  const ctx=vm.createContext({});vm.runInContext(dashboard.slice(dashboard.indexOf('function sliceHistoryPoints('),dashboard.indexOf('function renderHistoryChart(')),ctx);
+  assert.equal(vm.runInContext('sliceHistoryPoints([{date:"2026-11-01"},{date:"2026-11-20"},{date:"2026-11-25"}],7).length',ctx),2);
+  assert.equal(vm.runInContext('sliceHistoryPoints([{date:"2026-02-25"},{date:"2026-02-30"},{date:"2026-03-01"}],7).map(p=>p.date).join(",")',ctx),'2026-02-25,2026-03-01');
+});
+test('opportunity ranking does not treat unknown impact as zero and filters by observed confidence',()=>{
+  const ctx=vm.createContext({});
+  vm.runInContext(dashboard.slice(dashboard.indexOf('function recommendationImpactRange('),dashboard.indexOf('function renderOpportunityPreview(')),ctx);
+  const result=vm.runInContext('filterOpportunities([{id:"missing",confidence:.9},{id:"observed",confidence:.8,impact_range_json:{unit:"BRL_PER_PERIOD",lowCents:-10,highCents:-5}},{id:"unknown",confidence:null}],"impact","all","",.5).map(r=>r.id).join(",")',ctx);
+  assert.equal(result,'observed,missing');
+});
+
+ test('classificações pessoais ordenam valores desconhecidos por último sem inventar categoria',()=>{
+ const ctx=vm.createContext({});vm.runInContext(dashboard.slice(dashboard.indexOf('function recommendationImpactRange('),dashboard.indexOf('function renderOpportunityPreview(')),ctx);
+ assert.equal(vm.runInContext('filterOpportunities([{id:"unknown"},{id:"low",classification_json:{priority:"LOW"}},{id:"high",classification_json:{priority:"HIGH"}}],"priority","all","",0).map(x=>x.id).join(",")',ctx),'high,low,unknown');
+ assert.equal(vm.runInContext('opportunityClassification({classification_json:"bad"}).risk',ctx),null);
+ });
+
+test('layouts preserve validated filters and all ten named templates',()=>{
+  const ctx=vm.createContext({});vm.runInContext(dashboard.slice(dashboard.indexOf('const DASH_WIDGETS ='),dashboard.indexOf('function mountDashboardWorkspace(')),ctx);
+  const result=JSON.parse(vm.runInContext('JSON.stringify(normalizeSavedLayouts([{name:"Comercial",accountId:"a",filters:{days:90,comparisonDays:30,marketplace:"shopee",listingId:"x"}}]))',ctx));
+  assert.equal(result[0].filters.days,90);assert.equal(result[0].filters.comparisonDays,30);assert.equal(result[0].accountId,'a');
+  assert.equal(vm.runInContext('Object.keys(DASH_PRESETS).length',ctx),10);
+  assert.equal(vm.runInContext('Object.values(DASH_PRESETS).every(p=>p.length===8&&new Set(p).size===8)',ctx),true);
+});
+
+test('specialized charts preserve unknown observations and do not synthesize stages',()=>{
+ const ctx=vm.createContext({esc:String,brl:String,num:String,pct:String});vm.runInContext(dashboard.slice(dashboard.indexOf('function historyMetricConfig('),dashboard.indexOf('function dt(')),ctx);
+ const heat=vm.runInContext('renderHistoryChart([{date:"2026-11-01",orders:0},{date:"2026-11-03",orders:8}],"orders","heatmap")',ctx);
+ assert.match(heat,/2026-11-02 · Sem observação/);assert.match(heat,/2026-11-01 · 0/);
+ const spark=vm.runInContext('renderHistoryChart([{date:"2026-11-01",orders:0},{date:"2026-11-03",orders:8}],"orders","sparkline")',ctx);
+ assert.equal((spark.match(/M /g)||[]).length,2);
+ const funnel=vm.runInContext('renderObservedFunnel({label:"A",growthOpportunity:{funnel:{visits:10,orders:0}},funnelDetails:{checkout:3}})',ctx);
+ assert.match(funnel,/Sem observação/);assert.match(funnel,/<strong>0<\/strong>/);assert.match(funnel,/<strong>3<\/strong>/);
+ assert.equal(vm.runInContext('renderParticipationTreemap([{current:{metrics:{gmv:-10}}}],"gmv",String)',ctx),'');
+ assert.equal(vm.runInContext('renderForecastVisual([{week:1,low:8,value:4,high:9}])',ctx),'');
 });
