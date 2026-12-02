@@ -2,6 +2,8 @@ name: Experimental OmniParser MIT inference
 on:
   push:
     branches: ['feature/4.1.1-omniparser']
+  pull_request:
+    branches: [master]
   workflow_dispatch:
 permissions:
   contents: read
@@ -22,3 +24,13 @@ jobs:
       - run: python packages/local-agent/vision/prepare_models.py
       - run: python packages/local-agent/vision/prepare_omni.py
       - run: python packages/local-agent/vision/benchmark_omni.py
+      - run: python -m pip install onnx==1.19.0
+      - run: python packages/local-agent/vision/export_omni.py
+      - run: python packages/local-agent/vision/benchmark_omni_onnx.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LordVision-OmniParser-ONNX
+          path: |
+            packages/local-agent/vision/models/omni-detector.onnx
+            packages/local-agent/vision/omni-runtime.json
+          if-no-files-found: error
