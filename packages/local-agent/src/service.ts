@@ -158,6 +158,8 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'control.audit.seal': 'manage_backups',
   'control.audit.verify': 'manage_backups',
   'control.simulate': 'view_reports',
+  'ui.preferences.get': 'view_reports',
+  'ui.preferences.set': 'view_reports',
   'settings.get': 'view_reports',
   'settings.set': 'manage_financial_limits',
   'gemini.setKey': 'manage_gemini_key',
@@ -934,10 +936,11 @@ export class LocalService {
     });
 
     this.register('auth.session', (payload) => {
-      const schema = z.object({ token: z.string() });
+      const schema = z.object({ token: z.string(), includePermissions:z.boolean().optional() });
       const input = schema.parse(payload);
       const session = this.resolveSession(input.token);
-      return session ? { ok: true, role: session.role } : { ok: false, error: 'sessão inválida ou expirada' };
+      if(!session)return {ok:false,error:'sessão inválida ou expirada'};
+      return {ok:true,role:session.role,...(input.includePermissions?{allowedMethods:Object.entries(METHOD_PERMISSION).filter(([,permission])=>this.permitted(session,permission)).map(([method])=>method)}:{})};
     });
 
     this.register('auth.logout', (payload, auth) => {
@@ -1244,15 +1247,35 @@ export class LocalService {
       return db.rows("SELECT a.id,a.at,a.actor_user_id,a.actor_role,u.display_name actor_name,a.action,a.entity,a.entity_id,a.account_id,a.result,a.reason,a.correlation_id,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_MONITOR_SET','CONTROL_LEARNING_SET','GROWTH_MARKET_POLICY','GROWTH_MARKET_RECORD','GROWTH_MARKET_REVOKE','GROWTH_PRICING_POLICY','GROWTH_DISCOUNT_RECORD','GROWTH_DISCOUNT_REVOKE','GROWTH_ADS_POLICY','GROWTH_ADS_HOURLY_RECORD','GROWTH_ADS_HOURLY_REVOKE','GROWTH_CONTENT_POLICY','GROWTH_PORTFOLIO_POLICY','GROWTH_SKU_FORECAST_POLICY','GROWTH_STOCK_CAPITAL_POLICY','GROWTH_STOCK_CAPITAL_POSITION','GROWTH_KIT_POLICY','GROWTH_KIT_DATASET','GROWTH_ASSORTMENT_POLICY','GROWTH_ASSORTMENT_MAPPING','GROWTH_LIFECYCLE_POLICY','GROWTH_LIFECYCLE_LAUNCH','GROWTH_DIGITAL_POLICY','GROWTH_DIGITAL_SIMULATION','GROWTH_GOALS_POLICY','GROWTH_GOALS_CHANGE','GROWTH_STRATEGY_POLICY','GROWTH_STRATEGY_CHANGE','GROWTH_STRATEGY_EVALUATION','GROWTH_LAUNCH_INTEL_POLICY','GROWTH_LAUNCH_INTEL_CHANGE','GROWTH_SEARCH_SIM_POLICY','GROWTH_SEARCH_SIM_RUN','GROWTH_SHARE_SEARCH_POLICY','GROWTH_SHARE_SEARCH_STUDY','GROWTH_BUY_BOX_POLICY','GROWTH_BUY_BOX_RECORD','GROWTH_BUY_BOX_REVOKE','GROWTH_STRENGTH_POLICY','GROWTH_REGIONAL_POLICY','GROWTH_REGIONAL_RUN','GROWTH_EXPANSION_POLICY','GROWTH_EXPANSION_RUN','GROWTH_SUPPLIER_POLICY','GROWTH_SUPPLIER_RUN','GROWTH_COHORT_POLICY','GROWTH_COHORT_RUN','GROWTH_REPEAT_PURCHASE_POLICY','GROWTH_REPEAT_PURCHASE_RUN','GROWTH_PREDICTIVE_HEALTH_POLICY','GROWTH_PREDICTIVE_HEALTH_RUN','GROWTH_IMMOBILIZED_POLICY','GROWTH_IMMOBILIZED_RUN','GROWTH_REPUTATION_POLICY','GROWTH_REPUTATION_RUN','GROWTH_FREIGHT_POLICY','GROWTH_FREIGHT_RUN','GROWTH_SEASONALITY_POLICY','GROWTH_SEASONALITY_RUN','GROWTH_BENCHMARK_POLICY','GROWTH_BENCHMARK_RUN','CONTROL_AI_SET') THEN a.before_json END before_json,CASE WHEN a.action IN ('GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_MONITOR_SET','CONTROL_LEARNING_SET','GROWTH_MARKET_POLICY','GROWTH_MARKET_RECORD','GROWTH_MARKET_REVOKE','GROWTH_PRICING_POLICY','GROWTH_DISCOUNT_RECORD','GROWTH_DISCOUNT_REVOKE','GROWTH_ADS_POLICY','GROWTH_ADS_HOURLY_RECORD','GROWTH_ADS_HOURLY_REVOKE','GROWTH_CONTENT_POLICY','GROWTH_PORTFOLIO_POLICY','GROWTH_SKU_FORECAST_POLICY','GROWTH_STOCK_CAPITAL_POLICY','GROWTH_STOCK_CAPITAL_POSITION','GROWTH_KIT_POLICY','GROWTH_KIT_DATASET','GROWTH_ASSORTMENT_POLICY','GROWTH_ASSORTMENT_MAPPING','GROWTH_LIFECYCLE_POLICY','GROWTH_LIFECYCLE_LAUNCH','GROWTH_DIGITAL_POLICY','GROWTH_DIGITAL_SIMULATION','GROWTH_GOALS_POLICY','GROWTH_GOALS_CHANGE','GROWTH_STRATEGY_POLICY','GROWTH_STRATEGY_CHANGE','GROWTH_STRATEGY_EVALUATION','GROWTH_LAUNCH_INTEL_POLICY','GROWTH_LAUNCH_INTEL_CHANGE','GROWTH_SEARCH_SIM_POLICY','GROWTH_SEARCH_SIM_RUN','GROWTH_SHARE_SEARCH_POLICY','GROWTH_SHARE_SEARCH_STUDY','GROWTH_BUY_BOX_POLICY','GROWTH_BUY_BOX_RECORD','GROWTH_BUY_BOX_REVOKE','GROWTH_STRENGTH_POLICY','GROWTH_REGIONAL_POLICY','GROWTH_REGIONAL_RUN','GROWTH_EXPANSION_POLICY','GROWTH_EXPANSION_RUN','GROWTH_SUPPLIER_POLICY','GROWTH_SUPPLIER_RUN','GROWTH_COHORT_POLICY','GROWTH_COHORT_RUN','GROWTH_REPEAT_PURCHASE_POLICY','GROWTH_REPEAT_PURCHASE_RUN','GROWTH_PREDICTIVE_HEALTH_POLICY','GROWTH_PREDICTIVE_HEALTH_RUN','GROWTH_IMMOBILIZED_POLICY','GROWTH_IMMOBILIZED_RUN','GROWTH_REPUTATION_POLICY','GROWTH_REPUTATION_RUN','GROWTH_FREIGHT_POLICY','GROWTH_FREIGHT_RUN','GROWTH_SEASONALITY_POLICY','GROWTH_SEASONALITY_RUN','GROWTH_BENCHMARK_POLICY','GROWTH_BENCHMARK_RUN','CONTROL_AI_SET','CONTROL_ACTION_RESERVED','CONTROL_BROWSER_CLICK','SCHEDULE_COMMAND','CONTROL_MONITOR_RUN','GROWTH_SIMULATE') THEN a.after_json END after_json FROM audit_log a LEFT JOIN users u ON u.id=a.actor_user_id WHERE a.action IN ('IPC_COMMAND','GROWTH_POLICY_SET','GROWTH_POLICY_RESTORE','CONTROL_EMERGENCY_SET','CONTROL_USER_SET','CONTROL_SCOPE_SET','CONTROL_HEALTH_SET','CONTROL_MONITOR_SET','CONTROL_LEARNING_SET','GROWTH_MARKET_POLICY','GROWTH_MARKET_RECORD','GROWTH_MARKET_REVOKE','GROWTH_PRICING_POLICY','GROWTH_DISCOUNT_RECORD','GROWTH_DISCOUNT_REVOKE','GROWTH_ADS_POLICY','GROWTH_ADS_HOURLY_RECORD','GROWTH_ADS_HOURLY_REVOKE','GROWTH_CONTENT_POLICY','GROWTH_PORTFOLIO_POLICY','GROWTH_SKU_FORECAST_POLICY','GROWTH_STOCK_CAPITAL_POLICY','GROWTH_STOCK_CAPITAL_POSITION','GROWTH_KIT_POLICY','GROWTH_KIT_DATASET','GROWTH_ASSORTMENT_POLICY','GROWTH_ASSORTMENT_MAPPING','GROWTH_LIFECYCLE_POLICY','GROWTH_LIFECYCLE_LAUNCH','GROWTH_DIGITAL_POLICY','GROWTH_DIGITAL_SIMULATION','GROWTH_GOALS_POLICY','GROWTH_GOALS_CHANGE','GROWTH_STRATEGY_POLICY','GROWTH_STRATEGY_CHANGE','GROWTH_STRATEGY_EVALUATION','GROWTH_LAUNCH_INTEL_POLICY','GROWTH_LAUNCH_INTEL_CHANGE','GROWTH_SEARCH_SIM_POLICY','GROWTH_SEARCH_SIM_RUN','GROWTH_SHARE_SEARCH_POLICY','GROWTH_SHARE_SEARCH_STUDY','GROWTH_BUY_BOX_POLICY','GROWTH_BUY_BOX_RECORD','GROWTH_BUY_BOX_REVOKE','GROWTH_STRENGTH_POLICY','GROWTH_REGIONAL_POLICY','GROWTH_REGIONAL_RUN','GROWTH_EXPANSION_POLICY','GROWTH_EXPANSION_RUN','GROWTH_SUPPLIER_POLICY','GROWTH_SUPPLIER_RUN','GROWTH_COHORT_POLICY','GROWTH_COHORT_RUN','GROWTH_REPEAT_PURCHASE_POLICY','GROWTH_REPEAT_PURCHASE_RUN','GROWTH_PREDICTIVE_HEALTH_POLICY','GROWTH_PREDICTIVE_HEALTH_RUN','GROWTH_IMMOBILIZED_POLICY','GROWTH_IMMOBILIZED_RUN','GROWTH_REPUTATION_POLICY','GROWTH_REPUTATION_RUN','GROWTH_FREIGHT_POLICY','GROWTH_FREIGHT_RUN','GROWTH_SEASONALITY_POLICY','GROWTH_SEASONALITY_RUN','GROWTH_BENCHMARK_POLICY','GROWTH_BENCHMARK_RUN','CONTROL_AI_SET','CONTROL_ACTION_RESERVED','CONTROL_BROWSER_CLICK','SCHEDULE_COMMAND','CONTROL_MONITOR_RUN','GROWTH_SIMULATE') AND (? IS NULL OR a.account_id=?) AND (? IS NULL OR a.actor_user_id=? OR (a.action IN ('SCHEDULE_COMMAND','CONTROL_ACTION_RESERVED','CONTROL_MONITOR_RUN') AND json_extract(a.after_json,'$.initiatorUserId')=?)) AND (? IS NULL OR a.entity_id=? OR a.action=?) AND (? IS NULL OR a.result=?) AND (? IS NULL OR a.at>=?) AND (? IS NULL OR a.at<=?) AND (? IS NULL OR a.correlation_id=?) AND (? IS NULL OR a.id<?) ORDER BY a.id DESC LIMIT ?",i.accountId??null,i.accountId??null,i.userId??null,i.userId??null,i.userId??null,i.method??null,i.method??null,i.method??null,i.result??null,i.result??null,i.from??null,i.from??null,i.to??null,i.to??null,i.correlationId??null,i.correlationId??null,i.beforeId??null,i.beforeId??null,i.limit);
     });
 
+    // Preferences belong to the authenticated actor, never a user ID supplied by the client.
+    const dashboardWidget = z.enum(['history','shortcuts','extra','missions','alerts','diagnostics','financial','forecast']);
+    const widgetList = z.array(dashboardWidget).max(8).refine(items => new Set(items).size === items.length, 'widgets duplicados');
+    const uiPreferencesSchema = z.object({theme:z.enum(['light','dark','auto']),order:widgetList,hidden:widgetList,compact:widgetList,favorites:z.array(z.string().regex(/^[A-Za-z][A-Za-z0-9]{0,63}$/)).max(57).refine(items=>new Set(items).size===items.length,'favoritos duplicados').optional()}).strict();
+    this.register('ui.preferences.get', (payload, auth) => {
+      z.object({}).strict().parse(payload ?? {});
+      if (!auth) throw Error('sessão necessária');
+      const row = db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?','lord_ui:'+auth.userId);
+      return row ? uiPreferencesSchema.parse(JSON.parse(row.value_json)) : null;
+    });
+    this.register('ui.preferences.set', (payload, auth) => {
+      if (!auth) throw Error('sessão necessária');
+      const input = uiPreferencesSchema.parse(payload);
+      const key = 'lord_ui:'+auth.userId;
+      db.db.prepare('INSERT INTO settings(key,value_json,updated_at,updated_by) VALUES(?,?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at,updated_by=excluded.updated_by')
+        .run(key,JSON.stringify(input),nowIso(),auth.userId);
+      this.audit(auth,'UI_PREFERENCES_SET','settings',key,'OK',undefined,input);
+      return {ok:true};
+    });
     // ------------------------------------------------------------ settings & gemini
     this.register('settings.get', () => {
-      const rows = db.rows<{ key: string; value_json: string }>('SELECT key, value_json FROM settings');
+      const rows = db.rows<{ key: string; value_json: string }>("SELECT key, value_json FROM settings WHERE key NOT GLOB 'lord_ui:*'");
       return Object.fromEntries(rows.map((r) => [r.key, JSON.parse(r.value_json)]));
     });
 
     this.register('settings.set', (payload, auth) => {
       const schema = z.object({ key: z.string().min(1).max(120), value: z.unknown() });
       const input = schema.parse(payload);
+      if(input.key.startsWith('lord_ui:'))throw Error('use ui.preferences.set para alterar preferências próprias');
       if(input.key.startsWith('lord_control:')||input.key.startsWith('seller_identity:'))throw Error('use os métodos autorizados do Control Center');
       if(input.key.startsWith('growth_control:'))throw Error('use control.policy.set para alterar políticas Growth');
       if(input.key.startsWith('assisted_limits:'))throw Error('use operation.limits.set para confirmar limites de operação');
@@ -2648,7 +2671,8 @@ export class LocalService {
     });
 
     this.register('task.list', (payload) => {
-      const i = z.object({ accountId: z.string().optional() }).parse(payload ?? {});
+      const i = z.object({ accountId: z.string().optional(), summaryOnly:z.boolean().default(false) }).parse(payload ?? {});
+      if(i.summaryOnly)return db.rows<{status:string;total:number}>(`SELECT t.status,COUNT(*) total FROM tasks t WHERE (? IS NULL OR EXISTS (SELECT 1 FROM task_items i WHERE i.task_id=t.id AND i.account_id=?)) GROUP BY t.status`,i.accountId??null,i.accountId??null);
       return tasks.list(undefined, i.accountId).map((task) => {
         const items = db.rows<Record<string, unknown>>(
           `SELECT i.*,l.external_id,l.title AS listing_title FROM task_items i
@@ -3246,8 +3270,9 @@ export class LocalService {
     // ------------------------------------------------------------ concorrência
     this.register('competitor.upsert', (payload, auth) => {
       const i = z
-        .object({ accountId: z.string(), marketplace: z.string(), name: z.string(), handle: z.string().optional(), groupKind: z.enum(['EQUIVALENT', 'SUBSTITUTE', 'BRAND', 'SELLER', 'CATEGORY']) })
+        .object({ accountId: z.string().min(1), marketplace: z.string().trim().min(1).max(80), name: z.string().trim().min(1).max(300), handle: z.string().trim().max(300).optional(), groupKind: z.enum(['EQUIVALENT', 'SUBSTITUTE', 'BRAND', 'SELLER', 'CATEGORY']) })
         .parse(payload);
+      if(!db.row('SELECT id FROM accounts WHERE id=? AND is_active=1',i.accountId))throw Error('conta ativa não encontrada');
       const id = randomUUID();
       db.db
         .prepare('INSERT INTO competitors (id, account_id, marketplace, name, handle, group_kind, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
@@ -3262,7 +3287,8 @@ export class LocalService {
     });
 
     this.register('competitor.timeline', (payload) => {
-      const i = z.object({ competitorId: z.string(), limit: z.number().int().min(1).max(500).default(100) }).parse(payload);
+      const i = z.object({ competitorId: z.string().min(1), accountId:z.string().min(1).optional(), limit: z.number().int().min(1).max(500).default(100) }).strict().parse(payload);
+      if(i.accountId&&!db.row('SELECT id FROM competitors WHERE id=? AND account_id=?',i.competitorId,i.accountId))throw Error('concorrente não pertence à conta selecionada');
       return db.rows<Record<string, unknown>>('SELECT * FROM competitor_events WHERE competitor_id = ? ORDER BY detected_at DESC LIMIT ?', i.competitorId, i.limit);
     });
 
@@ -5939,10 +5965,11 @@ export class LocalService {
       this.audit(auth,'TASK_VERIFY_SAVED','task_item',i.itemId,status,i.note);return {ok:true,id,status,verified:status==='VERIFIED',remoteSaveConfirmed:status==='VERIFIED',note:'evidência enviada pelo verificador da página; não implica que o serviço tenha clicado em salvar'};
     });
     this.register('task.rollbackPlan', (payload) => {
-      const i=z.object({taskId:z.string(),itemId:z.string().optional()}).parse(payload ?? {});
-      const task=db.row<{id:string;mode:string;status:string}>('SELECT id,mode,status FROM tasks WHERE id=?',i.taskId);if(!task)throw new Error('tarefa não encontrada');
-      if(i.itemId && !db.row('SELECT id FROM task_items WHERE id=? AND task_id=?',i.itemId,i.taskId))throw new Error('item não pertence à tarefa');
-      const items=db.rows<Record<string,unknown>>(`SELECT ti.id,ti.listing_id,ti.status,cs.id change_set_id,cs.field,cs.before_text,cs.after_text,cs.rolled_back_at FROM task_items ti LEFT JOIN change_sets cs ON cs.task_id=ti.task_id AND cs.listing_id=ti.listing_id WHERE ti.task_id=? AND (? IS NULL OR ti.id=?) ORDER BY ti.order_index,cs.applied_at DESC`,i.taskId,i.itemId ?? null,i.itemId ?? null);
+      const i=z.object({taskId:z.string().min(1),itemId:z.string().optional(),accountId:z.string().min(1).optional()}).strict().parse(payload ?? {});
+      const scope=i.accountId??null;
+      const task=db.row<{id:string;mode:string;status:string}>('SELECT id,mode,status FROM tasks WHERE id=? AND (? IS NULL OR EXISTS (SELECT 1 FROM task_items WHERE task_id=tasks.id AND account_id=?))',i.taskId,scope,scope);if(!task)throw new Error('tarefa não encontrada na conta');
+      if(i.itemId && !db.row('SELECT id FROM task_items WHERE id=? AND task_id=? AND (? IS NULL OR account_id=?)',i.itemId,i.taskId,scope,scope))throw new Error('item não pertence à tarefa na conta');
+      const items=db.rows<Record<string,unknown>>(`SELECT ti.id,ti.listing_id,ti.status,cs.id change_set_id,cs.field,cs.before_text,cs.after_text,cs.rolled_back_at FROM task_items ti LEFT JOIN change_sets cs ON cs.task_id=ti.task_id AND cs.listing_id=ti.listing_id AND cs.account_id=ti.account_id WHERE ti.task_id=? AND (? IS NULL OR ti.id=?) AND (? IS NULL OR ti.account_id=?) ORDER BY ti.order_index,cs.applied_at DESC`,i.taskId,i.itemId ?? null,i.itemId ?? null,scope,scope);
       return {taskId:i.taskId,mode:task.mode,items,execution:'PLAN_ONLY',requiresManualApproval:true,warning:'reversão remota só será possível quando o adapter comprovar suporte; nenhum anúncio foi alterado'};
     });
 

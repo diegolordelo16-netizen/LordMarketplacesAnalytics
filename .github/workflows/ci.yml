@@ -58,6 +58,31 @@ jobs:
 
       - name: Testes do atualizador de versões
         run: node --test installer/scripts/update-manager.test.mjs
+  browser-ui:
+    name: Chromium UI and SQLite end-to-end
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.16.0
+          cache: npm
+      - run: npm ci
+      - run: npm run agent:build
+      - name: Install isolated pinned browser test runner
+        run: |
+          npm install --prefix "$RUNNER_TEMP/lord-browser" --no-save --no-package-lock playwright@1.56.1
+          "$RUNNER_TEMP/lord-browser/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Run actual Chromium against built service
+        run: |
+          LORD_PLAYWRIGHT_MODULE="$RUNNER_TEMP/lord-browser/node_modules/playwright/index.mjs" node scripts/ui-browser-e2e.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Lord-UI-browser-evidence
+          path: ui-browser-artifacts/
+          if-no-files-found: warn
   vision-cpu:
     name: Lord Vision actual CPU inference
     runs-on: ubuntu-latest

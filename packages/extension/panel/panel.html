@@ -10,10 +10,16 @@
     <header class="top">
       <div class="brand">
         <span class="dot" id="status-dot" aria-hidden="true"></span>
-        <strong>Marketplace Intelligence</strong>
+        <strong>Lord Analytics</strong>
       </div>
-      <span class="version" id="version">v4.1.2</span>
+      <span class="version" id="version">v4.2.0</span>
     </header>
+    <nav class="section-navigation" aria-label="Localizar funções da extensão">
+      <label for="section-search">Buscar funcionalidades</label>
+      <input id="section-search" type="search" placeholder="Ex.: agentes, coleta, Gemini" autocomplete="off" aria-keyshortcuts="Control+k Meta+k">
+      <div class="section-jump"><select id="section-choice" aria-label="Seção encontrada"></select><button id="section-go" type="button">Abrir</button></div>
+      <p id="section-count" class="hint" role="status"></p>
+    </nav>
 
     <section class="card">
       <h2>Página atual</h2>

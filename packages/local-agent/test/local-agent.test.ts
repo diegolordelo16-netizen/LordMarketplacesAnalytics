@@ -4512,3 +4512,64 @@ describe('4.0.10 — recuperação visual com screenshot',()=>{
   expect((await call('capture.vision.lookup',{accountId,origin,pageKind:ctx.pageKind,layoutHash:ctx.layoutHash})).result).toMatchObject({rule:null});
  });
 });
+
+describe('Dashboard preferences — isolated authenticated persistence',()=>{
+  it('persists across service reconstruction, rejects impersonation and generic settings writes',async()=>{
+    const prefs={theme:'dark',order:['alerts','history'],hidden:['forecast'],compact:['history']};
+    expect((await call('ui.preferences.get',{})).result).toBeNull();
+    expect((await call('ui.preferences.set',prefs,false)).ok).toBe(false);
+    expect((await call('ui.preferences.set',{...prefs,userId:'other'})).ok).toBe(false);
+    expect((await call('ui.preferences.set',{...prefs,order:['history','history']})).ok).toBe(false);
+    expect((await call('ui.preferences.set',prefs)).ok).toBe(true);
+    service=build();
+    expect((await call('ui.preferences.get',{})).result).toEqual(prefs);
+    const saved=db.row<{key:string}>("SELECT key FROM settings WHERE key GLOB 'lord_ui:*'");
+    expect(saved?.key).toBeTruthy();
+    expect((await call('settings.set',{key:saved!.key,value:{}})).ok).toBe(false);
+    expect(Object.keys((await call('settings.get')).result as object)).not.toContain(saved!.key);
+    expect((await call('ui.preferences.get',{userId:'other'})).ok).toBe(false);
+    expect((await call('user.upsert',{email:'viewer@local.test',displayName:'Viewer',role:'visualizador',password:'senha-viewer-123'})).ok).toBe(true);
+    const second=await call('auth.login',{email:'viewer@local.test',password:'senha-viewer-123'},false);
+    const secondToken=(second.result as {token:string}).token;
+    const secondCall=(method:string,payload:unknown)=>service.handle({id:'second',protocolVersion:1,method,payload,token:secondToken});
+    expect((await secondCall('ui.preferences.get',{})).result).toBeNull();
+    const different={...prefs,theme:'light',favorites:['agents']};
+    expect((await secondCall('ui.preferences.set',different)).ok).toBe(true);
+    expect((await secondCall('ui.preferences.get',{})).result).toEqual(different);
+    expect((await call('ui.preferences.get',{})).result).toEqual(prefs);
+    const session=await secondCall('auth.session',{token:secondToken,includePermissions:true});
+    expect(session.result).toMatchObject({ok:true,role:'visualizador',allowedMethods:expect.arrayContaining(['agent.runs','task.list'])});
+    expect((session.result as {allowedMethods:string[]}).allowedMethods).not.toContain('analysis.run');
+    expect((await secondCall('task.list',{summaryOnly:true})).result).toEqual([]);
+  });
+});
+
+
+describe('UI read-only history and rollback preview',()=>{
+  it('scopes competitor history to the selected account and validates active account',async()=>{
+    seedImportAccount('cmp-a');seedImportAccount('cmp-b');
+    const payload={accountId:'cmp-a',marketplace:'mercado_livre',name:'Marca testada',groupKind:'BRAND'};
+    expect((await call('competitor.upsert',{...payload,accountId:'absent'})).ok).toBe(false);
+    expect((await call('competitor.upsert',{...payload,name:' '})).ok).toBe(false);
+    const result=await call('competitor.upsert',payload);
+    expect(result.ok).toBe(true);
+    const id=(result.result as {id:string}).id;
+    expect((await call('competitor.list',{accountId:'cmp-a'})).result).toEqual([expect.objectContaining({id})]);
+    expect((await call('competitor.timeline',{competitorId:id,accountId:'cmp-b'})).ok).toBe(false);
+    expect((await call('competitor.timeline',{competitorId:id,accountId:'cmp-a'})).result).toEqual([]);
+  });
+  it('returns only changes for the selected account, never modifies a task',async()=>{
+    const at='2026-11-25T12:00:00.000Z';
+    seedImportAccount('rb-a');seedImportAccount('rb-b');
+    db.db.prepare("INSERT INTO tasks(id,name,kind,status,mode,typing_json,created_by,created_at,updated_at) VALUES('rb-task','Task','edit_title','COMPLETED','DRAFT','{}','ci',?,?)").run(at,at);
+    const item=db.db.prepare("INSERT INTO task_items(id,task_id,listing_id,marketplace,account_id,status) VALUES(?,'rb-task','same-listing','mercado_livre',?,'COMPLETED')");
+    item.run('item-a','rb-a');item.run('item-b','rb-b');
+    const change=db.db.prepare("INSERT INTO change_sets(id,account_id,listing_id,field,before_text,after_text,applied_at,task_id) VALUES(?,?,'same-listing','title',?, 'after',?,'rb-task')");
+    change.run('change-a','rb-a','A',at);change.run('change-b','rb-b','B',at);
+    const result=await call('task.rollbackPlan',{taskId:'rb-task',accountId:'rb-a'});
+    expect(result.ok).toBe(true);
+    expect(result.result).toMatchObject({execution:'PLAN_ONLY',requiresManualApproval:true,items:[{id:'item-a',change_set_id:'change-a',before_text:'A'}]});
+    expect((await call('task.rollbackPlan',{taskId:'rb-task',accountId:'rb-a',itemId:'item-b'})).ok).toBe(false);
+    expect(db.row<{n:number}>("SELECT COUNT(*) n FROM change_sets WHERE rolled_back_at IS NOT NULL")?.n).toBe(0);
+  });
+});
