@@ -285,6 +285,7 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'competitor.ownProduct.list': 'view_reports',
   'competitor.search': 'manage_competitors',
   'competitor.searchPlan': 'view_reports',
+  'competitor.autonomous': 'manage_competitors',
   'competitor.capturePublicSearch': 'manage_competitors',
   'competitor.relations': 'view_reports',
   'competitor.approve': 'manage_competitors',
@@ -3353,6 +3354,61 @@ export class LocalService {
       const i = z.object({ accountId: z.string() }).parse(payload);
       return this.competitors.listOwnProducts(i.accountId);
     });
+
+    this.register('competitor.autonomous',(payload,auth)=>db.transaction(()=>{
+      if(!auth)throw Error('sessão necessária');
+      const markets=z.array(z.enum(['mercado_livre','shopee','amazon'])).min(1).max(3);
+      const schedule={marketplaces:markets,cycles:z.number().int().min(1).max(30).default(1),intervalMinutes:z.number().int().min(15).max(43200).default(1440)};
+      const i=z.discriminatedUnion('action',[
+        z.object({action:z.literal('enqueue'),accountId:z.string().min(1),ownProductId:z.string().min(1).optional(),maxProducts:z.number().int().min(1).max(500).default(50),...schedule}).strict(),
+        z.object({action:z.literal('list'),accountId:z.string().min(1)}).strict(),
+        z.object({action:z.literal('pause'),accountId:z.string().min(1),id:z.string().uuid()}).strict(),
+        z.object({action:z.literal('resume'),accountId:z.string().min(1),id:z.string().uuid()}).strict(),
+        z.object({action:z.literal('claim')}).strict(),
+        z.object({action:z.literal('finish'),id:z.string().uuid(),lease:z.string().uuid(),outcomes:z.array(z.object({marketplace:z.enum(['mercado_livre','shopee','amazon']),status:z.enum(['OBSERVED','NOT_VERIFIED']),observedCards:z.number().int().min(0).max(20).optional(),reason:z.string().max(500).optional()}).strict()).max(3)}).strict()
+      ]).parse(payload);
+      const now=nowIso();
+      if(i.action==='claim'){
+        const row=db.row<{id:string;account_id:string;own_product_id:string;marketplaces_json:string}>(`SELECT j.id,j.account_id,j.own_product_id,j.marketplaces_json FROM competitor_autonomous_jobs j JOIN accounts a ON a.id=j.account_id AND a.is_active=1 WHERE j.requested_by=? AND j.cycles_remaining>0 AND ((j.status='QUEUED' AND j.due_at<=?) OR (j.status='RUNNING' AND j.lease_until<=?)) ORDER BY j.due_at,j.id LIMIT 1`,auth.userId,now,now);
+        if(!row)return {claimed:false};
+        const lease=randomUUID();
+        db.db.prepare("UPDATE competitor_autonomous_jobs SET status='RUNNING',lease_hash=?,lease_until=?,updated_at=? WHERE id=?").run(createHash('sha256').update(lease).digest('hex'),new Date(Date.now()+10*60000).toISOString(),now,row.id);
+        return {claimed:true,id:row.id,accountId:row.account_id,ownProductId:row.own_product_id,marketplaces:JSON.parse(row.marketplaces_json),lease};
+      }
+      if(i.action==='finish'){
+        const row=db.row<{lease_hash:string;lease_until:string;cycles_remaining:number;interval_minutes:number;marketplaces_json:string;own_product_id:string;account_id:string;updated_at:string}>( "SELECT * FROM competitor_autonomous_jobs WHERE id=? AND requested_by=? AND status='RUNNING'",i.id,auth.userId);
+        if(!row||row.lease_until<now||row.lease_hash!==createHash('sha256').update(i.lease).digest('hex'))throw Error('reserva inválida');
+        const requested=JSON.parse(row.marketplaces_json) as string[];
+        if(new Set(i.outcomes.map(o=>o.marketplace)).size!==i.outcomes.length||i.outcomes.some(o=>!requested.includes(o.marketplace)))throw Error('resultado fora do escopo');
+        const verified=requested.every(m=>i.outcomes.some(o=>o.marketplace===m&&o.status==='OBSERVED'&&(o.observedCards??0)>0)&&Boolean(db.row('SELECT id FROM competitor_public_search_observations WHERE account_id=? AND own_product_id=? AND marketplace=? AND observed_at>=? LIMIT 1',row.account_id,row.own_product_id,m,row.updated_at)));
+        const remaining=row.cycles_remaining-1;
+        const status=verified?(remaining>0?'QUEUED':'OBSERVED'):'NOT_VERIFIED';
+        db.db.prepare('UPDATE competitor_autonomous_jobs SET status=?,cycles_remaining=?,due_at=?,lease_hash=NULL,lease_until=NULL,result_json=?,updated_at=? WHERE id=?').run(status,remaining,new Date(Date.now()+row.interval_minutes*60000).toISOString(),JSON.stringify(i.outcomes),now,i.id);
+        this.audit(auth,'COMPETITOR_AUTONOMOUS_FINISH','competitor_job',i.id,verified?'OK':'FAILED');
+        return {status,remaining,verified};
+      }
+      if(!db.row('SELECT id FROM accounts WHERE id=? AND is_active=1',i.accountId))throw Error('conta ativa necessária');
+      if(i.action==='list')return db.rows('SELECT id,own_product_id,status,cycles_remaining,interval_minutes,due_at,result_json,updated_at FROM competitor_autonomous_jobs WHERE account_id=? AND requested_by=? ORDER BY updated_at DESC LIMIT 500',i.accountId,auth.userId);
+      if(i.action==='pause'||i.action==='resume'){
+        const status=i.action==='pause'?'PAUSED':'QUEUED';
+        const from=i.action==='pause'?"('QUEUED','NOT_VERIFIED')":"('PAUSED','NOT_VERIFIED')";
+        const change=db.db.prepare(`UPDATE competitor_autonomous_jobs SET status=?,due_at=?,updated_at=? WHERE id=? AND account_id=? AND requested_by=? AND cycles_remaining>0 AND status IN ${from}`).run(status,now,now,i.id,i.accountId,auth.userId);
+        if(!change.changes)throw Error('tarefa indisponível para esta ação');
+        this.audit(auth,'COMPETITOR_AUTONOMOUS_'+i.action.toUpperCase(),'competitor_job',i.id,'OK');return {status};
+      }
+      if(i.action!=='enqueue')throw Error('ação inválida');
+      const products=db.rows<{id:string}>(`SELECT id FROM own_products WHERE account_id=? AND ((? IS NOT NULL AND id=?) OR (? IS NULL AND listing_id IS NOT NULL AND research_only=0)) ORDER BY id LIMIT ?`,i.accountId,i.ownProductId??null,i.ownProductId??null,i.ownProductId??null,i.maxProducts+1);
+      if(!products.length)throw Error('nenhum produto encontrado; capture anúncios da loja primeiro');
+      const active=db.row<{n:number}>("SELECT COUNT(*) n FROM competitor_autonomous_jobs WHERE account_id=? AND status IN ('QUEUED','RUNNING','PAUSED','NOT_VERIFIED') AND cycles_remaining>0",i.accountId)?.n??0;
+      if(active+Math.min(products.length,i.maxProducts)>500)throw Error('limite de 500 tarefas ativas por conta');
+      let queued=0;
+      for(const p of products.slice(0,i.maxProducts)){
+        if(db.row("SELECT id FROM competitor_autonomous_jobs WHERE account_id=? AND own_product_id=? AND cycles_remaining>0 AND status IN ('QUEUED','RUNNING','PAUSED','NOT_VERIFIED')",i.accountId,p.id))continue;
+        db.db.prepare("INSERT INTO competitor_autonomous_jobs(id,account_id,own_product_id,marketplaces_json,status,cycles_remaining,interval_minutes,due_at,requested_by,created_at,updated_at) VALUES(?,?,?,?,'QUEUED',?,?,?,?,?,?)").run(randomUUID(),i.accountId,p.id,JSON.stringify([...new Set(i.marketplaces)]),i.cycles,i.intervalMinutes,now,auth.userId,now,now);queued++;
+      }
+      this.audit(auth,'COMPETITOR_AUTONOMOUS_ENQUEUE','account',i.accountId,'OK',String(queued)+' tarefas');
+      return {queued,truncated:products.length>i.maxProducts};
+    }));
 
     this.register('competitor.searchPlan',payload=>{
       const i=z.object({accountId:z.string().min(1),ownProductId:z.string().min(1),marketplaces:z.array(z.enum(['mercado_livre','shopee','amazon'])).min(1).max(3)}).strict().parse(payload);
