@@ -1,0 +1,8 @@
+.lord-voice-controls{display:flex;flex-wrap:wrap;align-items:center;gap:5px 10px;min-width:0;max-width:100%}
+.exec-hero .lord-voice-controls .lord-voice-button{background:#123142;color:#cbf2fa;border:1px solid #548a9e}
+.exec-hero .lord-voice-controls .lord-voice-button:hover{background:#21475a}
+.exec-hero .lord-voice-controls .lord-voice-button[data-speaking]{border-color:#92e7f1;box-shadow:0 0 0 2px #87e2f040}
+.lord-voice-status{max-width:100%;color:#b9d1de;overflow-wrap:anywhere}
+.lord-voice-status:empty{display:none}
+.exec-hero .lord-voice-controls .lord-voice-transcript{flex:1 1 100%;margin:2px 0 0;padding:8px 10px;border:1px solid #3a5c6b;border-radius:8px;background:#0b1b29;color:#e3f4fa;font-size:12px}
+.lord-voice-transcript[hidden]{display:none}
