@@ -2592,6 +2592,23 @@ async function directorBrowserTick(){
   }catch{await callService('director.collection.finish',{jobId:job.id,status:'PERMISSION_REVOKED'}).catch(()=>{});}
  }finally{directorBrowserBusy=false;}
 }
+// A newly loaded seller SPA may expose page metadata before rendering its identity.
+// Never treat a missing account as the requested one; retry only absence, not a mismatch.
+// Director has a single known listings route and does not need to disclose menus before verification.
+async function directorVerifiedPage(job,tabId,url){
+ for(let attempt=0;attempt<10;attempt++){
+  const tab=await chrome.tabs.get(tabId).catch(()=>null);
+  if(!tab||tab.active||tab.url!==url||!await browserAgentPermission(new URL(url).origin))return {reason:'CONTEXT_CHANGED'};
+  const info=await chrome.tabs.sendMessage(tabId,{type:'MI_CAPTURE_PAGE_INFO'}).catch(()=>null);
+  if(info?.loginRequired||info?.challenge)return {reason:'LOGIN_OR_CHALLENGE'};
+  if(info?.accountId&&info.accountId!==job.accountId)return {reason:'ACCOUNT_CHANGED'};
+  if(info?.ok&&info.pageKind!=='seller_listings')return {reason:'PAGE_KIND_CHANGED'};
+  if(info?.coverageWarnings?.includes('FILTRO_NAO_RECONHECIDO'))return {reason:'FILTER_UNVERIFIED'};
+  if(info?.ok&&info.url===url&&info.accountId===job.accountId&&typeof info.filterSignature==='string')return {info};
+  if(attempt<9)await new Promise(r=>setTimeout(r,400));
+ }
+ return {reason:'ACCOUNT_UNVERIFIED'};
+}
 async function browserAgentTick(){
  if(browserAgentTickBusy)return;browserAgentTickBusy=true;
  try{await browserAgentLock(async()=>{
@@ -2662,11 +2679,12 @@ async function browserAgentTick(){
    readOnlyFailure=false;
    const before=await chrome.tabs.get(tab.id);if(before.active||before.url!==url){await finish('PAUSED','TAB_CHANGED');return;}
    await browserAgentEvent(j,'INSPECT',origin);
+   if(j.directorJob){const verified=await directorVerifiedPage(j,tab.id,url);if(!verified.info){await finish('PAUSED',verified.reason);return;}}
    readOnlyFailure=true;
-   let inspected=(await chrome.scripting.executeScript({target:{tabId:tab.id},func:browserAgentInspect,args:[j.scroll,false,0,[],false,j.readRoutes===true]}))[0]?.result;
+   let inspected=(await chrome.scripting.executeScript({target:{tabId:tab.id},func:browserAgentInspect,args:[j.directorJob?false:j.scroll,false,0,[],false,j.readRoutes===true]}))[0]?.result;
    readOnlyFailure=false;
    const mergeInspection=(before,next)=>({...next,links:[...(before?.links??[]),...(next.links??[])],navigationLinks:[...(before?.navigationLinks??[]),...(next.navigationLinks??[])]});
-   if((j.menus||j.scroll)&&!inspected?.blocked){
+   if(!j.directorJob&&(j.menus||j.scroll)&&!inspected?.blocked){
     const visited=[];
     for(let pass=0;pass<(j.maxMenus??1);pass++){
      const current=await chrome.tabs.get(tab.id);
@@ -2748,7 +2766,9 @@ async function browserAgentTick(){
    const digest=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(inspected.shape))))].map(v=>v.toString(16).padStart(2,'0')).join('');
    let state='STRUCTURE_ONLY',visualRoutes=[],confirmedReceipt=null;
    if(j.accountId&&marketplaceOf(url)){
-    const info=await readCapturePageInfo(tab.id);
+    const verified=j.directorJob?await directorVerifiedPage(j,tab.id,url):null;
+    if(verified&&!verified.info){await finish('PAUSED',verified.reason);return;}
+    const info=verified?.info??await readCapturePageInfo(tab.id);
     if(info?.loginRequired||info?.challenge){await finish('PAUSED','LOGIN_OR_CHALLENGE');return;}
     if(info?.accountId&&info.accountId!==j.accountId){await finish('PAUSED','ACCOUNT_CHANGED');return;}
     if(info?.ok&&info.accountId===j.accountId&&AUTHORIZED_AREA_KINDS.has(info.pageKind)&&info.url===url&&!info.coverageWarnings?.includes('FILTRO_NAO_RECONHECIDO')){
