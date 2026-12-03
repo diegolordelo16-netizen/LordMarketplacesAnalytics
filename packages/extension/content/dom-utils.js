@@ -232,11 +232,11 @@
       // Financial/traffic values must be scoped to the listing row, not totals of the account.
       if(String(root.tagName??'').toUpperCase()!=='BODY'){
         const commercialLabels={
-          gmv:['faturamento bruto','receita bruta','gross sales','ordered product sales'],
+          gmv:['faturamento bruto','receita bruta','gross sales','ordered product sales','valor bruto antes dos descontos de pedidos pagos por data de confirmação (brasilia, marketplace, status atual)'],
           netRevenue:['receita líquida','net revenue','net sales'],
           visits:['visitas','visits'],
-          orders:['pedidos','orders'],
-          units:['unidades vendidas','units sold','units ordered'],
+          orders:['pedidos','orders','pedidos pagos por data de confirmação (brasilia, marketplace, status atual)'],
+          units:['unidades vendidas','units sold','units ordered','unidades de pedidos pagos por data de confirmação (brasilia, marketplace, status atual)'],
           stockAvailable:['estoque disponível','available stock','available quantity'],
         };
         for(const [field,labels] of Object.entries(commercialLabels)){

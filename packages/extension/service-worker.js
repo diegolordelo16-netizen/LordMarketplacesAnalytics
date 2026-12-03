@@ -314,7 +314,7 @@ chrome.action.onClicked.addListener(async (tab) => {
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === 'mi.flush') void flushQueue();
-  if (alarm.name === 'mi.heartbeat') void browserAgentTick().catch(()=>{});
+  if (alarm.name === 'mi.heartbeat') void directorBrowserTick().catch(()=>{});
   if (alarm.name === 'mi.heartbeat') void competitorCatalogTick().catch(()=>{});
   if (alarm.name === 'mi.sync') void dashboardCompetitorTick().catch(()=>{});
 });
@@ -407,6 +407,8 @@ async function callHttp(method, payload, timeoutMs=8000) {
 
 /** Chama o serviço local com fallback automático. */
 async function callService(method, payload) {
+  // Bounded official check uses one local transport, not duplicate native retries.
+  if(method==='capture.ingest'&&payload?.directorEvidence)return callHttp(method,payload,25000);
   let result;
   try {
     result=await callNative(method,payload);
@@ -511,19 +513,23 @@ async function ensureAccount(marketplace, accountId, snapshot) {
 
 /** Pede o snapshot ao content script da aba e envia ao serviço. */
 // Both previews and writes use the same locally validated selector profile.
-async function readCaptureWithVision(tabId,info,virtualized=false){
+async function readCaptureWithVision(tabId,info,virtualized=false,directorJobId=null){
  const args={type:'MI_CAPTURE_REQUEST',accountId:info.accountId,url:info.url,filterSignature:info.filterSignature,spaPage:info.spaPagination?.page,...(virtualized?{virtualized:true}:{})};
  const ordinary=await chrome.tabs.sendMessage(tabId,args).catch(()=>null);
  if(!ordinary?.ok||ordinary.snapshot?.pageKind!=='seller_listings'||ordinary.snapshot.listings?.length)return ordinary;
  if(info.loginRequired||info.challenge||info.coverageWarnings?.includes('FILTRO_NAO_RECONHECIDO'))return ordinary;
  try{
-  const ctx=await prepareVisualFallback(tabId,false);
+  const ctx=await prepareVisualFallback(tabId,false,directorJobId);
   if(!ctx||ctx.accountId!==info.accountId||ctx.url!==info.url||ctx.filterSignature!==info.filterSignature)return ordinary;
-  const visual=await automaticVisualDiagnosis(ctx);
-  ordinary.visual=visual;
-  if(!['TABLE_LAYOUT_CHANGED','LABELS_CHANGED'].includes(visual?.diagnosis))return ordinary;
   const profiles=['SEMANTIC_TABLE','SEMANTIC_GRID'];
-  const preferred=profiles.includes(visual.rule)?[visual.rule,...profiles.filter(p=>p!==visual.rule)]:profiles;
+  const learned=directorJobId&&profiles.includes(ctx.directorRule?.profile)?ctx.directorRule.profile:null;
+  // Ordinary DOM already failed. A verified reader can skip a fresh model
+  // consultation, but must still pass the independent field comparison.
+  const visual=learned?{...ctx,diagnosis:null,automaticResult:'Regra local verificada; nova captura ainda precisa ser conciliada.'}:await automaticVisualDiagnosis({...ctx,directorJobId});
+  ordinary.visual=visual;
+  const hint=directorJobId&&visual?.directorAdvice?.advisoryOnly===true&&visual.directorAdvice.state==='CONSULTED'?visual.directorAdvice.hint:null;
+  if(!learned&&!['TABLE_LAYOUT_CHANGED','LABELS_CHANGED'].includes(visual?.diagnosis)&&hint!=='LABELS_CHANGED')return ordinary;
+  const preferred=learned?[learned]:profiles.includes(visual.rule)?[visual.rule,...profiles.filter(p=>p!==visual.rule)]:profiles;
   const matches=[];
   for(const profile of preferred){
    const first=await chrome.tabs.sendMessage(tabId,{...args,virtualized:false,visionProfile:profile}).catch(()=>null);
@@ -537,11 +543,96 @@ async function readCaptureWithVision(tabId,info,virtualized=false){
   if(!recovered?.ok||!recovered.snapshot?.listings?.length||recovered.snapshot.visionProfile!==profile)return ordinary;
   const recoveredById=new Map(recovered.snapshot.listings.map(row=>[String(row.listingId),JSON.stringify(row)]));
   if(recoveredById.size!==recovered.snapshot.listings.length||preview.some(row=>recoveredById.get(String(row.listingId))!==JSON.stringify(row))||(!virtualized&&preview.length!==recoveredById.size))return ordinary;
-  return {...recovered,visual,visionRecovery:{ctx,rule:profile}};
+  return directorJobId?{...recovered,visual,directorRecovery:{layoutHash:ctx.layoutHash,readerProfile:profile,usedLearnedRule:learned===profile}}:{...recovered,visual,visionRecovery:{ctx,rule:profile}};
  }catch{return ordinary;}
+}
+// Independent header/cell reader: does not call the normal content extractor or
+// consume Qwen/OCR output. Unknown labels and ambiguous identifiers stay absent.
+function directorStructuredRows(expectedUrl,marketplace){
+ if(location.href!==expectedUrl||document.querySelector('input[type="password"],iframe[src*="captcha" i],iframe[src*="challenge" i]'))return [];
+ const visible=e=>!!e&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none';
+ const normalize=v=>String(v??'').normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().trim().replace(/\s+/g,' ');
+ const labels={
+  'preco':['price','BRL'],'price':['price','BRL'],'preco original':['originalPrice','BRL'],
+  'estoque':['stockAvailable','COUNT'],'estoque disponivel':['stockAvailable','COUNT'],'stock':['stockAvailable','COUNT'],
+  'visitas':['visits','COUNT'],'visits':['visits','COUNT'],'pedidos':['orders','COUNT'],'orders':['orders','COUNT'],
+  'unidades vendidas':['units','COUNT'],'gmv':['gmv','BRL'],'receita liquida':['netRevenue','BRL'],
+  // Only explicit semantics are eligible; generic headers never establish this basis.
+  ...(marketplace==='mercado_livre'?{
+   'pedidos pagos por data de confirmacao (brasilia, marketplace, status atual)':['orders','COUNT','ML_PAID_DATE_CLOSED_BRASILIA_MARKETPLACE_GROSS_BEFORE_DISCOUNTS_V1'],
+   'unidades de pedidos pagos por data de confirmacao (brasilia, marketplace, status atual)':['units','COUNT','ML_PAID_DATE_CLOSED_BRASILIA_MARKETPLACE_GROSS_BEFORE_DISCOUNTS_V1'],
+   'valor bruto antes dos descontos de pedidos pagos por data de confirmacao (brasilia, marketplace, status atual)':['gmv','BRL','ML_PAID_DATE_CLOSED_BRASILIA_MARKETPLACE_GROSS_BEFORE_DISCOUNTS_V1']
+  }:{}),
+  'impressoes':['totalImpressions','COUNT'],'cliques organicos':['organicClicks','COUNT'],
+  'taxa de conversao':['conversionRatePct','PERCENT'],'investimento em publicidade':['adSpend','BRL'],
+  'cancelamentos':['cancellations','COUNT'],'devolucoes':['returnsCount','COUNT']
+ };
+ const value=(raw,unit)=>{
+  const text=String(raw).trim();
+  const number=unit==='BRL'?(/^R\$\s*(?:[0-9]{1,3}(?:\.[0-9]{3})+|[0-9]+),[0-9]{2}$/.test(text)?Number(text.replace(/^R\$\s*/,'').replace(/\./g,'').replace(',','.')):null):
+   unit==='PERCENT'?(/^\d+(?:,\d+)?\s*%$/.test(text)?Number(text.replace(/\s*%$/,'').replace(',','.')):null):
+   /^(?:\d+|\d{1,3}(?:\.\d{3})+)$/.test(text)?Number(text.replace(/\./g,'')):null;
+  return number!==null&&Number.isFinite(number)&&number>=0&&(unit!=='COUNT'||Number.isSafeInteger(number))&&(unit!=='PERCENT'||number<=100)?number:null;
+ };
+ const id=raw=>{
+  const v=String(raw??'').trim();
+  if(marketplace==='mercado_livre')return /^MLB-?\d{5,14}$/i.test(v)?v.toUpperCase().replace('-',''):null;
+  if(marketplace==='shopee')return /^\d{5,20}$/.test(v)?v:null;
+  if(marketplace==='amazon')return /^[A-Za-z0-9_.-]{1,100}$/.test(v)?'SKU:'+v:null;
+  return null;
+ };
+ const rows=[];
+ for(const table of [...document.querySelectorAll('table,[role="table"],[role="grid"]')].filter(visible).slice(0,20)){
+  const header=table.querySelector('thead tr,[role="row"]:has([role="columnheader"])');
+  if(!visible(header))continue;
+  const headers=[...header.querySelectorAll('th,[role="columnheader"]')];
+  if(!headers.length||headers.some(e=>!visible(e)||(e.colSpan??1)!==1))continue;
+  const names=headers.map(e=>normalize(e.innerText));
+  const idCols=names.map((v,i)=>/^(id do anuncio|id da publicacao|listing id|id do produto|product id|item id)$/.test(v)||marketplace==='amazon'&&/^(sku|seller sku)$/.test(v)?i:-1).filter(i=>i>=0);
+  const skuCols=names.map((v,i)=>/^(sku|seller sku|codigo sku)$/.test(v)?i:-1).filter(i=>i>=0);
+  if(idCols.length>1||skuCols.length>1)continue;
+  const defs=names.map(n=>Object.hasOwn(labels,n)?labels[n]:null);
+  const unique=defs.filter(Boolean).map(d=>d[0]);
+  for(const row of [...table.querySelectorAll('tbody tr,[role="row"]')].filter(e=>e!==header&&visible(e)).slice(0,500)){
+   const cells=[...row.querySelectorAll(':scope > td,:scope > [role="cell"],:scope > [role="gridcell"]')];
+   if(cells.length!==headers.length||cells.some(e=>!visible(e)||(e.colSpan??1)!==1||(e.rowSpan??1)!==1))continue;
+   const attr=id(row.getAttribute('data-item-id')||row.getAttribute('data-listing-id')||row.getAttribute('data-product-id'));
+   const explicit=idCols.length===1?id(cells[idCols[0]].innerText):null;
+   if(attr&&explicit&&attr!==explicit)continue;
+   const listingId=attr||explicit;if(!listingId)continue;
+   const skuAttr=row.getAttribute('data-sku')?.trim()||null,skuCell=skuCols.length===1?cells[skuCols[0]].innerText.trim()||null:null;
+   if(skuAttr&&skuCell&&skuAttr!==skuCell)continue;
+   const sku=skuCell||skuAttr||(marketplace==='amazon'?listingId.slice(4):null);
+   if(sku&&sku.length>200)continue;
+   const fields={};
+   for(let i=0;i<defs.length;i++){
+    const d=defs[i];if(!d||unique.filter(k=>k===d[0]).length!==1)continue;
+    const parsed=value(cells[i].innerText,d[1]);if(parsed!==null)fields[d[0]]={value:parsed,unit:d[1],...(d[2]?{periodBasis:d[2]}:{})};
+   }
+   rows.push({listingId,sku,fields});
+  }
+ }
+ return rows.length<=500?rows:[];
+}
+async function directorIndependentEvidence(tabId,snapshot,jobId,recovery){
+ const same=info=>info?.ok&&info.accountId===snapshot.accountId&&info.url===snapshot.url&&info.pageKind===snapshot.pageKind&&info.filterSignature===snapshot.filterSignature&&!info.loginRequired&&!info.challenge&&!info.coverageWarnings?.includes('FILTRO_NAO_RECONHECIDO');
+ const before=await readCapturePageInfo(tabId).catch(()=>null);
+ let rows=[];
+ if(same(before)){
+  const read=async()=> (await chrome.scripting.executeScript({target:{tabId},func:directorStructuredRows,args:[snapshot.url,snapshot.marketplace]}))[0]?.result;
+  try{
+   const firstLayout=recovery?await visualContext(tabId,false):null;
+   const first=await read(),second=await read(),after=await readCapturePageInfo(tabId);
+   const finalLayout=recovery?await visualContext(tabId,false):null;
+   const layoutOk=!recovery||(firstLayout?.layoutHash===recovery.layoutHash&&finalLayout?.layoutHash===recovery.layoutHash&&snapshot.visionProfile===recovery.readerProfile);
+   if(layoutOk&&same(after)&&Array.isArray(first)&&JSON.stringify(first)===JSON.stringify(second))rows=first;
+  }catch{/* no independent evidence */}
+ }
+ return {jobId,source:'STRUCTURED_DOM',accountId:snapshot.accountId,url:snapshot.url,filterSignature:snapshot.filterSignature??'',observedAt:new Date().toISOString(),rows,...(recovery??{readerProfile:'BASELINE_DOM',usedLearnedRule:false})};
 }
 async function captureTabCore(tabId, expected = {}, recovery=null) {
   let response;
+  if(expected.directorJobId&&(expected.visionRecovery||recovery))return {ok:false,error:'Director: recuperação visual sem confirmação independente'};
   if(expected.visionRecovery){
     const plan=expected.visionRecovery,ctx=plan.ctx;
     const current=await visualContext(tabId,false).catch(()=>null);
@@ -554,7 +645,7 @@ async function captureTabCore(tabId, expected = {}, recovery=null) {
   }else if(!recovery){
     const info=await readCapturePageInfo(tabId).catch(()=>null);
     if(info?.ok&&info.pageKind==='seller_listings'&&!info.loginRequired&&!info.challenge&&!info.coverageWarnings?.includes('FILTRO_NAO_RECONHECIDO')){
-      response=await readCaptureWithVision(tabId,info,Boolean(expected.virtualized));
+      response=await readCaptureWithVision(tabId,info,Boolean(expected.virtualized),expected.directorJobId??null);
       if(response?.visionRecovery)recovery=response.visionRecovery;
     }
   }
@@ -582,6 +673,7 @@ async function captureTabCore(tabId, expected = {}, recovery=null) {
     return { ok: false, error: response?.error ?? 'página sem captura disponível' };
   }
   const snapshot = response.snapshot;
+  const primaryObservedAt=new Date().toISOString();
   if(recovery){
     const {ctx,rule,listings}=recovery;
     if(snapshot.accountId!==ctx.accountId||snapshot.pageKind!==ctx.pageKind||snapshot.url!==ctx.url||snapshot.filterSignature!==ctx.filterSignature)return {ok:false,error:'contexto da recuperação mudou'};
@@ -599,7 +691,8 @@ async function captureTabCore(tabId, expected = {}, recovery=null) {
       (expected.url && snapshot.url !== expected.url) || (expected.pageKind && snapshot.pageKind !== expected.pageKind) || (expected.filterSignature!==undefined && snapshot.filterSignature!==expected.filterSignature)) {
     return { ok: false, error: 'a conta, página ou filtros mudaram antes da captura' };
   }
-  const now = new Date().toISOString();
+  const directorEvidence=expected.directorJobId?await directorIndependentEvidence(tabId,snapshot,expected.directorJobId,response.directorRecovery):null;
+  const now = directorEvidence?primaryObservedAt:new Date().toISOString();
   // Stable per-capture receipt, including retries of a persisted queue item.
   const captureKey=expected.captureKey??Array.from(crypto.getRandomValues(new Uint8Array(32)),v=>v.toString(16).padStart(2,'0')).join('');
   const payload = {
@@ -612,6 +705,7 @@ async function captureTabCore(tabId, expected = {}, recovery=null) {
     collectedAt: now,
     method: recovery?['vision',recovery.rule,recovery.ctx.layoutHash].join(':'):'content_script_dom',
     captureKey,
+    ...(directorEvidence?{directorEvidence}:{}),
     ...(expected.spaFingerprint?{capturePageIdentity:expected.spaFingerprint}:{}),
     ...(expected.bindPageIdentity?{capturePageIdentity:[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([snapshot.spaPage??null,(snapshot.listings??[]).map(row=>String(row.listingId)).sort()]))))].map(v=>v.toString(16).padStart(2,'0')).join('')}:{}),
     ...(typeof snapshot.filterSignature==='string'?{filterSignature:snapshot.filterSignature}:{}),
@@ -622,7 +716,8 @@ async function captureTabCore(tabId, expected = {}, recovery=null) {
     evidence: { ...(snapshot.evidence ?? {}), missing: (snapshot.missing ?? []).join(','), ...(snapshot.coverageWarnings?.length?{coverageWarnings:snapshot.coverageWarnings.join(',')}: {}) },
   };
 
-  const customerVoice = Array.isArray(snapshot.customerVoice) ? snapshot.customerVoice.slice(0, 200) : [];
+  if(directorEvidence){payload.details=[];payload.chartPoints=[];delete payload.accountMetrics;}
+  const customerVoice = !directorEvidence&&Array.isArray(snapshot.customerVoice) ? snapshot.customerVoice.slice(0, 200) : [];
   if (payload.listings.length === 0 && !payload.accountMetrics && payload.details.length===0 && payload.chartPoints.length===0 && customerVoice.length === 0) {
     return { ok: false, error: 'nenhum dado visível para capturar nesta página', snapshot,visual:response.visual };
   }
@@ -658,7 +753,7 @@ async function captureTabCore(tabId, expected = {}, recovery=null) {
       if (!captureAccepted(voiceResult)) return { ok: false, queued:true,captureKey,receiptMethods,error: voiceResult.error?.message ?? 'falha ao registrar avaliações/reclamações', res: voiceResult };
       await acknowledgeCapture(pending.shift());
     }
-    if(recovery&&['SEMANTIC_TABLE','SEMANTIC_GRID'].includes(recovery.rule)&&captureResult?.result?.runId){
+    if(!expected.directorJobId&&recovery&&['SEMANTIC_TABLE','SEMANTIC_GRID'].includes(recovery.rule)&&captureResult?.result?.runId){
       const ctx=recovery.ctx;
       const learned=await callService('capture.vision.learn',{accountId:ctx.accountId,origin:ctx.origin,pageKind:ctx.pageKind,layoutHash:ctx.layoutHash,rule:recovery.rule,captureId:captureResult.result.runId}).catch(()=>null);
       response.visual={...(response.visual??ctx),automaticResult:learned?.ok&&learned.result?.ok?'Captura recuperada; leitor validado e aprendido para esta loja e estrutura.':'Captura recuperada; memória não confirmada.'};
@@ -672,7 +767,7 @@ async function captureTabCore(tabId, expected = {}, recovery=null) {
 // Central wrapper: manual, scheduled, listing and multi-area scans share the same recovery.
 async function captureTab(tabId,expected={}){
  let result;
- try{result=await captureTabWithRecovery(tabId,expected);if(result?.ok&&result.snapshot?.accountId){const ctx=await visualContext(tabId,false).catch(()=>null);if(ctx&&ctx.accountId===result.snapshot.accountId&&ctx.url===result.snapshot.url&&ctx.filterSignature===result.snapshot.filterSignature&&ctx.pageKind===result.snapshot.pageKind){const policy=await callService('capture.vision.lookup',{accountId:ctx.accountId,origin:ctx.origin,pageKind:ctx.pageKind,layoutHash:ctx.layoutHash}).catch(()=>null);if(policy?.ok&&policy.result?.enabled)await observeLayout(ctx);}}return result;}
+ try{result=await captureTabWithRecovery(tabId,expected);if(!expected.directorJobId&&result?.ok&&result.snapshot?.accountId){const ctx=await visualContext(tabId,false).catch(()=>null);if(ctx&&ctx.accountId===result.snapshot.accountId&&ctx.url===result.snapshot.url&&ctx.filterSignature===result.snapshot.filterSignature&&ctx.pageKind===result.snapshot.pageKind){const policy=await callService('capture.vision.lookup',{accountId:ctx.accountId,origin:ctx.origin,pageKind:ctx.pageKind,layoutHash:ctx.layoutHash}).catch(()=>null);if(policy?.ok&&policy.result?.enabled)await observeLayout(ctx);}}return result;}
  finally{await recordDiagnostic(captureDiagnostic(result),{marketplace:result?.snapshot?.marketplace});}
 }
 async function captureTabWithRecovery(tabId,expected={}){
@@ -681,8 +776,9 @@ async function captureTabWithRecovery(tabId,expected={}){
   try{
    const ctx=await prepareVisualFallback(tabId,false);
    if(!ctx||ctx.accountId!==captured.snapshot?.accountId||ctx.url!==captured.snapshot?.url||ctx.filterSignature!==captured.snapshot?.filterSignature)return captured;
-   const visual=captured.visual??await automaticVisualDiagnosis(ctx);
+   const visual=captured.visual??await automaticVisualDiagnosis({...ctx,directorJobId:expected.directorJobId??null});
    captured.visual=visual;
+   if(expected.directorJobId)return {...captured,visual:{...visual,automaticResult:'Director: recuperação visual inconclusiva sem confirmação independente.'}};
    if(!visual?.diagnosis||expected.virtualized||expected.spaRecordIds!==undefined||expected.listingFingerprint!==undefined||expected.excludedListingIds)return captured;
    const rule=(['EXPLICIT_LISTING_TABLE','RETRY_DOM'].includes(visual.rule)?visual.rule:null)??(visual.diagnosis==='EMPTY_OR_LOADING'?'RETRY_DOM':(['TABLE_LAYOUT_CHANGED','LABELS_CHANGED'].includes(visual.diagnosis)&&ctx.pageKind==='seller_listings'?'EXPLICIT_LISTING_TABLE':null));
    if(!rule)return captured;
@@ -1741,12 +1837,12 @@ async function visualContext(tabId, requireActive=true){
   const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(identity))))].map(v=>v.toString(16).padStart(2,'0')).join('');
   return {tabId,windowId:tab.windowId,accountId:ctx.accountId,origin:ctx.origin,pageKind:ctx.pageKind,layoutHash:hash,layout,url:tab.url,filterSignature:ctx.filterSignature};
 }
-async function prepareVisualFallback(tabId, requireActive=true){
+async function prepareVisualFallback(tabId, requireActive=true,directorJobId=null){
   try{
     const ctx=await visualContext(tabId,requireActive),payload={accountId:ctx.accountId,origin:ctx.origin,pageKind:ctx.pageKind,layoutHash:ctx.layoutHash};
-    const cfg=await callService('capture.vision.lookup',payload);
+    const cfg=await callService('capture.vision.lookup',{...payload,...(directorJobId?{director:{jobId:directorJobId,url:ctx.url,filterSignature:ctx.filterSignature}}:{})});
     if(!cfg?.ok||!cfg.result?.enabled)return null;
-    return {...ctx,diagnosis:cfg.result.diagnosis,automatic:cfg.result.automatic===true,apiFallback:cfg.result.apiFallback===true,screenshotAutomatic:cfg.result.screenshotAutomatic===true,localOcr:cfg.result.localOcr===true,localOmni:cfg.result.localOmni===true,revision:cfg.result.revision,rule:cfg.result.rule??null};
+    return {...ctx,diagnosis:cfg.result.diagnosis,automatic:cfg.result.automatic===true,apiFallback:cfg.result.apiFallback===true,screenshotAutomatic:cfg.result.screenshotAutomatic===true,localOcr:cfg.result.localOcr===true,localOmni:cfg.result.localOmni===true,localQwen:cfg.result.localQwen===true,revision:cfg.result.revision,rule:cfg.result.rule??null,directorRule:cfg.result.directorRule??null};
   }catch{return null;}
 }
 // Only our newly opened Gemini tab, never an existing conversation. No account data,
@@ -1821,7 +1917,29 @@ function matchLocalVisualRoutes(expectedUrl,regions){
  }
  return [...new Set(found)].slice(0,50);
 }
+// A background Director tab is never activated. An already visible, identical
+// authorized page can supply a local image only after its own DOM read is empty.
+// Advisory output is deliberately not propagated to the recovery decision.
+async function consultVisibleDirectorPage(ctx,payload,sourceUnchanged){
+ if(!ctx.directorJobId||!ctx.localQwen||ctx.pageKind!=='seller_listings')return null;
+ const [tab]=await chrome.tabs.query({active:true,windowId:ctx.windowId});
+ if(!tab?.id||tab.id===ctx.tabId||tab.url!==ctx.url)return null;
+ const visible=await visualContext(tab.id,true);
+ const matches=visible.accountId===ctx.accountId&&visible.origin===ctx.origin&&visible.url===ctx.url&&visible.pageKind===ctx.pageKind&&visible.filterSignature===ctx.filterSignature&&visible.layoutHash===ctx.layoutHash;
+ if(!matches||!await sourceUnchanged())return null;
+ const ordinary=await chrome.tabs.sendMessage(tab.id,{type:'MI_CAPTURE_REQUEST',accountId:ctx.accountId,url:ctx.url,filterSignature:ctx.filterSignature}).catch(()=>null);
+ const snapshot=ordinary?.snapshot;
+ if(!ordinary?.ok||!snapshot||snapshot.accountId!==ctx.accountId||snapshot.url!==ctx.url||snapshot.pageKind!==ctx.pageKind||snapshot.filterSignature!==ctx.filterSignature||!Array.isArray(snapshot.listings)||snapshot.listings.length)return null;
+ const image=await automaticDiagnosisImage({...visible,screenshotAutomatic:true});
+ if(!image||!await sourceUnchanged()||!sameVisionContext(visible,await visualContext(tab.id,true)))return null;
+ const reply=await callHttp('capture.vision.local',{...payload,screenshotPng:image.base64,expectedRevision:ctx.revision,director:{jobId:ctx.directorJobId,url:ctx.url,filterSignature:ctx.filterSignature}},150000);
+ if(!await sourceUnchanged()||!sameVisionContext(visible,await visualContext(tab.id,true)))return null;
+ return reply?.ok?reply.result?.directorAdvice??null:null;
+}
 async function automaticVisualDiagnosis(ctx){
+ // Director's pilot is strictly local even if the account has enabled external
+ // vision for other workflows. Do not trust an external cached diagnosis either.
+ if(ctx?.directorJobId)ctx={...ctx,automatic:false,apiFallback:false,diagnosis:null,rule:null};
  if(!ctx||(!ctx.localOcr&&!ctx.automatic&&!ctx.apiFallback)||ctx.diagnosis||visionRunning)return ctx;
  visionRunning=true;let tabId=null,sent=false,image=null;
  const payload={accountId:ctx.accountId,origin:ctx.origin,pageKind:ctx.pageKind,layoutHash:ctx.layoutHash};
@@ -1836,9 +1954,11 @@ async function automaticVisualDiagnosis(ctx){
   if(ctx.localOcr){
    try{
     const localImage=await automaticDiagnosisImage({...ctx,screenshotAutomatic:true});
+    if(!localImage&&ctx.directorJobId){const advice=await consultVisibleDirectorPage(ctx,payload,sourceUnchanged);if(advice)return {...ctx,directorAdvice:advice,automaticResult:'Consulta local do Director registrada; nenhuma ação autorizada pelo modelo.'};}
     if(localImage&&await sourceUnchanged()){
-     const local=await callHttp('capture.vision.local',{...payload,screenshotPng:localImage.base64,expectedRevision:ctx.revision},50000);
+     const local=await callHttp('capture.vision.local',{...payload,screenshotPng:localImage.base64,expectedRevision:ctx.revision,...(ctx.directorJobId?{director:{jobId:ctx.directorJobId,url:ctx.url,filterSignature:ctx.filterSignature}}:{})},ctx.directorJobId?150000:50000);
      const result=local?.result;
+     // Advisory output is never read as diagnosis, route, selector or recovery command.
      if(!await sourceUnchanged())return {...ctx,automaticResult:'Página alterada durante OCR local.'};
      // Visual detections are candidates only; intersect with live DOM and never click coordinates.
      let visualRoutes=[];
@@ -1847,12 +1967,14 @@ async function automaticVisualDiagnosis(ctx){
       const observation=(await chrome.scripting.executeScript({target:{tabId:ctx.tabId},func:matchLocalVisualRoutes,args:[ctx.url,regions]}))[0]?.result;
       if(await sourceUnchanged()&&Array.isArray(observation))visualRoutes=observation.filter(u=>browserAgentUrl(u,[ctx.origin],true)).slice(0,50);
      }
-     if(local?.ok&&result?.ok&&['TABLE_LAYOUT_CHANGED','LABELS_CHANGED'].includes(result.diagnosis))return {...ctx,diagnosis:result.diagnosis,visualRoutes,detectorStatus:result.detectorStatus,automaticResult:'OCR local PaddleOCR/RapidOCR: leitores locais serão verificados.'};
-     if(!ctx.automatic&&!ctx.apiFallback)return {...ctx,visualRoutes,detectorStatus:result?.detectorStatus,automaticResult:local?.ok&&result?.ok?'OCR local concluído sem estratégia validável.':'OCR local indisponível.'};
+     const advice=ctx.directorJobId&&result?.directorAdvice?.advisoryOnly===true?{directorAdvice:result.directorAdvice}:{};
+     if(local?.ok&&result?.ok&&['TABLE_LAYOUT_CHANGED','LABELS_CHANGED'].includes(result.diagnosis))return {...ctx,...advice,diagnosis:result.diagnosis,visualRoutes,detectorStatus:result.detectorStatus,automaticResult:'OCR local PaddleOCR/RapidOCR: leitores locais serão verificados.'};
+     if(!ctx.automatic&&!ctx.apiFallback)return {...ctx,...advice,visualRoutes,detectorStatus:result?.detectorStatus,automaticResult:local?.ok&&result?.ok?'OCR local concluído sem estratégia validável.':'OCR local indisponível.'};
     }
    }catch{if(!ctx.automatic&&!ctx.apiFallback)return {...ctx,automaticResult:'OCR local indisponível.'};}
    if(!ctx.automatic&&!ctx.apiFallback)return {...ctx,automaticResult:'Imagem local indisponível.'};
   }
+  if(ctx.directorJobId)return {...ctx,automaticResult:'Director: evidência local inconclusiva; fallback externo bloqueado.'};
   const pending=(await chrome.storage.local.get(pendingKey))[pendingKey];
   if(pending&&Date.now()-pending.at<86400000)return {...ctx,automaticResult:'Consulta anterior sem resultado confirmado. Revise a aba Gemini; nenhum reenvio automático por 24 horas.'};
   // Capture before opening Gemini. A background marketplace tab is never activated for a screenshot.
@@ -1902,7 +2024,7 @@ async function automaticVisualDiagnosis(ctx){
   }
   throw Error('resposta não reconhecida no prazo');
  }catch(e){
-  if(!sent&&ctx.apiFallback){
+  if(!ctx.directorJobId&&!sent&&ctx.apiFallback){
    try{
     if(!await sourceUnchanged())return {...ctx,automaticResult:'Página alterada; diagnóstico cancelado.'};
     const result=await callHttp('capture.vision.api',{...payload,layout:ctx.layout,...(image?{screenshotPng:image.base64,expectedRevision:ctx.revision}:{})},27000);
@@ -2466,6 +2588,12 @@ function browserAgentMemory(s,j){
  return s.memory.filter(m=>m.accountId===j.accountId&&(!m.goal||m.goal===j.goal)&&Number.isFinite(m.lastAt)&&m.lastAt<=Date.now()&&Date.now()-m.lastAt<=30*86400000);
 }
 async function browserAgentRemember(s,j,p){
+ if(j.directorJob){
+  if(p.pageKind!=='seller_listings')throw Error('página de coleta Director divergente');
+  const outcome=await callService('director.collection.receipt',{jobId:j.id,accountId:j.accountId,origin:new URL(p.url).origin,url:p.url,pageKind:p.pageKind,filterSignature:p.filterSignature,captureKey:p.captureKey,methods:p.methods});
+  if(!outcome?.ok||outcome.result?.ok!==true)throw Error('reconciliação Director pendente');
+  if(outcome.result.status!=='RECONCILED')return false; // inconclusive evidence never becomes navigation learning
+ }
  if(typeof p.hash!=='string'||!(/^[a-f0-9]{64}$/).test(p.hash))return;
  const previous=browserAgentMemory(s,j).find(m=>m.url===p.url&&m.filterSignature===p.filterSignature);
  const same=previous?.hash===p.hash;
@@ -2502,7 +2630,7 @@ async function browserAgentClose(job){
  if(tab&&!tab.active&&(tab.url===job.current||tab.pendingUrl===job.current))await chrome.tabs.remove(job.tabId).catch(()=>{});
  job.tabId=null;
 }
-async function browserAgentCommand(action,input={}){
+async function browserAgentCommand(action,input={},directorJobId=null){
  return browserAgentLock(async()=>{
   const s=await browserAgentLoad();
   if(action==='stop'&&s.job){try{await browserAgentEvent(s.job,'STOP');}catch{browserAgentLog(s,'STOP_LOCAL_OFFLINE');}s.job.status='STOPPED';await browserAgentClose(s.job);browserAgentLog(s,'STOP');await browserAgentSave(s);return {stopped:true};}
@@ -2528,7 +2656,7 @@ async function browserAgentCommand(action,input={}){
    if(input.goal==='CUSTOM'&&!browserAgentWords(custom).length)throw Error('descreva o objetivo personalizado');
    const maxAi=Number.isInteger(input.maxAi)&&input.maxAi>=0&&input.maxAi<=5?input.maxAi:0;
    if(maxAi&&(input.aiWeb===true||input.aiApi===true)&&input.confirmedExternal!==true)throw Error('confirme o planejamento externo');
-   const job={id:crypto.randomUUID(),ownerId:s.ownerId,status:'RUNNING',goal:input.goal,custom,aiWeb:input.aiWeb===true,aiApi:input.aiApi===true,maxAi,aiUsed:0,menus:input.menus===true,explore:input.explore===true,readRoutes:input.readRoutes===true,readTabs:input.readTabs===true,collectTabs:input.collectTabs===true,autoRecover:input.autoRecover===true,maxRetries:Number.isInteger(input.maxRetries)&&input.maxRetries>=1&&input.maxRetries<=5?input.maxRetries:3,maxMenus:Number.isInteger(input.maxMenus)&&input.maxMenus>=1&&input.maxMenus<=20?input.maxMenus:6,discovered:[],accountId,maxPages:input.maxPages,scroll:input.scroll===true,queue:[...new Set(seeds)],seeds:[...new Set(seeds)],seen:[],results:[],current:null,tabId:null,attempts:0,startedAt:Date.now()};
+   const job={id:directorJobId??crypto.randomUUID(),...(directorJobId?{directorJob:true}:{}),ownerId:s.ownerId,status:'RUNNING',goal:input.goal,custom,aiWeb:input.aiWeb===true,aiApi:input.aiApi===true,maxAi,aiUsed:0,menus:input.menus===true,explore:input.explore===true,readRoutes:input.readRoutes===true,readTabs:input.readTabs===true,collectTabs:input.collectTabs===true,autoRecover:input.autoRecover===true,maxRetries:Number.isInteger(input.maxRetries)&&input.maxRetries>=1&&input.maxRetries<=5?input.maxRetries:3,maxMenus:Number.isInteger(input.maxMenus)&&input.maxMenus>=1&&input.maxMenus<=20?input.maxMenus:6,discovered:[],accountId,maxPages:input.maxPages,scroll:input.scroll===true,queue:[...new Set(seeds)],seeds:[...new Set(seeds)],seen:[],results:[],current:null,tabId:null,attempts:0,startedAt:Date.now()};
    await browserAgentEvent(job,'START',undefined,job.queue.length);
    if(accountId)for(const origin of new Set(seeds.map(u=>new URL(u).origin))){
     try{const saved=await callService('navigation.experience.get',{accountId,origin,goal:job.goal});
@@ -2547,6 +2675,41 @@ async function browserAgentCommand(action,input={}){
   else throw Error('comando desconhecido');
   browserAgentLog(s,action);await browserAgentSave(s);return s;
  });
+}
+let directorBrowserBusy=false;
+async function directorBrowserTick(){
+ if(directorBrowserBusy)return;
+ directorBrowserBusy=true;
+ try{
+  await browserAgentTick();
+  const s=await browserAgentLoad();
+  if(s.job?.directorJob&&['COMPLETE','STOPPED','PAUSED'].includes(s.job.status)){
+   try{await callService('director.collection.finish',{jobId:s.job.id,status:s.job.status==='COMPLETE'?'NO_DATA':s.job.status});}catch{}
+  }
+  if(s.job&&['RUNNING','PAUSED'].includes(s.job.status))return;
+  const r=await callService('director.collection.claim',{});
+  const job=r?.ok?r.result?.job:null;if(!job)return;
+  try{
+   await browserAgentCommand('start',{accountId:job.accountId,seeds:[job.url],goal:'LISTINGS',maxPages:1,scroll:true,autoRecover:true,maxRetries:2,confirmed:true},job.id);
+  }catch{await callService('director.collection.finish',{jobId:job.id,status:'PERMISSION_REVOKED'}).catch(()=>{});}
+ }finally{directorBrowserBusy=false;}
+}
+// A newly loaded seller SPA may expose page metadata before rendering its identity.
+// Never treat a missing account as the requested one; retry only absence, not a mismatch.
+// Director has a single known listings route and does not need to disclose menus before verification.
+async function directorVerifiedPage(job,tabId,url){
+ for(let attempt=0;attempt<10;attempt++){
+  const tab=await chrome.tabs.get(tabId).catch(()=>null);
+  if(!tab||tab.active||tab.url!==url||!await browserAgentPermission(new URL(url).origin))return {reason:'CONTEXT_CHANGED'};
+  const info=await chrome.tabs.sendMessage(tabId,{type:'MI_CAPTURE_PAGE_INFO'}).catch(()=>null);
+  if(info?.loginRequired||info?.challenge)return {reason:'LOGIN_OR_CHALLENGE'};
+  if(info?.accountId&&info.accountId!==job.accountId)return {reason:'ACCOUNT_CHANGED'};
+  if(info?.ok&&info.pageKind!=='seller_listings')return {reason:'PAGE_KIND_CHANGED'};
+  if(info?.coverageWarnings?.includes('FILTRO_NAO_RECONHECIDO'))return {reason:'FILTER_UNVERIFIED'};
+  if(info?.ok&&info.url===url&&info.accountId===job.accountId&&typeof info.filterSignature==='string')return {info};
+  if(attempt<9)await new Promise(r=>setTimeout(r,400));
+ }
+ return {reason:'ACCOUNT_UNVERIFIED'};
 }
 async function browserAgentTick(){
  if(browserAgentTickBusy)return;browserAgentTickBusy=true;
@@ -2595,8 +2758,8 @@ async function browserAgentTick(){
     if(record)record.state='CAPTURED';else j.results.push({url,state:'CAPTURED',tabCaptures:j.tabProgress?.results??[]});
     // Reconciliation validates the same incoming strategy as a synchronous receipt.
     const incoming=j.strategy;
-    if(incoming?.target===url){const entry=s.memory.find(m=>m.url===incoming.from&&m.accountId===j.accountId&&m.hash===incoming.hash);if(entry){entry.validatedCategory=incoming.category;entry.validatedAt=Date.now();}}
-    await browserAgentRemember(s,j,p);
+    if(!j.directorJob&&incoming?.target===url){const entry=s.memory.find(m=>m.url===incoming.from&&m.accountId===j.accountId&&m.hash===incoming.hash);if(entry){entry.validatedCategory=incoming.category;entry.validatedAt=Date.now();}}
+    if(await browserAgentRemember(s,j,p)===false){if(record)record.state='INCONCLUSIVE';else j.results.at(-1).state='INCONCLUSIVE';}
     j.seen.push(url);
     j.pendingReceipt=null;j.captureStarted=null;j.current=null;j.tabProgress=null;j.strategy=null;j.attempts=0;
     browserAgentLog(s,'CAPTURE_RECONCILED',origin);await browserAgentSave(s);return;
@@ -2618,11 +2781,12 @@ async function browserAgentTick(){
    readOnlyFailure=false;
    const before=await chrome.tabs.get(tab.id);if(before.active||before.url!==url){await finish('PAUSED','TAB_CHANGED');return;}
    await browserAgentEvent(j,'INSPECT',origin);
+   if(j.directorJob){const verified=await directorVerifiedPage(j,tab.id,url);if(!verified.info){await finish('PAUSED',verified.reason);return;}}
    readOnlyFailure=true;
-   let inspected=(await chrome.scripting.executeScript({target:{tabId:tab.id},func:browserAgentInspect,args:[j.scroll,false,0,[],false,j.readRoutes===true]}))[0]?.result;
+   let inspected=(await chrome.scripting.executeScript({target:{tabId:tab.id},func:browserAgentInspect,args:[j.directorJob?false:j.scroll,false,0,[],false,j.readRoutes===true]}))[0]?.result;
    readOnlyFailure=false;
    const mergeInspection=(before,next)=>({...next,links:[...(before?.links??[]),...(next.links??[])],navigationLinks:[...(before?.navigationLinks??[]),...(next.navigationLinks??[])]});
-   if((j.menus||j.scroll)&&!inspected?.blocked){
+   if(!j.directorJob&&(j.menus||j.scroll)&&!inspected?.blocked){
     const visited=[];
     for(let pass=0;pass<(j.maxMenus??1);pass++){
      const current=await chrome.tabs.get(tab.id);
@@ -2704,7 +2868,9 @@ async function browserAgentTick(){
    const digest=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(inspected.shape))))].map(v=>v.toString(16).padStart(2,'0')).join('');
    let state='STRUCTURE_ONLY',visualRoutes=[],confirmedReceipt=null;
    if(j.accountId&&marketplaceOf(url)){
-    const info=await readCapturePageInfo(tab.id);
+    const verified=j.directorJob?await directorVerifiedPage(j,tab.id,url):null;
+    if(verified&&!verified.info){await finish('PAUSED',verified.reason);return;}
+    const info=verified?.info??await readCapturePageInfo(tab.id);
     if(info?.loginRequired||info?.challenge){await finish('PAUSED','LOGIN_OR_CHALLENGE');return;}
     if(info?.accountId&&info.accountId!==j.accountId){await finish('PAUSED','ACCOUNT_CHANGED');return;}
     if(info?.ok&&info.accountId===j.accountId&&AUTHORIZED_AREA_KINDS.has(info.pageKind)&&info.url===url&&!info.coverageWarnings?.includes('FILTRO_NAO_RECONHECIDO')){
@@ -2717,14 +2883,14 @@ async function browserAgentTick(){
      const captureKey=await browserAgentCaptureKey(j,url,info);
      const checkpoint=async metadata=>{
       if(!browserAgentReceipt(metadata,captureKey)||typeof info.filterSignature!=='string')throw Error('metadados de recibo inválidos');
-      j.pendingReceipt={url,accountId:j.accountId,filterSignature:info.filterSignature,captureKey,methods:metadata.receiptMethods,hash:digest,controls:browserAgentControls(inspected.controls),at:Date.now()};
+      j.pendingReceipt={url,accountId:j.accountId,pageKind:info.pageKind,filterSignature:info.filterSignature,captureKey,methods:metadata.receiptMethods,hash:digest,controls:browserAgentControls(inspected.controls),at:Date.now()};
       if(j.explore===true)j.discovered=[...new Set([...(j.discovered??[]),...(inspected.navigationLinks??[]).map(u=>browserAgentUrl(u,s.sites,true)).filter(Boolean)])].slice(0,2000);
       j.queue=browserAgentPlan([...j.queue,...inspected.links,...(inspected.navigationLinks??[])],s.sites,[...j.seen,url],j.goal,browserAgentMemory(s,j),j.custom,null,j.explore===true?j.discovered:[]);
       for(const seed of j.seeds)if(seed!==url&&!j.seen.includes(seed)&&!j.queue.includes(seed))j.queue.unshift(seed);
       await browserAgentSave(s);
      };
-     const result=await captureTab(tab.id,{accountId:j.accountId,url:info.url,pageKind:info.pageKind,filterSignature:info.filterSignature,captureKey,onPrepared:checkpoint});
-     if(result.ok&&browserAgentReceipt(result,captureKey))confirmedReceipt={url,filterSignature:info.filterSignature,captureKey,methods:result.receiptMethods,hash:digest,controls:browserAgentControls(inspected.controls)};
+     const result=await captureTab(tab.id,{accountId:j.accountId,url:info.url,pageKind:info.pageKind,filterSignature:info.filterSignature,captureKey,onPrepared:checkpoint,...(j.directorJob?{directorJobId:j.id}:{})});
+     if(result.ok&&browserAgentReceipt(result,captureKey))confirmedReceipt={url,pageKind:info.pageKind,filterSignature:info.filterSignature,captureKey,methods:result.receiptMethods,hash:digest,controls:browserAgentControls(inspected.controls)};
      state=result.ok?'CAPTURED':result.queued?'CAPTURE_PENDING':'NO_DATA';
      if(result.ok&&Array.isArray(result.visual?.visualRoutes))visualRoutes=result.visual.visualRoutes.filter(u=>browserAgentUrl(u,s.sites,true)).slice(0,50);
      await browserAgentEvent(j,result.ok?'CAPTURE':result.queued?'CAPTURE_PENDING':'UNKNOWN',origin);
@@ -2756,13 +2922,13 @@ async function browserAgentTick(){
     await browserAgentEvent(j,plan.source==='WEB'?'PLAN_WEB':plan.source==='API'?'PLAN_API':plan.source==='UNCERTAIN'?'PLAN_UNKNOWN':'PLAN_LOCAL',origin);
    }
    const incoming=j.strategy;
-   if(incoming&&incoming.target===url&&state==='CAPTURED'){
+   if(!j.directorJob&&incoming&&incoming.target===url&&state==='CAPTURED'){
     const entry=s.memory.find(m=>m.url===incoming.from&&m.accountId===j.accountId&&m.hash===incoming.hash);
     if(entry){entry.validatedCategory=incoming.category;entry.validatedAt=Date.now();}
    }
    j.strategy=null;
-   if(confirmedReceipt)await browserAgentRemember(s,j,confirmedReceipt);
-   else s.memory=[...s.memory.filter(m=>m.url!==url||m.accountId!==j.accountId||m.goal!==j.goal),{url,accountId:j.accountId,goal:j.goal,filterSignature:'',hash:digest,observations:Math.min(1000000,(previous?.observations??0)+1),changes:(previous?.changes??0)+Number(!!previous&&previous.hash!==digest),captured:state==='CAPTURED',successes:Math.min(100,(previous?.hash===digest?previous.successes??0:0)+Number(state==='CAPTURED')),failures:Math.min(100,(previous?.hash===digest?previous.failures??0:0)+Number(state==='NO_DATA')),controls,...(learned?{validatedCategory:learned,validatedAt:previous.validatedAt}:{}),lastAt:Date.now()}].slice(-200);
+   if(confirmedReceipt){if(await browserAgentRemember(s,j,confirmedReceipt)===false)state='INCONCLUSIVE';}
+   else if(!j.directorJob)s.memory=[...s.memory.filter(m=>m.url!==url||m.accountId!==j.accountId||m.goal!==j.goal),{url,accountId:j.accountId,goal:j.goal,filterSignature:'',hash:digest,observations:Math.min(1000000,(previous?.observations??0)+1),changes:(previous?.changes??0)+Number(!!previous&&previous.hash!==digest),captured:state==='CAPTURED',successes:Math.min(100,(previous?.hash===digest?previous.successes??0:0)+Number(state==='CAPTURED')),failures:Math.min(100,(previous?.hash===digest?previous.failures??0:0)+Number(state==='NO_DATA')),controls,...(learned?{validatedCategory:learned,validatedAt:previous.validatedAt}:{}),lastAt:Date.now()}].slice(-200);
    j.results.push({url,state,controls,tabCaptures:progress.results,planSource:plan.source,category:plan.category,layoutChanged:!!previous&&previous.hash!==digest});j.seen.push(url);
    j.queue=browserAgentPlan([...j.queue,...inspected.links,...(inspected.navigationLinks??[])],s.sites,j.seen,j.goal,browserAgentMemory(s,j),j.custom,plan.category,discovered,visualRoutes);
    if(plan.category&&j.queue[0]&&browserAgentPriority(j.queue[0],plan.category)>0)j.strategy={from:url,hash:digest,target:j.queue[0],category:plan.category};

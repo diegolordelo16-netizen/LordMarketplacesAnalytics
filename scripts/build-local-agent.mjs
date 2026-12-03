@@ -49,6 +49,9 @@ cpSync(join(root, 'packages/local-agent/migrations'), join(outdir, 'migrations')
 mkdirSync(join(outdir,'third-party','open-seo'),{recursive:true});
 cpSync(join(root,'third-party','open-seo','LICENSE'),join(outdir,'third-party','open-seo','LICENSE'));
 cpSync(join(root,'scripts','openseo-mcp.mjs'),join(outdir,'openseo-mcp.mjs'));
+mkdirSync(join(outdir,'third-party','qwen'),{recursive:true});
+cpSync(join(root,'scripts','qwen-LICENSE'),join(outdir,'third-party','qwen','LICENSE'));
+cpSync(join(root,'scripts','qwen-NOTICE.md'),join(outdir,'third-party','qwen','NOTICE.md'));
 // O pacote raiz é ESM: o bundle CJS precisa de package.json próprio para ser lido como CommonJS.
 writeFileSync(join(outdir, 'package.json'), JSON.stringify({ type: 'commonjs' }, null, 2));
 

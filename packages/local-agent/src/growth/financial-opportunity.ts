@@ -8,9 +8,9 @@ function money(value: unknown): number | null {
   const n = Math.round(value * 100);
   return cents(n) ? n : null;
 }
-export function financialOpportunity(records: readonly RecordRow[], scope: {accountId:string;listingId:string;start:string;end:string}, metrics: RecordRow, incrementalGmvCents: number | null) {
-  const unavailable = (status: 'NO_RECORD'|'CONFLICT'|'INVALID_RECORD'|'REVENUE_MISMATCH'|'NO_SCENARIO') =>
-    ({status,recordId:null,sourceClass:null,profitCents:null,historicalProfitOverGmvPct:null,projectedProfitBeforeExtraActionCostCents:null});
+export type HistoricalScope={accountId:string;listingId:string;start:string;end:string};
+export function reconcileHistoricalContribution(records:readonly RecordRow[],scope:HistoricalScope,metrics:RecordRow){
+ const unavailable=(status:'NO_RECORD'|'CONFLICT'|'INVALID_RECORD'|'REVENUE_MISMATCH')=>({status,recordId:null,sourceClass:null,profitCents:null,gmvCents:null,netRevenueCents:null});
   if (records.length === 0) return unavailable('NO_RECORD');
   if (records.length !== 1) return unavailable('CONFLICT');
   const row = records[0]!;
@@ -27,10 +27,19 @@ export function financialOpportunity(records: readonly RecordRow[], scope: {acco
   const totalCosts = costs.reduce((sum,k)=>sum+Number(row[k]),0);
   const profitCents = net-totalCosts;
   if (!cents(totalCosts)||!Number.isSafeInteger(profitCents)) return unavailable('INVALID_RECORD');
+  return {status:'RECONCILED' as const,recordId:row.id,sourceClass:source,profitCents,gmvCents:gmv,netRevenueCents:net};
+}
+export function financialOpportunity(records: readonly RecordRow[], scope: HistoricalScope, metrics: RecordRow, incrementalGmvCents: number | null) {
+  const unavailable = (status: 'NO_RECORD'|'CONFLICT'|'INVALID_RECORD'|'REVENUE_MISMATCH'|'NO_SCENARIO') =>
+    ({status,recordId:null,sourceClass:null,profitCents:null,historicalProfitOverGmvPct:null,projectedProfitBeforeExtraActionCostCents:null});
+  const historical=reconcileHistoricalContribution(records,scope,metrics);
+  if(historical.status!=='RECONCILED')return unavailable(historical.status);
+  const {profitCents,gmvCents:gmv,recordId,sourceClass}=historical;
+  if(profitCents===null||gmv===null)return unavailable('INVALID_RECORD');
   if (incrementalGmvCents===null||!cents(incrementalGmvCents)||incrementalGmvCents===0) return unavailable('NO_SCENARIO');
   const ratio = profitCents/gmv;
   const projected = Math.round(incrementalGmvCents*ratio);
   if (!Number.isSafeInteger(projected)) return unavailable('INVALID_RECORD');
-  return {status:'HISTORICAL_SCENARIO' as const,recordId:row.id,sourceClass:source,profitCents,
+  return {status:'HISTORICAL_SCENARIO' as const,recordId,sourceClass,profitCents,
     historicalProfitOverGmvPct:ratio*100,projectedProfitBeforeExtraActionCostCents:projected};
 }

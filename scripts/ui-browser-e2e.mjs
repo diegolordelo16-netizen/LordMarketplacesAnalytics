@@ -183,6 +183,7 @@ try{
     fixture.exec('PRAGMA busy_timeout=5000;');
     const at=new Date().toISOString();
     fixture.prepare('INSERT INTO accounts (id,marketplace,external_ref,display_name,handle,detection_confidence,verified_by_user,is_active,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)').run('premium-e2e','mercado_livre','seller-premium','Loja CI','ci',1,1,1,at,at);
+    fixture.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run('premium-director-listing','premium-e2e','mercado_livre','MLB123456789','Anúncio Director CI','ACTIVE',at,at);
     fixture.prepare('INSERT INTO agent_runs(id,agent_key,account_id,started_at,status) VALUES(?,?,?,?,?)').run('premium-run','seo_demand','premium-e2e',at,'OK');
     fixture.prepare('INSERT INTO agent_recommendations(id,agent_run_id,account_id,diagnosis,evidence_json,confidence,status,created_at) VALUES(?,?,?,?,?,?,?,?)').run('premium-opp','premium-run','premium-e2e','Oportunidade sintética CI','[]',.8,'PROPOSTA',at);
   }finally{fixture.close();}
@@ -217,6 +218,49 @@ try{
     assert.ok(await page.locator('#history-chart').isVisible());
   }
   await page.locator('#history-chart-mode').selectOption('line');
+  // Director integration: local policy, plan and observed analysis via the actual UI.
+  await page.locator('#account').selectOption('premium-e2e');
+  await page.locator('#nav-groups [data-view=agents]').evaluate(el=>{el.closest('details')?.setAttribute('open','');el.click();});
+  await page.locator('#view[data-render-view=agents][data-render-state=ready]').waitFor();
+  const director=page.locator('section.card').filter({has:page.getByRole('heading',{name:'Lord Director AI',exact:true})});
+  await director.locator('#director-enabled').check();
+  await director.locator('[data-director-goal=PROFIT]').check();
+  await director.locator('#director-max').fill('1');
+  const ipcResponse=method=>page.waitForResponse(res=>res.url().endsWith('/api/ipc')&&res.request().postDataJSON()?.method===method);
+  const savePolicy=ipcResponse('director.policy.set');
+  await director.getByRole('button',{name:'Salvar política',exact:true}).click();
+  assert.equal((await (await savePolicy).json()).ok,true);
+  await director.locator('#director-config[data-revision]:not([data-revision=""])').waitFor();
+  assert.equal(await director.locator('#director-automatic').isChecked(),false);
+  await director.locator('#director-listings').fill('premium-director-listing');
+  const createPlan=ipcResponse('director.plan.create');
+  await director.getByRole('button',{name:'Criar plano',exact:true}).click();
+  const created=await (await createPlan).json();
+  assert.equal(created.ok,true,JSON.stringify(created.error??created));
+  assert.equal(created.result.automatic,false);
+  await director.getByRole('button',{name:'Executar próxima',exact:true}).waitFor();
+  const executeStep=ipcResponse('director.plan.step');
+  await director.getByRole('button',{name:'Executar próxima',exact:true}).click();
+  const executed=await (await executeStep).json();
+  assert.equal(executed.ok,true,JSON.stringify(executed.error??executed));
+  assert.equal(executed.result.plan.status,'COMPLETED');
+  assert.equal(executed.result.plan.priorities[0].tier,'COLLECT_EVIDENCE');
+  await director.getByRole('button',{name:'Executar próxima',exact:true}).waitFor({state:'detached'});
+  const details=ipcResponse('director.plan.get');
+  await director.getByRole('button',{name:'Evidências',exact:true}).click();
+  const receipt=await (await details).json();
+  assert.equal(receipt.ok,true);
+  assert.equal(receipt.result.steps[0].result.analyses[0].directorRouting.externalCallsMade,0);
+  await director.getByRole('heading',{name:'Prioridades por evidência',exact:true}).waitFor();
+  assert.ok(await director.getByText('COLLECT_EVIDENCE',{exact:true}).isVisible());
+  await page.screenshot({path:join(output,'director-real-ipc.png'),fullPage:true});
+  await page.reload();
+  await page.locator('#account').selectOption('premium-e2e');
+  await page.locator('#nav-groups [data-view=agents]').evaluate(el=>{el.closest('details')?.setAttribute('open','');el.click();});
+  await director.getByRole('button',{name:'Evidências',exact:true}).waitFor();
+  assert.equal(await director.locator('#director-enabled').isChecked(),true);
+  assert.equal(await director.getByRole('button',{name:'Executar próxima',exact:true}).count(),0);
+  console.log('DIRECTOR_BROWSER_EVIDENCE policy, local plan, receipt, priority and persistence PASS');
   // Exercise each registered navigation target and check actual render completion.
   const targets=await page.locator('#nav-groups [data-view]').evaluateAll(els=>[...new Set(els.map(el=>el.dataset.view))]);
   assert.equal(targets.length,57);

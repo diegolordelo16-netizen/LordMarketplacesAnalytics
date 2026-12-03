@@ -224,7 +224,7 @@ async function api(method, payload = {}) {
       dashboardPrefs = normalizeDashboardPrefs(null);
       dashboardPrefsAvailable = false; dashboardPrefsDirty = false; recentViews = []; state.allowedMethods=null;
       applyDashboardTheme();
-      if (['ui.preferences.set','agent.opportunity.classify','agent.feedback'].includes(method)) throw Error('Sessão mudou. Recarregue o painel antes de repetir a ação.');
+      if ((['ui.preferences.set','agent.opportunity.classify','agent.feedback'].includes(method)||method.startsWith('director.'))) throw Error('Sessão mudou. Recarregue o painel antes de repetir a ação.');
       res = await call(fresh);
     }
   }
@@ -1066,7 +1066,7 @@ async function viewObservedLearning(){
  return card('Aprendizado observacional por loja','<p>Resultados informados e medidos; não demonstram causalidade nem autorizam alterações. Quando habilitado, o Director suspende a sugestão final se houver histórico desfavorável suficiente da mesma ação.</p><div id="learning-editor" data-account="'+esc(accountId)+'" data-revision="'+esc(config.revision||'')+'"><label><input id="learning-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar aprendizado observacional</label><div class="form-grid">'+LEARNING_FIELDS.map(([k,t])=>'<label>'+esc(t)+'<input type="number" id="learning-'+k+'" value="'+esc(p[k])+'"></label>').join('')+'</div>'+LEARNING_SOURCES.map(s=>'<label><input type="checkbox" data-learning-source="'+s+'" '+(p.sources.includes(s)?'checked':'')+'> '+esc(s)+'</label>').join('')+'<button class="btn" data-act="learning-save">Salvar política</button></div><p>Estado: '+esc(report.status)+' · Grupos: '+num(report.totalGroups)+' · Observações excluídas: '+num(report.excluded)+'</p>'+table(['Agente','Estratégia','Observações','Positivas','Desfavoráveis','% observado','Classificação'],report.groups.map(g=>'<tr><td>'+esc(g.agentKey)+'</td><td>'+esc(g.action)+'</td><td>'+num(g.observations)+'</td><td>'+num(g.successes)+'</td><td>'+num(g.failures)+'</td><td>'+num(g.observedSuccessPct,1)+'%</td><td>'+esc(g.status)+'</td></tr>'),'Sem observações elegíveis.')+'<p class="muted small">Até 100 grupos exibidos. Último feedback por recomendação; amostras não somadas. Taxa observada não é probabilidade de sucesso.</p>');
 }
 function applyAgentActionPermissions(host) {
-  const actions={'agent-run':'analysis.run','agent-all':'analysis.run','analysis-run':'analysis.run','debate':'agent.workspace.ask','agent-feedback':'agent.feedback','opportunity-classify':'agent.opportunity.classify','agent-feedback-implemented':'agent.feedback','lord-rollback-preview':'task.rollbackPlan','lord-competitor-add':'competitor.upsert','lord-competitor-history':'competitor.timeline','task-add':'task.create','task-create-filtered':'task.createByFilter','task-run':'task.runNow','task-approve-publish':'task.approvePublish','task-rollback':'task.rollbackPrepare','task-recover-draft':'task.recoverDraft','task-pause':'task.pause','task-resume':'task.resume','task-skip':'task.skipItem','task-cancel':'task.cancel'};
+  const actions={'director-observe':'director.learning.observe','director-save':'director.policy.set','director-create':'director.plan.create','director-step':'director.plan.step','director-detail':'director.plan.get','director-cancel':'director.plan.cancel','agent-run':'analysis.run','agent-all':'analysis.run','analysis-run':'analysis.run','debate':'agent.workspace.ask','agent-feedback':'agent.feedback','opportunity-classify':'agent.opportunity.classify','agent-feedback-implemented':'agent.feedback','lord-rollback-preview':'task.rollbackPlan','lord-competitor-add':'competitor.upsert','lord-competitor-history':'competitor.timeline','task-add':'task.create','task-create-filtered':'task.createByFilter','task-run':'task.runNow','task-approve-publish':'task.approvePublish','task-rollback':'task.rollbackPrepare','task-recover-draft':'task.recoverDraft','task-pause':'task.pause','task-resume':'task.resume','task-skip':'task.skipItem','task-cancel':'task.cancel'};
   for(const button of host.querySelectorAll('[data-act]')){
     const method=actions[button.dataset.act];
     if(!method||!Array.isArray(state.allowedMethods)||state.allowedMethods.includes(method))continue;
@@ -1094,6 +1094,37 @@ function agentCommandSummary(runs,budget,memory,recommendations,models,learning,
   ];
   return card('Central de inteligência artificial','<div class="lord-ai-summary">'+items.map(([label,value,detail])=>'<div class="kpi"><span class="l">'+esc(label)+'</span><span class="v">'+esc(value)+'</span><span class="muted small">'+esc(detail)+'</span></div>').join('')+'</div><div class="actions"><button class="btn" data-act="nav" data-view="admin">APIs e limites</button><button class="btn" data-act="nav" data-view="observedLearning">Aprendizado</button><button class="btn" data-act="nav" data-view="browserSync">Navegação e recuperação</button><button class="btn" data-act="nav" data-view="tasks">Fila de tarefas</button></div>'+ (failures.length?'<p class="muted small" role="status">Consultas indisponíveis: '+esc(failures.join(' · '))+'. Ausente não significa zero.</p>':''));
 }
+const directorGoals=[['PROFIT','Lucro'],['MARGIN','Margem'],['CONVERSION','Conversão'],['STOCK','Estoque'],['ACQUISITION','Aquisição'],['SEO','SEO'],['GROWTH','Crescimento']];
+function directorMarkup(config,plans,allowed){
+ if(!config)return card('Lord Director AI','<p class="muted">Selecione uma loja ativa e verificada para configurar os objetivos pessoais.</p>');
+ const cfg=config.policy;
+ return card('Lord Director AI',`
+  <p class="muted small">Planos de análise local. Nenhuma publicação, alteração de preço ou chamada externa automática. Cada etapa usa as evidências disponíveis e os limites vigentes.</p>
+  <div id="director-config" data-account="${esc(state.accountId)}" data-revision="${esc(config.revision||'')}">
+   <label><input type="checkbox" id="director-enabled" ${cfg.enabled?'checked':''}> Ativar Director nesta loja</label>
+   <div class="form-grid">${directorGoals.map(([goal,label])=>{const item=cfg.objectives.find(x=>x.goal===goal);return '<div><label><input type="checkbox" data-director-goal="'+goal+'" '+(item?'checked':'')+'> '+label+'</label><label>Peso '+label+' <input type="number" min="1" max="100" data-director-weight="'+goal+'" value="'+(item?.weight??50)+'"></label></div>';}).join('')}</div>
+   <label><input type="checkbox" id="director-automatic" ${cfg.automatic?'checked':''}> Permitir análise automática local</label>
+   <label><input type="checkbox" id="director-collect" ${cfg.collectEvidence?'checked':''}> Coletar evidências faltantes em rotas já confirmadas (extensão autorizada)</label>
+   <label><input type="checkbox" id="director-official-api" ${cfg.officialApiEvidence?'checked':''}> Conferir campos também na API oficial vinculada (somente leitura; sujeito a cotas; sem IA externa)</label>
+   <label>Máximo de especialistas <input type="number" id="director-max" min="1" max="14" value="${cfg.maxSpecialists}"></label>
+   <div class="actions"><button type="button" class="btn primary" data-act="director-save">Salvar política</button></div>
+   <div class="form-row"><label>IDs internos de anúncios (até 10, separados por vírgula)<input id="director-listings"></label><label>Janela em dias<input type="number" id="director-days" min="1" max="365" value="30"></label><label><input type="checkbox" id="director-plan-automatic" ${cfg.automatic?'':'disabled'}> Agendar etapas automaticamente</label><button type="button" class="btn" data-act="director-create" ${cfg.enabled&&config.revision?'':'disabled'}>Criar plano</button></div>
+  </div>
+  ${Array.isArray(plans)?table(['Plano / data','Estado','Etapas / dependências','Controle'],plans.map(plan=>{const next=plan.steps.find(step=>step.status==='PENDING');return '<tr><td>'+esc(plan.id.slice(0,8))+' · '+dt(plan.createdAt)+'</td><td>'+esc(plan.status)+(plan.collections?.length?' · coletas: '+esc(plan.collections.map(c=>c.status).join(', ')):'')+(plan.pauseReason?' · '+esc(plan.pauseReason):'')+(plan.automatic?' · automático':' · manual')+(plan.nextAt?'<br>'+dt(plan.nextAt):'')+'</td><td>'+plan.steps.map(step=>'<div>'+esc(step.listingId)+' · '+esc(step.status)+(step.dependsOn?' · após etapa '+step.position:'')+'</div>').join('')+'</td><td><div class="actions"><button type="button" class="btn tiny" data-act="director-detail" data-id="'+esc(plan.id)+'">Evidências</button>'+(plan.status==='PENDING'&&next?'<button type="button" class="btn tiny" data-act="director-step" data-id="'+esc(plan.id)+'" data-step="'+esc(next.id)+'">Executar próxima</button><button type="button" class="btn tiny" data-act="director-cancel" data-id="'+esc(plan.id)+'">Cancelar</button>':'')+'</div></td></tr>'; }),'Nenhum plano pessoal nesta loja.'):'<p>Histórico indisponível.</p>'}
+  <div id="director-detail" class="out" aria-live="polite"></div>`);
+}
+function directorObservationMarkup(plan){
+ const receipts=[...(plan.steps||[]),...(plan.collections||[])].flatMap(step=>step.result?.analyses||[]);
+ const rows=receipts.flatMap(a=>(a.recommendationRefs||[]).filter(()=>a.contextEvidence?.snapshotId).map(r=>({...r,baseline:a.contextEvidence.snapshotId})));
+ if(!rows.length)return '<p class="muted small">Não há recomendação com baseline confirmado para aprendizado.</p>';
+ return '<div id="director-observation" data-plan="'+esc(plan.id)+'"><h3>Aprendizado por evidência</h3><p class="muted small">Ação realizada declarada pelo usuário. O serviço compara somente snapshots primários de janelas equivalentes, sem atribuir causalidade.</p><div class="form-grid"><label>Recomendação<select data-director-rec>'+rows.map(r=>'<option value="'+esc(r.id)+'" data-baseline="'+esc(r.baseline)+'">'+esc(r.agentKey+' — '+r.action)+'</option>').join('')+'</select></label><label>ID do snapshot posterior<input data-director-after></label><label>Data e hora de implementação<input type="datetime-local" data-director-applied></label><label>Métrica<select data-director-metric><option value="orders">Pedidos</option><option value="gmv">GMV</option><option value="netRevenue">Receita líquida</option><option value="cvr">Conversão</option></select></label></div><button type="button" class="btn" data-act="director-observe" data-id="'+esc(plan.id)+'">Registrar observação conciliada</button><pre data-director-observation-result class="json" aria-live="polite"></pre></div>';
+}
+function directorAccount(){
+ const accountId=$('#director-config')?.dataset.account;
+ if(!accountId||accountId!==state.accountId)throw Error('Loja mudou; recarregue.');
+ return accountId;
+}
+
 async function viewAgents() {
   const failures=[];
   const read=(name,promise)=>promise.catch(error=>{failures.push(name+': '+error.message);return null;});
@@ -1115,6 +1146,9 @@ async function viewAgents() {
     read('Tarefas e progresso',api('task.list',{accountId:state.accountId||undefined})),
     read('Eventos pessoais de navegação',api('browser.agent.status',{limit:50}))
   ]);
+  const director=state.accountId&&allowed('director.policy.get')?await read('Política Director',api('director.policy.get',{accountId:state.accountId})):null;
+  const plans=state.accountId&&allowed('director.plan.list')?await read('Planos Director',api('director.plan.list',{accountId:state.accountId})):null;
+  const directorCard=directorMarkup(director,plans,allowed);
   const aiOperations=card('Operação e disponibilidade da IA',`
     <div class="lord-ai-summary"><div class="kpi"><span class="l">Tarefas em execução</span><span class="v">${Array.isArray(queue)?num(queue.find(row=>row.status==='RUNNING')?.total??0):'—'}</span></div><div class="kpi"><span class="l">Tarefas pausadas</span><span class="v">${Array.isArray(queue)?num(queue.find(row=>row.status==='PAUSED')?.total??0):'—'}</span></div><div class="kpi"><span class="l">Rotas observadas</span><span class="v">${Array.isArray(navigation?.routes)?num(navigation.routes.length):'—'}</span></div></div>
     <p class="muted small">A fila é operacional, não um contador de execuções de IA. A disponibilidade do provedor reflete o último resultado conhecido, não uma sondagem ao vivo.</p>
@@ -1136,7 +1170,7 @@ async function viewAgents() {
   const routing=card('Decisões de roteamento e fallback',Array.isArray(providers?.history)?table(['Data','Tarefa','Credencial','Motivo'],providers.history.map(e=>'<tr><td>'+dt(e.at)+'</td><td>'+esc(e.task)+'</td><td>'+esc(providers.credentials?.find(p=>p.id===e.credential_id)?.label||'—')+'</td><td>'+esc(e.reason)+'</td></tr>'),'Nenhuma decisão registrada.'):'<p class="muted">Consulta não disponível para esta sessão.</p>');
   const b = budget || {};
   const effective=limits?.effective;
-  return aiOperations+taskOverview+browserTimeline+routing+card('Política efetiva de IA',effective?`<div class="lord-ai-summary"><div class="kpi"><span class="l">Execução</span><span class="v">${effective.enabled===true?'Habilitada':effective.enabled===false?'Bloqueada':'—'}</span></div><div class="kpi"><span class="l">Modelo fixado</span><span class="v">${esc(effective.model||'Seleção por política')}</span></div><div class="kpi"><span class="l">Teto diário estimado (USD)</span><span class="v">${num(effective.dailyCostLimitUsd,2)}</span></div><div class="kpi"><span class="l">Teto diário de tokens</span><span class="v">${num(effective.dailyTokenLimit)}</span></div></div><p class="muted small">Limites do serviço local; não confirmam a disponibilidade de provedores externos.</p><button class="btn" data-act="nav" data-view="controlCenter">Configurar limites</button>`:'<p class="muted">Política não disponível para a sessão atual.</p>')+agentCommandSummary(runs,budget,memory,recommendations,aiModels,commercialLearning,failures)+card('Orçamento e consumo do Gemini', `
+  return directorCard+aiOperations+taskOverview+browserTimeline+routing+card('Política efetiva de IA',effective?`<div class="lord-ai-summary"><div class="kpi"><span class="l">Execução</span><span class="v">${effective.enabled===true?'Habilitada':effective.enabled===false?'Bloqueada':'—'}</span></div><div class="kpi"><span class="l">Modelo fixado</span><span class="v">${esc(effective.model||'Seleção por política')}</span></div><div class="kpi"><span class="l">Teto diário estimado (USD)</span><span class="v">${num(effective.dailyCostLimitUsd,2)}</span></div><div class="kpi"><span class="l">Teto diário de tokens</span><span class="v">${num(effective.dailyTokenLimit)}</span></div></div><p class="muted small">Limites do serviço local; não confirmam a disponibilidade de provedores externos.</p><button class="btn" data-act="nav" data-view="controlCenter">Configurar limites</button>`:'<p class="muted">Política não disponível para a sessão atual.</p>')+agentCommandSummary(runs,budget,memory,recommendations,aiModels,commercialLearning,failures)+card('Orçamento e consumo do Gemini', `
     <div class="kpi-grid">
       <div class="kpi"><div class="l">Chamadas (24h)</div><div class="v">${num(b.callsToday)}</div></div>
       <div class="kpi"><div class="l">Tokens entrada</div><div class="v">${num(b.tokensIn)}</div></div>
@@ -1876,7 +1910,9 @@ async function viewControlCenter(){
   const records=await api('control.scope.list',{accountId:accountId||undefined}).catch(()=>null);
   const scopes=records?scopedControlCard(records,accountId):card('Políticas granulares','<p>Consulta restrita à administração financeira.</p>');
   const ai=await api('control.ai.get',{accountId:accountId||null}).catch(()=>null);
-  const aiCard=ai?aiLimitsCard(ai,accountId):'';
+  const qwen=await api('qwen.model.status',{}).catch(()=>null);
+  const localCard=qwen?card('IA local — Qwen3.5-4B (consultor Director)','<p>Consultor de leitura do Director, não executa ações. Opcional, desativado por padrão. Download aproximado de 3,71 GB; os arquivos são verificados antes do uso. O botão instala também o runtime verificado no diretório de dados. Nenhuma imagem ou credencial é enviada ao provedor do modelo.</p><p>Runtime: '+esc(qwen.runtime?'presente':'ausente')+' · Arquivos: '+esc(qwen.filesPresent?'presentes (integridade conferida na inferência)':'incompletos')+' · Estado: '+esc(qwen.state)+' · '+num(qwen.bytes/1048576,1)+' MiB</p><button class="btn" data-act="qwen-download" '+(!qwen.supported||qwen.state==='DOWNLOADING'?'disabled':'')+'>Baixar / verificar pacote</button> <button class="btn" data-act="qwen-refresh">Atualizar estado</button>'+(accountId?'<p>Ativação por loja: selecione a origem oficial correspondente. As permissões de Gemini permanecem inalteradas.</p><label>Origem<select id="qwen-origin"><option>https://vendedores.mercadolivre.com.br</option><option>https://seller.shopee.com.br</option><option>https://sellercentral.amazon.com.br</option></select></label><button class="btn" data-act="qwen-policy-read">Consultar política</button> <button class="btn" data-act="qwen-enable">Ativar piloto nesta loja</button> <button class="btn" data-act="qwen-disable">Desativar piloto nesta loja</button><p id="qwen-policy-result" aria-live="polite"></p>':'')):'';
+  const aiCard=(ai?aiLimitsCard(ai,accountId):'')+localCard;
   if(!accountId)return stop+audit+scopes+aiCard+card('Lord Control Center','<p>Selecione uma loja para configurar Growth.</p>');
   const result=await api('control.policy.get',{accountId});
   const p=result.policy;
@@ -3062,6 +3098,11 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'qwen-download':async()=>{if(!confirm('Baixar runtime e cerca de 3,71 GB de modelos locais? Nenhum dado de loja será enviado.'))return;const r=await api('qwen.model.download',{confirmed:true});toast('Qwen: '+r.state);await renderView();},
+  'qwen-refresh':async()=>{await renderView();},
+  'qwen-policy-read':async()=>{const accountId=state.accountId,origin=$('#qwen-origin').value;const p=await api('capture.vision.get',{accountId,origin});if(state.accountId===accountId&&$('#qwen-policy-result'))$('#qwen-policy-result').textContent=p.localQwen?'Piloto ativado':'Piloto desativado';},
+  'qwen-enable':async()=>{const accountId=state.accountId,origin=$('#qwen-origin').value;if(!confirm('Ativar diagnóstico visual local nesta loja? Não habilita acesso externo nem altera anúncios.'))return;const p=await api('capture.vision.get',{accountId,origin});if(state.accountId!==accountId)return;await api('capture.vision.set',{accountId,origin,expectedRevision:p.revision,enabled:true,localQwen:true,confirmed:true});toast('Piloto ativado para a loja.');await renderView();},
+  'qwen-disable':async()=>{const accountId=state.accountId,origin=$('#qwen-origin').value;if(!confirm('Desativar o piloto local nesta loja?'))return;const p=await api('capture.vision.get',{accountId,origin});if(state.accountId!==accountId)return;await api('capture.vision.set',{accountId,origin,expectedRevision:p.revision,enabled:p.enabled,localQwen:false,confirmed:true});toast('Piloto desativado.');await renderView();},
   'lord-competitor-add':async()=>{
     const root=$('#lord-competitor-register'),accountId=state.accountId;
     if(!accountId||root?.dataset.account!==accountId)throw Error('Selecione a conta correta');
@@ -4009,6 +4050,47 @@ const ACTIONS = {
     renderView();
   },
 
+  'director-save': async()=>{
+    const accountId=directorAccount(),expectedRevision=$('#director-config').dataset.revision||null;
+    const objectives=[...document.querySelectorAll('[data-director-goal]:checked')].map(el=>({goal:el.dataset.directorGoal,weight:Number(document.querySelector('[data-director-weight="'+el.dataset.directorGoal+'"]').value)}));
+    await run(()=>api('director.policy.set',{accountId,expectedRevision,policy:{enabled:$('#director-enabled').checked,automatic:$('#director-automatic').checked,collectEvidence:$('#director-collect').checked,officialApiEvidence:$('#director-official-api').checked,objectives,maxSpecialists:Number($('#director-max').value)},confirmed:true}),'Política salva.');
+    renderView();
+  },
+  'director-create':async()=>{
+    const accountId=directorAccount(),expectedRevision=$('#director-config').dataset.revision;
+    const listingIds=$('#director-listings').value.split(',').map(x=>x.trim()).filter(Boolean),days=Number($('#director-days').value);
+    const automatic=$('#director-plan-automatic').checked;
+    const signature=JSON.stringify([accountId,expectedRevision,listingIds,days,automatic]);
+    // Persist the request key in this view until acknowledgement; a lost reply can be retried.
+    const host=$('#director-config');
+    if(host.dataset.requestSignature!==signature){host.dataset.requestSignature=signature;host.dataset.requestId=crypto.randomUUID();}
+    await run(()=>api('director.plan.create',{accountId,expectedRevision,listingIds,days,automatic,requestId:host.dataset.requestId,confirmed:true}),'Plano criado.');
+    renderView();
+  },
+  'director-detail':async d=>{
+    const accountId=directorAccount(),result=await api('director.plan.get',{accountId,planId:d.id});
+    if(state.accountId===accountId&&$('#director-detail'))$('#director-detail').innerHTML='<h3>Prioridades por evidência</h3>'+table(['Anúncio','Prioridade','Contribuição histórica','Estoque (dias)'],(result.priorities||[]).map(x=>'<tr><td>'+esc(x.listingId)+'</td><td>'+esc(x.tier)+'</td><td>'+ (Number.isSafeInteger(x.historical?.profitCents)?brl(x.historical.profitCents):'Não conciliada')+'</td><td>'+ (typeof x.stockDays==='number'?num(x.stockDays,1):'Não observado')+'</td></tr>'),'Nenhuma análise concluída.')+'<p class="muted small">Contribuição histórica não é ganho previsto. Coletas adicionais devem seguir o agente de navegação autorizado.</p><button type="button" class="btn" data-act="nav" data-view="browserSync">Coletas e recuperação</button><details><summary>Recibos e decisões completas</summary><pre class="json">'+esc(JSON.stringify(result,null,2))+'</pre></details>'+directorObservationMarkup(result);
+  },
+  'director-observe':async d=>{
+    const accountId=directorAccount(),form=$('#director-observation');
+    if(!form||form.dataset.plan!==d.id)throw Error('Plano mudou; recarregue.');
+    const choice=form.querySelector('[data-director-rec]'),baseline=choice.selectedOptions[0]?.dataset.baseline;
+    if(!baseline||!confirm('Confirma que a ação foi realizada na data informada? A comparação não prova causalidade.'))return;
+    const appliedAt=new Date(form.querySelector('[data-director-applied]').value).toISOString();
+    const result=await run(()=>api('director.learning.observe',{accountId,planId:d.id,recommendationId:choice.value,beforeSnapshotId:baseline,afterSnapshotId:form.querySelector('[data-director-after]').value.trim(),appliedAt,metric:form.querySelector('[data-director-metric]').value,confirmed:true}),'Observação conciliada.');
+    if(form.isConnected)form.querySelector('[data-director-observation-result]').textContent=JSON.stringify(result,null,2);
+  },
+  'director-step':async d=>{
+    const accountId=directorAccount();
+    await run(()=>api('director.plan.step',{accountId,planId:d.id,stepId:d.step,confirmed:true}),'Etapa local confirmada.');
+    renderView();
+  },
+  'director-cancel':async d=>{
+    const accountId=directorAccount();
+    if(!confirm('Cancelar etapas pendentes deste plano? Os resultados anteriores serão preservados.'))return;
+    await run(()=>api('director.plan.cancel',{accountId,planId:d.id,confirmed:true}),'Plano cancelado.');
+    renderView();
+  },
   'analysis-run': async () => {
     const mode = $('#analysis-mode').value;
     const listingId = $('#analysis-listing').value.trim();

@@ -64,6 +64,8 @@ Source: "{#SourceRoot}\dist\local-agent\vision\lord-ocr\*"; DestDir: "{app}\loca
 Source: "{#SourceRoot}\dist\local-agent\package.json"; DestDir: "{app}\local-agent"; Flags: ignoreversion
 Source: "{#SourceRoot}\dist\local-agent\openseo-mcp.mjs"; DestDir: "{app}\local-agent"; Flags: ignoreversion
 Source: "{#SourceRoot}\dist\local-agent\third-party\open-seo\LICENSE"; DestDir: "{app}\local-agent\third-party\open-seo"; Flags: ignoreversion
+Source: "{#SourceRoot}\dist\local-agent\third-party\qwen\LICENSE"; DestDir: "{app}\local-agent\third-party\qwen"; Flags: ignoreversion
+Source: "{#SourceRoot}\dist\local-agent\third-party\qwen\NOTICE.md"; DestDir: "{app}\local-agent\third-party\qwen"; Flags: ignoreversion
 Source: "{#SourceRoot}\dist\local-agent\migrations\*.sql"; DestDir: "{app}\local-agent\migrations"; Flags: ignoreversion
 ; Host nativo
 Source: "{#SourceRoot}\dist\native-host\native-host.js"; DestDir: "{app}\native-host"; Flags: ignoreversion

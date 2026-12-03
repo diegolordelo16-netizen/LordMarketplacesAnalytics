@@ -149,6 +149,7 @@ export function bootstrap(options: BootstrapOptions = {}): Bootstrap {
   const capture = new CaptureService(db);
 
   const service = new LocalService({
+    dataDir,
     db,
     secrets,
     tasks,

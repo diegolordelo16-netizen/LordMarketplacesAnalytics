@@ -222,7 +222,7 @@ export class CaptureService {
             JSON.stringify(metrics),
             data.sourceClass,
             null,
-            JSON.stringify({...data.evidence,...(listing.funnelEvidence?{listingFunnelEvidence:listing.funnelEvidence}:{})}),
+            JSON.stringify({...data.evidence,receiptCaptureKey:data.captureKey??null,...(listing.funnelEvidence?{listingFunnelEvidence:listing.funnelEvidence}:{})}),
           );
         if (!inserted.changes) continue;
 

@@ -1,4 +1,5 @@
 import { captureIdentity } from './capture/receipt';
+import {directorScopeSchema,directorSetSchema,directorCreateSchema,directorPlanSchema,directorStepSchema,getDirectorPolicy,readDirectorPolicy,setDirectorPolicy,createDirectorPlan,listDirectorPlans,getDirectorPlan,executeDirectorStep,cancelDirectorPlan,directorDue,pauseDirectorDue} from './ai/director-plans';
 /**
  * Serviço local: registro de métodos IPC, autenticação/perfis, auditoria e ciclo de vida.
  * Exposto por Named Pipe no Windows (host nativo) e por HTTP local no painel do desktop.
@@ -10,6 +11,8 @@ import { googleReadTarget } from './connectors/google';
 import { parseTrendsCsv } from './connectors/trends';
 import { supportedId, providers, validateConfig, validateSecrets, boundedRequest, refreshAccess, readReport, verifyMarketplace, ProviderError, windowDays, type Secrets, type RequestFn } from './connectors/sync';
 import { seoResearchInput } from './connectors/openseo';
+import {readOfficialListingEvidence,type OfficialConnector,type OfficialCheck,type OfficialEvidence} from './connectors/director-official';
+import {readMlPaidPeriod,comparableMlPeriod,ML_PAID_PERIOD_BASIS} from './connectors/director-official-period';
 import { ExternalSeoWorkspace, correlateSeoListings } from './competitive/external-seo';
 import { customerInsights, compareCatalogText } from './competitive/customer-insights';
 import { recordContent, contentComparison } from './competitive/content-evidence';
@@ -30,6 +33,7 @@ import {
   type IpcRequest,
   type IpcResponse,
   type Permission,
+  type CaptureIngest,
   type ListingPeriodInput,
 } from '@mi/shared';
 import type { LocalDatabase } from './db/database';
@@ -39,6 +43,8 @@ import { SecretStore, hashPassword, sha256, verifyPassword } from './security/se
 import { DEFAULT_BUDGET, type GeminiClient } from './ai/gemini-client';
 import {renderVisionImage,visionLayoutSchema,validateVisionScreenshot} from './ai/vision-image';
 import {localOcrAvailable,localOmniAvailable,recognizeLocalPng,classifyLocalOcr} from './ai/local-ocr';
+import {runLocalQwen,qwenStatus,downloadQwenModels,qwenSupported} from './ai/local-qwen';
+import {consultDirectorQwen} from './ai/director-qwen-advisor';
 import {validateEvidence,evidencePrompt,compactSnapshots,feedbackSchema,type EvidenceSnapshot} from './ai/evidence-review';
 import {scoringSchema,benchmarkSchema,benchmarkQuality,syntheticCases,evidenceQuality,detailSchema,verifiedCorrection,comparisonAgreement} from './ai/reliability';
 import {adaptiveOpsSchema,evidenceConsensus,commercialLearning} from './ai/adaptive-operations';
@@ -54,6 +60,10 @@ import { listingSeoEvidence } from './ai/agent-evidence';
 import { revenueDrivers } from './growth/revenue-drivers';
 import { growthOpportunity } from './growth/growth-opportunity';
 import { financialOpportunity } from './growth/financial-opportunity';
+import {directorPriority} from './ai/director-priority';
+import {directorObservationSchema,compareDirectorObservations} from './ai/director-learning';
+import {crossCheckDirectorCapture,readDirectorReader,saveDirectorReader,invalidateDirectorReader} from './ai/director-evidence';
+import {collectionById,collectionAllowed,queueCollection,claimCollection,reviewCollection,captureKeyFor,collectionAnalysisInput,reconcileCollection,collectionFinishSchema,type CollectionRow} from './ai/director-collections';
 import { adsPolicySchema,adsPolicyKey,readAdsPolicy,hourlyBucketsSchema,hourlyStudy,adsIntelligence } from './growth/ads-intelligence';
 import { contentPolicySchema,contentPolicyKey,readContentPolicy,contentIntelligence } from './growth/content-intelligence';
 import { portfolioPolicySchema,portfolioKey,readPortfolio,portfolioMatrix } from './growth/portfolio-matrix';
@@ -108,6 +118,7 @@ function parseJsonObject(value: string | null | undefined): Record<string, unkno
 
 
 export interface ServiceDeps {
+  dataDir?: string;
   db: LocalDatabase;
   secrets: SecretStore;
   tasks: TaskScheduler;
@@ -119,6 +130,7 @@ export interface ServiceDeps {
 }
 
 export interface AuthContext {
+  sessionActive?:()=>boolean;
   userId: string;
   role: AccessRole;
   correlationId?: string;
@@ -132,6 +144,17 @@ type Handler = (payload: unknown, auth: AuthContext | null) => unknown | Promise
  * significa acesso livre: o dispatcher nega por padrão.
  */
 const METHOD_PERMISSION: Record<string, Permission> = {
+  'director.learning.observe': 'use_gemini_workspace',
+  'director.collection.claim': 'execute_task',
+  'director.collection.receipt': 'execute_task',
+  'director.collection.finish': 'execute_task',
+  'director.policy.get': 'view_reports',
+  'director.policy.set': 'use_gemini_workspace',
+  'director.plan.create': 'use_gemini_workspace',
+  'director.plan.list': 'view_reports',
+  'director.plan.get': 'view_reports',
+  'director.plan.step': 'use_gemini_workspace',
+  'director.plan.cancel': 'use_gemini_workspace',
   'control.emergency.get': 'view_reports',
   'control.emergency.set': 'execute_task',
   'control.user.get': 'manage_users',
@@ -204,6 +227,8 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'capture.accountSnapshots': 'view_reports',
   'capture.details':'view_reports',
   'capture.chartPoints':'view_reports',
+  'qwen.model.status': 'manage_accounts',
+  'qwen.model.download': 'manage_accounts',
   'capture.vision.get': 'execute_task',
   'capture.vision.set': 'manage_accounts',
   'capture.vision.lookup': 'execute_task',
@@ -849,6 +874,24 @@ export class LocalService {
           scheduleEvent('sync_schedule',schedule,runId,'QUEUED');
         });
         syncs += 1;
+      }
+      if(!this.readEmergency().paused){
+        for(const due of directorDue(db)){
+          if(this.readEmergency().paused)break;
+          try{
+            const owner=db.row<{role:AccessRole}>('SELECT role FROM users WHERE id=? AND is_active=1',due.user_id);
+            if(!owner||!scheduleOwnerAllowed(due.user_id,'use_gemini_workspace')){
+              pauseDirectorDue(db,due,'OWNER_REVOKED');continue;
+            }
+            const handler=this.handlers.get('director.plan.step');
+            if(!handler)throw Error('executor Director indisponível');
+            const result=handler({accountId:due.account_id,planId:due.id,stepId:due.step_id,confirmed:true},{userId:due.user_id,role:owner.role,technicalExecutor:'local_scheduler',correlationId:randomUUID()});
+            if(!result||result instanceof Promise)throw Error('executor local inválido');
+          }catch{
+            try{pauseDirectorDue(db,due,'LOCAL_STEP_FAILED');}catch{errors.push('Director: pausa sem confirmação de auditoria');}
+            errors.push('Director: etapa automática não concluída; revise o plano');
+          }
+        }
       }
       try{await this.externalSeo.processDue();}catch{errors.push('falha no ciclo SEO externo');}
       return { analyses, reports, syncs, errors };
@@ -1633,9 +1676,119 @@ export class LocalService {
       return { ok: true };
     });
 
-    this.register('capture.ingest', (payload, auth) => {
-      if ((payload as { captureKey?: unknown } | null)?.captureKey !== undefined) captureIngestSchema.parse(payload);
+    // Read official data before the SQLite transaction; no asynchronous writes inside it.
+    const officialInFlight=new Set<string>();
+    const readDirectorOfficial=async(data:CaptureIngest,auth:AuthContext|null):Promise<OfficialCheck|undefined>=>{
+      const p=data.directorEvidence;
+      if(!p||!data.captureKey||!auth||auth.technicalExecutor||auth.sessionActive?.()!==true)return;
+      const row=collectionById(db,p.jobId);
+      if(!row||row.status!=='CLAIMED'||row.account_id!==data.accountId||row.url!==data.url||!row.claimed_at||!directorCollectionAllowed(row,auth)||captureKeyFor(row,data.pageKind,data.filterSignature??'')!==data.captureKey)return;
+      if(!readDirectorPolicy(db,auth.userId,data.accountId).policy.officialApiEvidence)return;
+      if(db.row('SELECT 1 FROM capture_receipts WHERE account_id=? AND method=? AND capture_key=?',data.accountId,'capture.ingest',data.captureKey))return;
+      if(officialInFlight.has(row.id))throw Error('conciliação oficial em execução; aguarde o recibo');
+      const unavailable=(reason:string):OfficialCheck=>({state:'UNAVAILABLE',reason});
+      const rejected=(reason:string,scopeInvalid=false):OfficialCheck=>({state:'INCONCLUSIVE',reason,scopeInvalid});
+      if(!this.permitted(auth,'manage_connectors'))return unavailable('CONNECTOR_PERMISSION_MISSING');
+      const id=({mercado_livre:'mercado_livre_official_api',shopee:'shopee_official_api',amazon:'amazon_sp_api'} as Record<string,OfficialConnector>)[data.marketplace];
+      if(!id)return unavailable('CONNECTOR_UNSUPPORTED');
+      const cfgRow=db.row<{public_config_json:string;secret_namespace:string;updated_at:string;status:string;enabled:number}>('SELECT c.*,COALESCE(s.enabled,0) enabled FROM connector_runtime_config c LEFT JOIN connector_states s ON s.connector_id=c.connector_id WHERE c.connector_id=?',id);
+      if(!cfgRow||!cfgRow.enabled||cfgRow.status!=='CONECTADO')return unavailable('CONNECTOR_NOT_ENABLED');
+      const config=validateConfig(id,JSON.parse(cfgRow.public_config_json));
+      if(config.accountId!==data.accountId)return unavailable('CONNECTOR_BOUND_TO_OTHER_ACCOUNT');
+      const seller=db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?','seller_identity:'+data.accountId);
+      const officialSellerId=seller?parseJsonObject(seller.value_json).officialSellerId:null;
+      if(typeof officialSellerId!=='string'||!officialSellerId)return unavailable('SELLER_ID_NOT_OBSERVED');
+      if((id==='shopee_official_api'?config.shopId:config.sellerId)!==officialSellerId)return rejected('IDENTIDADE_DIVERGENTE',true);
+      const listing=collectionAnalysisInput(db,row);
+      const target=db.row<{external_id:string;sku_code:string|null}>('SELECT l.external_id,s.sku_code FROM listings l LEFT JOIN skus s ON s.id=l.sku_id AND s.account_id=l.account_id WHERE l.account_id=? AND l.id=?',data.accountId,listing.listingId);
+      if(!target)return rejected('LISTING_UNAVAILABLE',true);
+      const primary=data.listings.filter(x=>x.listingId===target.external_id),dom=p.rows.filter(x=>x.listingId===target.external_id);
+      if(data.sourceClass!=='A_PRIMARY_UI'||data.pageKind!=='seller_listings'||primary.length!==1||dom.length!==1||(primary[0]!.sku?.trim()||null)!==dom[0]!.sku||(target.sku_code!==null&&dom[0]!.sku!==target.sku_code)||p.accountId!==data.accountId||p.url!==data.url||p.filterSignature!==data.filterSignature||data.evidence?.filtersAndPeriod!==data.filterSignature||observedWindow(data.evidence??{})?.days!==listing.days)return rejected('DOM_SCOPE_UNVERIFIED',true);
+      const currentFields=(['price','originalPrice','stockAvailable'] as const).filter(k=>Object.hasOwn(primary[0]!,k));
+      const historyFields=(['orders','units','gmv'] as const).filter(k=>Object.hasOwn(primary[0]!,k));
+      const historyQualified=id==='mercado_livre_official_api'&&historyFields.some(k=>dom[0]!.fields[k]?.periodBasis===ML_PAID_PERIOD_BASIS);
+      const historyWindow=historyQualified?comparableMlPeriod(data.filterSignature):null;
+      if(!currentFields.length&&!historyQualified)return unavailable(historyFields.length?'HISTORICAL_BASIS_UNVERIFIED':'NO_SUPPORTED_PRIMARY_FIELD');
+      const captured=Date.parse(data.collectedAt),seen=Date.parse(p.observedAt),claim=Date.parse(row.claimed_at),deadline=captured+10000;
+      if(!Number.isFinite(captured)||!Number.isFinite(seen)||!Number.isFinite(claim)||captured<claim||seen<claim||captured>Date.now()+1000||seen>Date.now()+1000||Math.abs(seen-captured)>10000||Date.now()>=deadline||Date.parse(data.referenceAt)!==captured)return rejected('OFFICIAL_TIME_WINDOW_EXPIRED');
+      if(this.connectorBusy.has(id))return unavailable('CONNECTOR_BUSY');
+      const keys=['accessToken','refreshToken','clientId','clientSecret','partnerKey'] as const;
+      const secrets:Secrets=Object.fromEntries(keys.flatMap(k=>{const v=this.deps.secrets.get(cfgRow.secret_namespace+k);return v?[[k,v]]:[];}));
+      if(!secrets.accessToken)return unavailable('ACCESS_TOKEN_UNAVAILABLE');
+      const allowed=()=>{
+        const fresh=collectionById(db,row.id);
+        return auth.sessionActive?.()===true&&!!fresh&&fresh.status==='CLAIMED'&&directorCollectionAllowed(fresh,auth)&&this.permitted(auth,'manage_connectors')&&readDirectorPolicy(db,auth.userId,data.accountId).policy.officialApiEvidence===true&&!!db.row("SELECT c.connector_id FROM connector_runtime_config c JOIN connector_states s ON s.connector_id=c.connector_id AND s.enabled=1 WHERE c.connector_id=? AND c.updated_at=? AND c.public_config_json=? AND c.status='CONECTADO'",id,cfgRow.updated_at,cfgRow.public_config_json)&&keys.every(k=>this.deps.secrets.get(cfgRow.secret_namespace+k)===(secrets[k]??null))&&db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?','seller_identity:'+data.accountId)?.value_json===seller?.value_json;
+      };
+      this.connectorBusy.add(id);officialInFlight.add(row.id);
+      try{
+        if(!allowed())return rejected('AUTHORIZATION_REVOKED',true);
+        const reserved=db.transaction(()=>{
+          if(db.row("SELECT 1 FROM audit_log WHERE action='DIRECTOR_OFFICIAL_ATTEMPT' AND entity_id=?",row.id))return false;
+          this.audit(auth,'DIRECTOR_OFFICIAL_ATTEMPT','director_collection',row.id,'STARTED',undefined,{accountId:data.accountId,connector:id,captureKey:data.captureKey});
+          return true;
+        });
+        if(!reserved)return rejected('OFFICIAL_ATTEMPT_ALREADY_RESERVED');
+        let requests=0;
+        const request:RequestFn=async(url,init)=>{
+          if(!allowed())throw new ProviderError('AUTHORIZATION_REVOKED');
+          const remaining=deadline-Date.now();
+          if(remaining<=0)throw new ProviderError('OFFICIAL_TIME_WINDOW_EXPIRED');
+          db.transaction(()=>{
+            const cutoff=new Date(Date.now()-86400000).toISOString();
+            if((db.row<{n:number}>('SELECT COUNT(*) n FROM connector_request_log WHERE connector_id=? AND requested_at>=?',id,cutoff)?.n??0)>=30||requests>=(historyWindow?7:4))throw new ProviderError('LIMITE_LOCAL');
+            db.db.prepare('INSERT INTO connector_request_log(id,connector_id,requested_at,operation) VALUES(?,?,?,?)').run(randomUUID(),id,nowIso(),'DIRECTOR_READ');
+          });
+          requests++;
+          return boundedRequest(url,{...init,signal:AbortSignal.timeout(remaining)});
+        };
+        const identity={accountId:data.accountId,officialSellerId,listingId:target.external_id,sku:dom[0]!.sku};
+        const evidence:OfficialEvidence=currentFields.length?await readOfficialListingEvidence(id,config,secrets,{...identity,requestedFields:currentFields},request):{connector:id,accountId:data.accountId,listingId:target.external_id,sku:identity.sku,observedAt:nowIso(),fields:{}};
+        if(historyWindow){
+          try{
+            evidence.historical=await readMlPaidPeriod(config,secrets,{...identity,...historyWindow,basis:ML_PAID_PERIOD_BASIS},request);
+          }catch(error){
+            const reason=error instanceof ProviderError?error.status:'HISTORICAL_READ_FAILED';
+            if(['IDENTIDADE_DIVERGENTE','AUTHORIZATION_REVOKED','HTTP_401','HTTP_403','SKU_OU_VARIACAO_DIVERGENTE'].includes(reason))return rejected(reason,true);
+            evidence.historicalReason=reason;
+          }
+        }else if(historyFields.length)evidence.historicalReason=historyQualified?'HISTORICAL_WINDOW_UNVERIFIED':'HISTORICAL_BASIS_UNVERIFIED';
+        if(!allowed())return rejected('AUTHORIZATION_REVOKED',true);
+        if(Date.now()>deadline)return rejected('OFFICIAL_TIME_WINDOW_EXPIRED');
+        return {state:'OBSERVED',evidence};
+      }catch(error){
+        const reason=error instanceof ProviderError?error.status:'OFFICIAL_READ_FAILED';
+        return rejected(reason,['IDENTIDADE_DIVERGENTE','AUTHORIZATION_REVOKED','HTTP_401','HTTP_403'].includes(reason));
+      }finally{this.connectorBusy.delete(id);officialInFlight.delete(row.id);}
+    };
+    this.register('capture.ingest', async(payload, auth) => {
+      const parsed=captureIngestSchema.safeParse(payload);
+      if((payload as {captureKey?:unknown}|null)?.captureKey!==undefined&&!parsed.success)captureIngestSchema.parse(payload);
+      const official=parsed.success?await readDirectorOfficial(parsed.data,auth):undefined;
       return captureOnce('capture.ingest', payload, () => {
+      const input=captureIngestSchema.safeParse(payload);
+      if(input.success){
+        const data=input.data;
+        const claimed=data.captureKey?db.rows<CollectionRow>("SELECT * FROM director_collections WHERE account_id=? AND url=? AND status='CLAIMED'",data.accountId,data.url).find(row=>captureKeyFor(row,data.pageKind,data.filterSignature??'')===data.captureKey):undefined;
+        const director=data.directorEvidence?collectionById(db,data.directorEvidence.jobId):claimed;
+        if(data.directorEvidence||claimed){
+          if(!auth||auth.sessionActive?.()!==true||auth.technicalExecutor||!director||director.status!=='CLAIMED'||!directorCollectionAllowed(director,auth)||director.account_id!==data.accountId||director.url!==data.url||!director.claimed_at||!data.captureKey||captureKeyFor(director,data.pageKind,data.filterSignature??'')!==data.captureKey)throw Error('captura Director fora da sessão e do trabalho autorizado');
+          const request=collectionAnalysisInput(db,director);
+          const target=db.row<{external_id:string;sku_code:string|null}>('SELECT l.external_id,s.sku_code FROM listings l LEFT JOIN skus s ON s.id=l.sku_id AND s.account_id=l.account_id WHERE l.account_id=? AND l.id=?',data.accountId,request.listingId);
+          if(!target)throw Error('anúncio Director inexistente');
+          const result=crossCheckDirectorCapture(data,{jobId:director.id,accountId:director.account_id,listingId:target.external_id,sku:target.sku_code,claimedAt:director.claimed_at,windowValid:observedWindow(data.evidence??{})?.days===request.days},Date.now(),official);
+          this.audit(auth,'DIRECTOR_FIELD_CROSSCHECK','director_collection',director.id,result.listing?'OK':'INCONCLUSIVE',result.report.reason,{accountId:data.accountId,...result.report});
+          const p=data.directorEvidence,scope=p?.layoutHash?{userId:auth.userId,accountId:data.accountId,origin:new URL(data.url).origin,layoutHash:p.layoutHash}:null;
+          // A failed fresh check cannot strengthen a remembered rule.
+          if(scope&&p?.usedLearnedRule&&(!result.listing||Object.keys(result.report.inconclusive).length))invalidateDirectorReader(db,scope);
+          if(!result.listing)return {ok:true,listingsIngested:0,accountSnapshotsIngested:0,detailRowsIngested:0,chartPointsIngested:0,errors:[],directorStatus:'INCONCLUSIVE',directorReason:result.report.reason};
+          const verified=capture.ingest({...data,method:'director_structured_crosscheck',listings:[result.listing],details:[],chartPoints:[],accountMetrics:undefined,evidence:{...data.evidence,directorCrossCheck:JSON.stringify(result.report)}});
+          if(verified.ok&&verified.listingsIngested>0&&scope&&p&&p.readerProfile!=='BASELINE_DOM'&&visionPolicy(data.accountId).enabled&&Object.keys(result.report.inconclusive).length===0&&result.report.officialFields.every(field=>Object.hasOwn(p.rows.find(r=>r.listingId===target.external_id)?.fields??{},field))){
+            saveDirectorReader(db,scope,{profile:p.readerProfile,fields:result.report.confirmed,captureKey:data.captureKey,listingId:target.external_id,observedAt:p.observedAt});
+            this.audit(auth,'DIRECTOR_READER_VERIFIED','director_collection',director.id,'OK',undefined,{accountId:data.accountId,profile:p.readerProfile,layoutHash:p.layoutHash,fields:result.report.confirmed,usedLearnedRule:p.usedLearnedRule,captureKey:data.captureKey});
+          }
+          return {...verified,directorStatus:verified.ok?'CONFIRMED':'INCONCLUSIVE'};
+        }
+      }
       const result = capture.ingest(payload);
       this.audit(auth, 'CAPTURE_INGEST', 'listing_snapshot', null, result.ok ? 'OK' : 'PARTIAL', result.errors.join('; '));
       return result;
@@ -1702,7 +1855,7 @@ export class LocalService {
     const visionPolicyKey=(accountId:string)=>'lord_control:vision_web:'+JSON.stringify(accountId);
     const visionPolicy=(accountId:string)=>{
       const row=db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?',visionPolicyKey(accountId));
-      return row?z.object({revision:z.string().uuid(),enabled:z.boolean(),automatic:z.boolean().default(false),apiFallback:z.boolean().default(false),screenshotAutomatic:z.boolean().default(false)}).strict().parse(JSON.parse(row.value_json)):{revision:null,enabled:false,automatic:false,apiFallback:false,screenshotAutomatic:false};
+      return row?z.object({revision:z.string().uuid(),enabled:z.boolean(),automatic:z.boolean().default(false),apiFallback:z.boolean().default(false),screenshotAutomatic:z.boolean().default(false),localQwen:z.literal(true).optional()}).strict().parse(JSON.parse(row.value_json)):{revision:null,enabled:false,automatic:false,apiFallback:false,screenshotAutomatic:false,localQwen:undefined};
     };
     const visionContext=navigationContext.extend({layoutHash:z.string().regex(/^[a-f0-9]{64}$/),pageKind:z.enum(['seller_dashboard','seller_listings','seller_ads','seller_inventory','seller_orders','seller_questions','seller_reputation','seller_returns','seller_complaints'])});
     const visionDiagnosis=z.enum(['TABLE_LAYOUT_CHANGED','LABELS_CHANGED','CHART_ONLY','EMPTY_OR_LOADING','UNSUPPORTED_LAYOUT']);
@@ -1710,13 +1863,31 @@ export class LocalService {
     const localHints=new Map<string,{revision:string;at:number;diagnosis:'TABLE_LAYOUT_CHANGED'|'LABELS_CHANGED'}>();
     const localHint=(i:z.infer<typeof visionContext>)=>{const value=localHints.get(visionMemoryKey(i));return value&&Date.now()-value.at<120000&&value.revision===visionPolicy(i.accountId).revision?value:null;};
     const visionPrefix=(accountId:string)=>'lord_control:vision_memory:'+JSON.stringify([accountId]).slice(0,-1)+',';
+    const qwenAdmin=(auth:AuthContext|null):auth is AuthContext=>!!auth&&auth.sessionActive?.()===true&&!auth.technicalExecutor&&auth.role==='super_admin'&&this.permitted(auth,'manage_accounts')&&!!db.row("SELECT id FROM users WHERE id=? AND role='super_admin' AND is_active=1",auth.userId);
+    this.register('qwen.model.status',(payload,auth)=>{
+      z.object({}).strict().parse(payload??{});
+      if(!qwenAdmin(auth))throw Error('administrador necessário');
+      return qwenStatus(this.deps.dataDir);
+    });
+    this.register('qwen.model.download',(payload,auth)=>{
+      z.object({confirmed:z.literal(true)}).strict().parse(payload);
+      if(!qwenAdmin(auth)||this.readEmergency().paused)throw Error('download não autorizado');
+      if(!this.deps.dataDir||!qwenSupported())return {ok:false,state:'UNSUPPORTED'};
+      const status=qwenStatus(this.deps.dataDir);
+      if(status.state==='DOWNLOADING')return {ok:true,state:'DOWNLOADING'};
+      this.audit(auth,'QWEN_MODEL_DOWNLOAD','installation',null,'STARTED');
+      void downloadQwenModels(this.deps.dataDir,()=>qwenAdmin(auth)&&!this.readEmergency().paused)
+        .then(result=>this.audit(auth,'QWEN_MODEL_DOWNLOAD','installation',null,result.state==='READY'?'OK':'FAILED',result.state))
+        .catch(()=>{try{this.audit(auth,'QWEN_MODEL_DOWNLOAD','installation',null,'FAILED');}catch{/* service closed */}});
+      return {ok:true,state:'DOWNLOADING'};
+    });
     this.register('capture.vision.get',payload=>{const i=navigationContext.strict().parse(payload);navigationAccount(i);return visionPolicy(i.accountId);});
     this.register('capture.vision.set',(payload,auth)=>db.transaction(()=>{
       if(auth?.role!=='super_admin')throw Error('super_admin necessário');
-      const i=navigationContext.extend({expectedRevision:z.string().uuid().nullable(),enabled:z.boolean(),automatic:z.boolean().optional(),apiFallback:z.boolean().optional(),screenshotAutomatic:z.boolean().optional(),confirmed:z.literal(true)}).strict().parse(payload);
+      const i=navigationContext.extend({expectedRevision:z.string().uuid().nullable(),enabled:z.boolean(),automatic:z.boolean().optional(),apiFallback:z.boolean().optional(),screenshotAutomatic:z.boolean().optional(),localQwen:z.boolean().optional(),confirmed:z.literal(true)}).strict().parse(payload);
       navigationAccount(i);const before=visionPolicy(i.accountId);
       if(before.revision!==i.expectedRevision)throw Error('revisão alterada');
-      const after={revision:randomUUID(),enabled:i.enabled,automatic:i.enabled&&(i.automatic??before.automatic),apiFallback:i.enabled&&(i.apiFallback??before.apiFallback),screenshotAutomatic:i.enabled&&(i.screenshotAutomatic??before.screenshotAutomatic)};saveControlSetting(visionPolicyKey(i.accountId),after,auth.userId);
+      const after={revision:randomUUID(),enabled:i.enabled,automatic:i.enabled&&(i.automatic??before.automatic),apiFallback:i.enabled&&(i.apiFallback??before.apiFallback),screenshotAutomatic:i.enabled&&(i.screenshotAutomatic??before.screenshotAutomatic),...(i.enabled&&(i.localQwen??before.localQwen)?{localQwen:true as const}:{})};saveControlSetting(visionPolicyKey(i.accountId),after,auth.userId);
       // A prior geometry-only failure must not prevent the first real-image diagnosis.
       // Keep strategies already proven by a persisted capture.
       if(after.screenshotAutomatic&&!before.screenshotAutomatic){
@@ -1725,14 +1896,21 @@ export class LocalService {
       }
       controlRevision(auth,'CAPTURE_VISION_POLICY','account',i.accountId,before,after,i.accountId);return after;
     }));
-    this.register('capture.vision.lookup',payload=>{
-      const i=visionContext.strict().parse(payload);navigationAccount(i);
+    this.register('capture.vision.lookup',(payload,auth)=>{
+      const i=visionContext.extend({director:z.object({jobId:z.string().uuid(),url:z.string().url().max(2048),filterSignature:z.string().max(512)}).strict().optional()}).strict().parse(payload);navigationAccount(i);
+      if(i.director){
+        const row=collectionById(db,i.director.jobId);
+        if(!auth||auth.sessionActive?.()!==true||auth.technicalExecutor||!row||row.status!=='CLAIMED'||row.account_id!==i.accountId||row.url!==i.director.url||new URL(row.url).origin!==i.origin||i.pageKind!=='seller_listings'||!directorCollectionAllowed(row,auth))throw Error('consulta de memória Director não autorizada');
+        const policy=visionPolicy(i.accountId);
+        if(!policy.enabled||this.readEmergency().paused)return {enabled:false,diagnosis:null};
+        return {enabled:true,revision:policy.revision,localOcr:localOcrAvailable(),localOmni:localOmniAvailable(),localQwen:policy.localQwen===true,automatic:false,apiFallback:false,screenshotAutomatic:false,diagnosis:null,rule:null,directorRule:readDirectorReader(db,{userId:auth.userId,accountId:i.accountId,origin:i.origin,layoutHash:i.layoutHash})};
+      }
       if(!visionPolicy(i.accountId).enabled||this.readEmergency().paused)return {enabled:false,diagnosis:null};
       const row=db.row<{value_json:string;updated_at:string}>('SELECT value_json,updated_at FROM settings WHERE key=?',visionMemoryKey(i));
       const policy=visionPolicy(i.accountId),allowed=effectiveAiLimits(db,i.accountId).enabled;
       const fresh=row&&Date.now()-Date.parse(row.updated_at)<=30*86400000;
       const rule=db.row<{value_json:string;updated_at:string}>('SELECT value_json,updated_at FROM settings WHERE key=?','lord_control:vision_rule:'+visionMemoryKey(i));
-      return {enabled:true,revision:policy.revision,...(localOcrAvailable()?{localOcr:true}:{}),...(localOmniAvailable()?{localOmni:true}:{}),screenshotAutomatic:policy.screenshotAutomatic&&allowed,automatic:policy.automatic&&allowed,apiFallback:policy.apiFallback&&allowed,diagnosis:fresh?visionDiagnosis.parse(JSON.parse(row.value_json)):localHint(i)?.diagnosis??null,rule:fresh&&rule&&Date.now()-Date.parse(rule.updated_at)<=30*86400000?z.enum(['EXPLICIT_LISTING_TABLE','RETRY_DOM','SEMANTIC_TABLE','SEMANTIC_GRID']).parse(JSON.parse(rule.value_json)):null};
+      return {enabled:true,revision:policy.revision,...(policy.localQwen===true?{localQwen:true}:{}),...(localOcrAvailable()?{localOcr:true}:{}),...(localOmniAvailable()?{localOmni:true}:{}),screenshotAutomatic:policy.screenshotAutomatic&&allowed,automatic:policy.automatic&&allowed,apiFallback:policy.apiFallback&&allowed,diagnosis:fresh?visionDiagnosis.parse(JSON.parse(row.value_json)):localHint(i)?.diagnosis??null,rule:fresh&&rule&&Date.now()-Date.parse(rule.updated_at)<=30*86400000?z.enum(['EXPLICIT_LISTING_TABLE','RETRY_DOM','SEMANTIC_TABLE','SEMANTIC_GRID']).parse(JSON.parse(rule.value_json)):null};
     });
     const rememberVisionDiagnosis=(i:z.infer<typeof visionContext>&{diagnosis:z.infer<typeof visionDiagnosis>;source:string},auth:AuthContext)=>{
       const key=visionMemoryKey(i),prefix=visionPrefix(i.accountId);
@@ -1758,22 +1936,32 @@ export class LocalService {
     }));
     this.register('capture.vision.local',async(payload,auth)=>{
       if(!auth)throw Error('usuário autenticado necessário');
-      const i=visionContext.extend({screenshotPng:z.string().max(1_400_000),expectedRevision:z.string().uuid()}).strict().parse(payload);
+      const i=visionContext.extend({screenshotPng:z.string().max(1_400_000),expectedRevision:z.string().uuid(),director:z.object({jobId:z.string().uuid(),url:z.string().url().max(2048),filterSignature:z.string().max(512)}).strict().optional()}).strict().parse(payload);
       navigationAccount(i);
-      const allowed=()=>{const p=visionPolicy(i.accountId);return p.enabled&&p.revision===i.expectedRevision&&!this.readEmergency().paused&&this.permitted(auth,'execute_task');};
+      const directorAllowed=()=>{if(!i.director)return true;const row=collectionById(db,i.director.jobId);return auth.sessionActive?.()===true&&!auth.technicalExecutor&&!!row&&row.status==='CLAIMED'&&row.account_id===i.accountId&&row.url===i.director.url&&new URL(row.url).origin===i.origin&&directorCollectionAllowed(row,auth);};
+      const allowed=()=>{const p=visionPolicy(i.accountId);return p.enabled&&p.revision===i.expectedRevision&&!this.readEmergency().paused&&this.permitted(auth,'execute_task')&&directorAllowed();};
       if(!allowed())throw Error('OCR local não autorizado');
       if(!localOcrAvailable())return {ok:false,error:'LOCAL_OCR_UNAVAILABLE'};
       const recognized=await recognizeLocalPng(i.screenshotPng,localOmniAvailable());
       navigationAccount(i);
       if(!allowed())throw Error('autorização revogada durante OCR');
       const summary=classifyLocalOcr(recognized);
+      // Director consultation is never a recovery diagnosis, navigation command, or capture receipt.
+      const qwenPackage=qwenStatus(this.deps.dataDir);
+      const advisor=i.director?await consultDirectorQwen({ocr:recognized,pageKind:i.pageKind,enabled:visionPolicy(i.accountId).localQwen===true,available:qwenPackage.supported&&qwenPackage.runtime&&qwenPackage.filesPresent,allowed,reserve:()=>db.transaction(()=>{
+        if(!allowed()||db.row("SELECT 1 FROM audit_log WHERE action='DIRECTOR_QWEN_ATTEMPT' AND entity_id=?",i.director!.jobId))return false;
+        this.audit(auth,'DIRECTOR_QWEN_ATTEMPT','director_collection',i.director!.jobId,'STARTED',undefined,{accountId:i.accountId,layoutHash:i.layoutHash,advisoryOnly:true});
+        return true;
+      }),infer:runLocalQwen,dataDir:this.deps.dataDir}):null;
+      if(!allowed())throw Error('autorização revogada durante consulta local');
+      if(advisor)this.audit(auth,'DIRECTOR_QWEN_ADVICE','director_collection',i.director!.jobId,'OK',undefined,{accountId:i.accountId,layoutHash:i.layoutHash,...advisor});
       // Raw images/text are not persisted or sent externally. Only a bounded provisional hint.
       if(summary.candidate&&i.pageKind==='seller_listings'){
         if(localHints.size>=64){const oldest=localHints.keys().next().value;if(oldest!==undefined)localHints.delete(oldest);}
         localHints.set(visionMemoryKey(i),{revision:i.expectedRevision,at:Date.now(),diagnosis:summary.candidate});
       }
       this.audit(auth,'CAPTURE_LOCAL_OCR','account',i.accountId,'OK');
-      return {ok:true,engine:recognized.engine,elapsedMs:recognized.elapsedMs,lineCount:summary.lineCount,detectorStatus:recognized.detectorStatus??'UNAVAILABLE',regions:recognized.detectorStatus==='OK'?recognized.regions??[]:[],diagnosis:i.pageKind==='seller_listings'?summary.candidate:null};
+      return {ok:true,engine:recognized.engine,elapsedMs:recognized.elapsedMs,lineCount:summary.lineCount,detectorStatus:recognized.detectorStatus??'UNAVAILABLE',regions:recognized.detectorStatus==='OK'?recognized.regions??[]:[],diagnosis:i.pageKind==='seller_listings'?summary.candidate:null,...(advisor?{directorAdvice:advisor}:{})};
     });
     this.register('capture.vision.api',async(payload,auth)=>{
       if(!auth)throw Error('usuário autenticado necessário');
@@ -1853,6 +2041,8 @@ export class LocalService {
       if(!auth||auth.technicalExecutor)throw Error('sessão de usuário necessária');
       const i=z.object({jobId:z.string().uuid(),ownerId:z.string().max(200).optional(),event:z.enum(['START','STATUS','CHECK','OPEN','INSPECT','PLAN_WEB','PLAN_API','PLAN_LOCAL','PLAN_UNKNOWN','DISCLOSURE','CAPTURE','CAPTURE_PENDING','UNKNOWN','BLOCKED','PAUSED','RESUME','STOP','COMPLETE','RETRY','SITE_GRANT','SITE_REVOKE']),origin:z.string().url().max(253).optional(),count:z.number().int().min(0).max(500).optional()}).strict().parse(payload);
       if(i.ownerId&&i.ownerId!==auth.userId)throw Error('responsável pela navegação mudou');
+      const directorJob=collectionById(db,i.jobId);
+      if(directorJob&&!['STATUS','STOP','PAUSED'].includes(i.event)&&(!directorCollectionAllowed(directorJob,auth)||(i.origin&&i.origin!==new URL(directorJob.url).origin)||(directorJob.status!=='CLAIMED'&&!((directorJob.status==='RECONCILED'||directorJob.status==='REVIEW'&&directorJob.reason==='NO_MATCHING_LISTING_WINDOW')&&['CHECK','CAPTURE','COMPLETE'].includes(i.event)))))throw Error('coleta Director revogada ou encerrada');
       if(i.origin){const u=new URL(i.origin);if(u.protocol!=='https:'||u.origin!==i.origin||u.port||u.username||u.password)throw Error('origem HTTPS exata necessária');}
       if(this.readEmergency().paused&&!['STATUS','STOP','PAUSED','SITE_REVOKE'].includes(i.event))throw Error('parada de emergência ativa');
       this.audit(auth,'BROWSER_AGENT_'+i.event,'browser_agent',i.jobId,'OK',undefined,{origin:i.origin??null,count:i.count??null});
@@ -6153,7 +6343,7 @@ export class LocalService {
     });
 
     // ------------------------------------------------------------ agentes
-    this.register('analysis.run', (payload, auth) => db.transaction(() => {
+    const runObservedAnalysis=(payload:unknown,auth:AuthContext|null,forDirector=false)=>db.transaction(() => {
       const i = z.object({ mode: z.enum(['RAPIDA','PADRAO','FORENSE','360']), accountId: z.string().optional(), listingId: z.string().optional(), catalogProductId: z.string().optional(), days: z.number().int().min(1).max(365).default(30),agents:z.array(z.enum(AGENT_KEYS)).min(1).max(14).optional(),offset:z.number().int().min(0).max(1000000).default(0),limit:z.number().int().min(1).max(300).optional() }).refine((value) => !(value.listingId && value.catalogProductId), 'selecione anúncio ou produto, não ambos').parse(payload);
       if(i.accountId&&!db.row('SELECT id FROM accounts WHERE id=? AND is_active=1',i.accountId))throw Error('conta ativa não encontrada');
       const selected: AgentKey[] = i.agents?[...new Set(i.agents)]:i.mode === 'RAPIDA' ? ['finance','inventory','ads','conversion_cro'] : i.mode === 'PADRAO' ? ['seo_demand','ads','competition','conversion_cro','finance','inventory','content_postpurchase','pricing_offer'] : [...AGENT_KEYS];
@@ -6201,8 +6391,9 @@ export class LocalService {
         for(const key of available){const runId=randomUUID();reserveOperation(auth,{...scope,agentKey:key},'AGENT',0,runId,operationalRules);runIds.set(key,runId);}
         const recs = runAgents(available, ctx);
         let cachedLearning=learningCache.get(listing.account_id);
-        if(!cachedLearning){const report=observedLearning(db,listing.account_id,readLearningPolicy(db,listing.account_id).policy);cachedLearning={report,observed:new Map(report.groups.map(g=>[g.key,g]))};learningCache.set(listing.account_id,cachedLearning);}
+        if(!cachedLearning){const report=observedLearning(db,listing.account_id,readLearningPolicy(db,listing.account_id).policy,new Date(),forDirector);cachedLearning={report,observed:new Map(report.groups.map(g=>[g.key,g]))};learningCache.set(listing.account_id,cachedLearning);}
         const {report:learning,observed}=cachedLearning;
+        const recommendationRefs:Array<{id:string;agentKey:AgentKey;action:string}>=[];
         for(const rec of recs){
           const history=observed.get(learningActionKey(rec.agentKey,rec.actionProposed));
           if(history&&history.status!=='INSUFFICIENT'){
@@ -6212,7 +6403,7 @@ export class LocalService {
           }
           const actionKey=createHash('sha256').update(rec.actionProposed).digest('hex');
           const learned=db.row<{id:string;uses:number;success_rate:number|null}>('SELECT id,uses,success_rate FROM validated_playbooks WHERE account_id=? AND agent_key=? AND action_key=? AND observation_status=?',listing.account_id,rec.agentKey,actionKey,'OBSERVED_PATTERN');
-          if(learned&&learned.uses>=3&&learned.success_rate!==null&&learned.success_rate>=0.75){rec.evidence.push({label:'Playbook observacional desta loja',value:JSON.stringify({id:learned.id,attempts:learned.uses,successRate:learned.success_rate}),sourceClass:'F_USER_INPUT'});rec.facts.push('Há resultados registrados para a mesma estratégia nesta loja; isso não demonstra causalidade nem autoriza execução automática.');}
+          if(!forDirector&&learned&&learned.uses>=3&&learned.success_rate!==null&&learned.success_rate>=0.75){rec.evidence.push({label:'Playbook observacional desta loja',value:JSON.stringify({id:learned.id,attempts:learned.uses,successRate:learned.success_rate}),sourceClass:'F_USER_INPUT'});rec.facts.push('Há resultados registrados para a mesma estratégia nesta loja; isso não demonstra causalidade nem autoriza execução automática.');}
 if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...e,sourceClass:String(profit!.source_class??'F_USER_INPUT')}));}rec.impactRange=null;}
         const summary = synthesize(recs, ctx);
         if(learning.status==='LIMIT_EXCEEDED')summary.notes.push('Aprendizado observacional não aplicado: excesso de registros na janela; reduza o período.');
@@ -6225,14 +6416,103 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
         for (const rec of recs) {
           const runId = runIds.get(rec.agentKey);
           if (!runId) continue;
+          const recommendationId=randomUUID();
+          if(forDirector)recommendationRefs.push({id:recommendationId,agentKey:rec.agentKey,action:rec.actionProposed});
           db.db.prepare(`INSERT INTO agent_recommendations (id,agent_run_id,account_id,listing_id,diagnosis,evidence_json,window,facts_json,hypotheses_json,confidence,missing_data_json,impact_range_json,risk,guardrail_metric,action_proposed,alternative,requires_approval,required_permission,verification_criteria,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-            .run(randomUUID(), runId, listing.account_id, listing.id, rec.diagnosis, JSON.stringify(rec.evidence), rec.window, JSON.stringify(rec.facts), JSON.stringify(rec.hypotheses), rec.confidence, JSON.stringify(rec.missingData), rec.impactRange ? JSON.stringify(rec.impactRange) : null, rec.risk, rec.guardrailMetric, rec.actionProposed, rec.alternative, rec.requiresApproval ? 1 : 0, rec.requiredPermission, rec.verificationCriteria, 'PROPOSTA', nowIso());
+            .run(recommendationId, runId, listing.account_id, listing.id, rec.diagnosis, JSON.stringify(rec.evidence), rec.window, JSON.stringify(rec.facts), JSON.stringify(rec.hypotheses), rec.confidence, JSON.stringify(rec.missingData), rec.impactRange ? JSON.stringify(rec.impactRange) : null, rec.risk, rec.guardrailMetric, rec.actionProposed, rec.alternative, rec.requiresApproval ? 1 : 0, rec.requiredPermission, rec.verificationCriteria, 'PROPOSTA', nowIso());
         }
-        return { listingId:listing.id,accountId:listing.account_id,marketplace:listing.marketplace,missingData:missing,recommendationCount:recs.length,recommendations:recs,disabledAgents:selected.filter(key=>!available.includes(key)),director:summary,contextEvidence:{snapshotId:verified?snapshot?.id??null:null,capturedAt:snapshot?.captured_at??null,windowVerified:verified,period:{start,end},realizedProfitId:validProfit?profit?.id??null:null,marginPct:margin,returnReasonGroups:reasons.length,externalSeo} };
+        const priority=forDirector?directorPriority({context:ctx,snapshotId:verified?snapshot?.id??null:null,capturedAt:snapshot?.captured_at??null,windowVerified:verified,records,observedRevenue:{gmv:p?.revenue_profit.gmv??null,netRevenue:p?.revenue_profit.netRevenue??null},summary}):null;
+        let directorRouting:unknown=null;
+        if(priority&&auth){
+          const goal=priority.tier==='PROTECT_STOCK'?'STOCK':priority.tier==='PROTECT_MARGIN'||priority.tier==='RECONCILE_FINANCE'?'SALES':'LISTINGS';
+          const routes=experiences(listing.account_id,auth.userId).filter(m=>m.accountId===listing.account_id&&m.goal===goal);
+          const visual=visionPolicy(listing.account_id),ai=effectiveAiLimits(db,listing.account_id);
+          const canNavigate=this.permitted(auth,'execute_task')&&!this.readEmergency().paused;
+          directorRouting={goal,requiresEvidence:priority.tier==='COLLECT_EVIDENCE'||priority.tier==='RECONCILE_FINANCE',verifiedRouteCount:routes.length,latestReceiptAt:routes.map(r=>r.receiptAt).sort().at(-1)??null,dom:canNavigate?'EXISTING_BROWSER_AGENT':'NOT_AUTHORIZED',ocr:canNavigate&&visual.enabled&&localOcrAvailable()?'AVAILABLE':'UNAVAILABLE_OR_DISABLED',onnx:canNavigate&&visual.enabled&&localOmniAvailable()?'AVAILABLE':'UNAVAILABLE_OR_DISABLED',geminiWeb:canNavigate&&visual.enabled&&visual.automatic&&ai.enabled?'POLICY_PERMITS':'DISABLED',apiFallback:canNavigate&&visual.enabled&&visual.apiFallback&&ai.enabled&&gemini.hasKey()?'POLICY_PERMITS':'DISABLED_OR_NO_KEY',next:'AUTHORIZED_EXTENSION_HANDOFF',externalCallsMade:0,learning:{status:learning.status,causalProof:false,appliedGroups:recs.filter(r=>observed.get(learningActionKey(r.agentKey,r.actionProposed))?.status==='CAUTION').length}};
+        }
+        return { listingId:listing.id,accountId:listing.account_id,marketplace:listing.marketplace,missingData:missing,recommendationCount:recs.length,recommendations:recs,disabledAgents:selected.filter(key=>!available.includes(key)),director:summary,...(forDirector?{directorPriority:priority,directorRouting,recommendationRefs}:{}),contextEvidence:{snapshotId:verified?snapshot?.id??null:null,capturedAt:snapshot?.captured_at??null,windowVerified:verified,period:{start,end},realizedProfitId:validProfit?profit?.id??null:null,marginPct:margin,returnReasonGroups:reasons.length,externalSeo} };
       });
       this.audit(auth, 'ANALYSIS_RUN', 'analysis', null, 'OK', `${i.mode}: ${analyses.length} anúncios`);
       return { ok: true, mode: i.mode, scope: i.catalogProductId ? 'catalog_product' : i.listingId ? 'listing' : i.accountId ? 'account' : 'all_accounts', catalogProductId: i.catalogProductId ?? null, agents: selected, listingCount: analyses.length, totalMatched: listingRows.length, truncated, limit: requestedLimit,offset,nextOffset:truncated?offset+targets.length:null,analyses };
+    });
+    this.register('analysis.run',runObservedAnalysis);
+    const directorCollectionAllowed=(row:CollectionRow,auth:AuthContext)=>row.user_id===auth.userId&&!this.readEmergency().paused&&this.permitted(auth,'execute_task')&&this.permitted(auth,'use_gemini_workspace')&&collectionAllowed(db,row);
+    const directorActor=(auth:AuthContext|null)=>{
+      if(!auth||auth.technicalExecutor)throw Error('sessão de usuário necessária');
+      return auth;
+    };
+    this.register('director.policy.get',(payload,auth)=>getDirectorPolicy(db,directorActor(auth),directorScopeSchema.parse(payload).accountId));
+    this.register('director.policy.set',(payload,auth)=>{const actor=directorActor(auth),i=directorSetSchema.parse(payload);if(i.policy.officialApiEvidence&&!this.permitted(actor,'manage_connectors'))throw Error('permissão de conectores necessária para leitura oficial');return setDirectorPolicy(db,actor,i);});
+    this.register('director.plan.create',(payload,auth)=>createDirectorPlan(db,directorActor(auth),directorCreateSchema.parse(payload)));
+    this.register('director.plan.list',(payload,auth)=>listDirectorPlans(db,directorActor(auth),directorScopeSchema.parse(payload).accountId));
+    this.register('director.plan.get',(payload,auth)=>getDirectorPlan(db,directorActor(auth),directorPlanSchema.parse(payload)));
+    this.register('director.plan.step',(payload,auth)=>{
+      const actor=auth?.technicalExecutor==='local_scheduler'?auth:directorActor(auth);
+      const input=directorStepSchema.parse(payload);
+      return db.transaction(()=>{
+      const executed=executeDirectorStep(db,actor,input,request=>{
+        if(this.readEmergency().paused||!this.permitted(actor,'use_gemini_workspace'))throw Error('execução suspensa ou revogada');
+        const records=scopeRecords(db),scope=resolveOperationScope(request.accountId,request.listingId);
+        if(request.agents.some(agentKey=>effectiveScope(records,{...scope,agentKey}).rule.denied.includes('AGENT')))throw Error('especialista bloqueado pela política vigente');
+        return runObservedAnalysis({mode:'360',...request},actor,true);
+      });
+      if(!executed.replayed&&this.permitted(actor,'execute_task')){
+        const step=executed.plan.steps.find(x=>x.id===input.stepId);
+        const result=step?.result as {analyses?:Array<{directorPriority?:{tier:string}}> }|undefined;
+        if(result?.analyses?.[0]?.directorPriority?.tier==='COLLECT_EVIDENCE'){
+          const route=experiences(input.accountId,actor.userId).filter(m=>m.goal==='LISTINGS'&&m.accountId===input.accountId).sort((a,b)=>b.lastAt-a.lastAt).find(m=>{try{const u=new URL(m.url);navigationAccount({accountId:input.accountId,origin:u.origin});return u.protocol==='https:'&&!u.username&&!u.password&&!!db.row('SELECT 1 FROM navigation_memory WHERE account_id=? AND origin=? AND route=? AND page_kind=?',input.accountId,u.origin,u.pathname,'seller_listings');}catch{return false;}});
+          if(route)queueCollection(db,actor.userId,input.accountId,input.planId,input.stepId,route.url,executed.plan.policyRevision);
+        }
+      }
+      return {...executed,plan:getDirectorPlan(db,actor,{accountId:input.accountId,planId:input.planId})};
+      });
+    });
+    this.register('director.collection.claim',(payload,auth)=>{z.object({}).strict().parse(payload);const actor=directorActor(auth);return claimCollection(db,actor,row=>directorCollectionAllowed(row,actor));});
+    this.register('director.collection.finish',(payload,auth)=>db.transaction(()=>{const actor=directorActor(auth),i=collectionFinishSchema.parse(payload),row=collectionById(db,i.jobId);if(!row||row.user_id!==actor.userId)throw Error('coleta não pertence ao usuário');reviewCollection(db,actor,row,i.status);return {ok:true,status:collectionById(db,i.jobId)!.status};}));
+    this.register('director.collection.receipt',(payload,auth)=>db.transaction(()=>{
+      const actor=directorActor(auth),i=receiptContext.extend({jobId:z.string().uuid(),pageKind:z.literal('seller_listings')}).strict().parse(payload);
+      const row=collectionById(db,i.jobId);
+      if(!row||row.user_id!==actor.userId||row.account_id!==i.accountId||row.url!==i.url||captureKeyFor(row,i.pageKind,i.filterSignature)!==i.captureKey)throw Error('recibo fora do trabalho Director');
+      if((row.status==='RECONCILED'||row.status==='REVIEW'&&row.reason==='NO_MATCHING_LISTING_WINDOW')&&row.capture_key===i.captureKey)return {ok:true,replayed:true,status:row.status};
+      if(row.status!=='CLAIMED'||!directorCollectionAllowed(row,actor)||!row.claimed_at||Date.now()-Date.parse(row.claimed_at)>30*60000)throw Error('coleta não autorizada ou expirada');
+      const receipts=receiptStatus(i);
+      if(!i.methods.includes('capture.ingest')||receipts.some(x=>!x.confirmed||!x.at||x.at<row.claimed_at!))throw Error('recibos novos e completos necessários');
+      const request=collectionAnalysisInput(db,row);
+      const snapshot=db.row<{id:string;captured_at:string;source_class:string;evidence_json:string}>("SELECT id,captured_at,source_class,evidence_json FROM listing_snapshots WHERE account_id=? AND listing_id=? ORDER BY captured_at DESC,id DESC LIMIT 1",i.accountId,request.listingId);
+      const evidence=snapshot?parseJsonObject(snapshot.evidence_json):{};
+      if(!snapshot||snapshot.source_class!=='A_PRIMARY_UI'||snapshot.captured_at<row.claimed_at||evidence.receiptCaptureKey!==i.captureKey||observedWindow(evidence)?.days!==request.days){db.db.prepare('UPDATE director_collections SET capture_key=? WHERE id=?').run(i.captureKey,row.id);reviewCollection(db,actor,row,'NO_MATCHING_LISTING_WINDOW');return {ok:true,status:'REVIEW'};}
+      const rules=scopeRecords(db),scope=resolveOperationScope(request.accountId,request.listingId);
+      if(request.agents.some(agentKey=>effectiveScope(rules,{...scope,agentKey}).rule.denied.includes('AGENT')))throw Error('especialista bloqueado');
+      const result=runObservedAnalysis({mode:'360',...request},actor,true);
+      if(!result.ok||result.listingCount!==1)throw Error('reanálise não confirmada');
+      reconcileCollection(db,actor,row,i.captureKey,snapshot.id,result);
+      return {ok:true,status:'RECONCILED',replayed:false};
     }));
+    this.register('director.learning.observe',(payload,auth)=>db.transaction(()=>{
+      const actor=directorActor(auth),i=directorObservationSchema.parse(payload);
+      const plan=getDirectorPlan(db,actor,{accountId:i.accountId,planId:i.planId});
+      if(!getDirectorPolicy(db,actor,i.accountId).policy.enabled)throw Error('Director desativado');
+      type RefResult={analyses?:Array<{listingId:string;recommendationRefs?:Array<{id:string}>;contextEvidence?:{snapshotId:string|null}}>};
+      const results=[...plan.steps.map(x=>x.result),...plan.collections.map(x=>x.result)].flatMap(result=>(result as RefResult|undefined)?.analyses??[]);
+      const matching=results.find(x=>x.recommendationRefs?.some(r=>r.id===i.recommendationId));
+      if(!matching||matching.contextEvidence?.snapshotId!==i.beforeSnapshotId)throw Error('recomendação e baseline não pertencem ao recibo deste plano');
+      const rec=db.row<{listing_id:string;created_at:string;agent_key:string;action_proposed:string}>('SELECT r.listing_id,r.created_at,a.agent_key,r.action_proposed FROM agent_recommendations r JOIN agent_runs a ON a.id=r.agent_run_id WHERE r.id=? AND r.account_id=?',i.recommendationId,i.accountId);
+      if(!rec||rec.listing_id!==matching.listingId)throw Error('recomendação fora do anúncio');
+      const policy=readLearningPolicy(db,i.accountId).policy;
+      if(!policy.enabled||!policy.sources.includes('A_PRIMARY_UI'))throw Error('política de aprendizado não permite observação primária');
+      const prior=db.row<{id:string;user_id:string;account_id:string;plan_id:string;before_snapshot_id:string;after_snapshot_id:string;metric:string;applied_at:string}>('SELECT * FROM director_verified_outcomes WHERE recommendation_id=?',i.recommendationId);
+      if(prior){if(prior.user_id!==actor.userId||prior.account_id!==i.accountId||prior.plan_id!==i.planId||prior.before_snapshot_id!==i.beforeSnapshotId||prior.after_snapshot_id!==i.afterSnapshotId||prior.metric!==i.metric||prior.applied_at!==i.appliedAt)throw Error('observação já registrada com outro contexto');return {ok:true,id:prior.id,replayed:true,causalProof:false};}
+      const observation=compareDirectorObservations(db,i,rec.listing_id,rec.created_at,observedWindow,policy.minSampleSize);
+      const handler=this.handlers.get('agent.feedback');
+      if(!handler)throw Error('motor de aprendizado indisponível');
+      const result=handler({recommendationId:i.recommendationId,decision:observation.improved?'IMPLEMENTADO':'FALHOU',reason:'Observação Director conciliada por snapshots; implementação declarada pelo usuário, sem causalidade.',outcome:{success:observation.improved,measuredAt:observation.measuredAt,baseline:{[i.metric]:observation.baseline},after:{[i.metric]:observation.observed},sampleSize:observation.sample,source:observation.source}},actor);
+      if(!result||typeof result!=='object'||result instanceof Promise||!('ok' in result)||result.ok!==true||!('feedbackId' in result)||typeof result.feedbackId!=='string')throw Error('feedback não confirmado');
+      const id=randomUUID();
+      db.db.prepare('INSERT INTO director_verified_outcomes(id,recommendation_id,feedback_id,user_id,account_id,listing_id,plan_id,before_snapshot_id,after_snapshot_id,action_key,applied_at,metric,baseline_value,after_value,sample_size,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(id,i.recommendationId,result.feedbackId,actor.userId,i.accountId,rec.listing_id,i.planId,i.beforeSnapshotId,i.afterSnapshotId,learningActionKey(rec.agent_key,rec.action_proposed),i.appliedAt,i.metric,observation.baseline,observation.observed,observation.sample,nowIso());
+      this.audit(actor,'DIRECTOR_OBSERVATION','director',id,'OK',undefined,{accountId:i.accountId,planId:i.planId,recommendationId:i.recommendationId,causalProof:false});
+      return {ok:true,id,replayed:false,observation,causalProof:false};
+    }));
+    this.register('director.plan.cancel',(payload,auth)=>cancelDirectorPlan(db,directorActor(auth),directorPlanSchema.extend({confirmed:z.literal(true)}).strict().parse(payload)));
 
     this.register('agent.run', (payload, auth) => {
       const schema = z.object({
@@ -6941,7 +7221,7 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
     let resolved:AuthContext|null;
     try{resolved=req.token?this.resolveSession(req.token):null;}catch{return {id:req.id,ok:false,protocolVersion:1,error:{code:'AUTH_UNAVAILABLE',message:'autenticação indisponível; comando não executado'}};}
     const correlation=randomUUID();
-    const auth=resolved?{...resolved,correlationId:correlation}:null;
+    const auth=resolved?{...resolved,correlationId:correlation,sessionActive:()=>{const current=req.token?this.resolveSession(req.token):null;return current?.userId===resolved.userId&&current?.role===resolved.role;}}:null;
     // Scope is only a requested account, verified to exist; actor comes solely from the authenticated session.
     const rawScope=req.payload&&typeof req.payload==='object'?(req.payload as Record<string,unknown>).accountId:null;
     let accountId:string|null=null;

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import vm from 'node:vm';
+import * as ts from 'typescript';
 
 const root = join(__dirname, '..', '..', '..');
 const ext = join(root, 'packages', 'extension');
@@ -631,14 +632,31 @@ describe('extensão: o worker executa de verdade', () => {
         if (n) declared.add(n);
       }
     }
-    const used = new Set<string>();
-    for (const m of code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').matchAll(/(?<![.\w$])([a-z][\w$]{3,})\s*\(/g)) used.add(m[1]);
+    // Parse actual calls, not words followed by parentheses inside UI labels,
+    // comments or regular expressions. Template interpolations remain executable.
+    const collectCalls = (source: string) => {
+      const parsed = ts.createSourceFile('service-worker.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+      const used = new Set<string>();
+      const visit = (node: ts.Node) => {
+        if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && /^[a-z][\w$]{3,}$/.test(node.expression.text)) {
+          used.add(node.expression.text);
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(parsed);
+      return used;
+    };
+    expect([...collectCalls("const label = 'confirmacao (brasilia)'; // comentario (texto)\nmissingFunction();")]).toEqual(['missingFunction']);
+    expect([...collectCalls('`texto ${interpolatedCall()}`')]).toEqual(['interpolatedCall']);
+    const used = collectCalls(code);
     const builtins = new Set([
       'console', 'fetch', 'setTimeout', 'setInterval', 'clearTimeout', 'clearInterval',
       'parseInt', 'parseFloat', 'isNaN', 'isFinite', 'encodeURIComponent', 'decodeURIComponent',
       'structuredClone', 'queueMicrotask', 'getComputedStyle',
+      // Web Worker globals used for decoding and encoding screenshots.
+      'atob', 'btoa', 'createImageBitmap',
     ]);
-    // palavras que o regex pega dentro de comentários/strings em português
+    // Legacy exemptions retained for callbacks and other existing identifiers.
     const noise = new Set([
       'nativo', 'local', 'fixa', 'ocioso', 'onInstalled', 'reject', 'resolve', 'vel', 'gina',
       'barato', 'conta', 'processada', 'sendResponse', 'async', 'catch', 'while', 'void',
@@ -1250,7 +1268,7 @@ it('não confunde identificadores de produtos ou números sem rótulo com ID da 
 
 it('fallback API não repete uma submissão web incerta e recuperação está no caminho central',()=>{
  const worker=readFileSync(join(ext,'service-worker.js'),'utf8');
- expect(worker).toContain("if(!sent&&ctx.apiFallback)");expect(worker).toContain("callHttp('capture.vision.api'");expect(worker).toContain("async function captureTab(tabId,expected={})");expect(worker).toContain("capture.vision.learn");
+ expect(worker).toContain("if(!ctx.directorJobId&&!sent&&ctx.apiFallback)");expect(worker).toContain("callHttp('capture.vision.api'");expect(worker).toContain("async function captureTab(tabId,expected={})");expect(worker).toContain("capture.vision.learn");
  expect(()=>new vm.Script(worker)).not.toThrow();
 });
 it('regra de tabela exige ID e preço explícitos e rejeita ambiguidades',()=>{
