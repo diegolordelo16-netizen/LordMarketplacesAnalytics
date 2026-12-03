@@ -80,3 +80,10 @@ body{font-family:"Segoe UI",Inter,system-ui,sans-serif}
 @media(prefers-reduced-motion:reduce){
  .lord-cockpit-link,.lord-command-open,.exec-hero *{animation:none!important;transition:none!important}
 }
+.exec-hero a.exec-hero-button{text-decoration:none}
+.lord-cockpit-link>span:last-child{font-size:0}
+.lord-cockpit-link>span:last-child::before{content:"→";font-size:15px}
+:root[data-lord-theme=dark] .exec-kpi-grid .exec-metric-icon{background:#1b354b;color:#9adbff}
+:root[data-lord-theme=dark] .exec-kpi-grid .exec-metric-icon.violet{background:#332747;color:#d9b9ff}
+:root[data-lord-theme=dark] .exec-kpi-grid .exec-metric-icon.cyan{background:#173842;color:#8de5ed}
+:root[data-lord-theme=dark] .exec-kpi-grid .exec-metric-icon.green{background:#173830;color:#83e4bf}
