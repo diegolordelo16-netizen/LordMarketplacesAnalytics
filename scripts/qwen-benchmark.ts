@@ -8,9 +8,10 @@ async function main(){
  const ocrMs=performance.now()-start;
  const attempted=!baseline.candidate&&qwenGeometry(ocr).length>=3;
  const modelStart=performance.now();
- const answer=attempted?await runLocalQwen(ocr,process.env.LORD_QWEN_DATA_DIR):null;
+ let diagnostic:string|null=null;
+ const answer=attempted?await runLocalQwen(ocr,process.env.LORD_QWEN_DATA_DIR,reason=>{diagnostic=reason;}):null;
  const qwenMs=attempted?performance.now()-modelStart:0;
  const hint=answer&&!answer.uncertain&&answer.screen==='TABLE'&&answer.evidence.length>=3&&answer.elements.includes('ROW')&&baseline.labels>=2?'LABELS_CHANGED':null;
- console.log(JSON.stringify({baseline:baseline.candidate,combined:baseline.candidate??hint,attempted,validResponse:answer!==null,ocrMs,qwenMs,detectorStatus:ocr.detectorStatus,regions:qwenGeometry(ocr).length}));
+ console.log(JSON.stringify({diagnostic,baseline:baseline.candidate,combined:baseline.candidate??hint,attempted,validResponse:answer!==null,ocrMs,qwenMs,detectorStatus:ocr.detectorStatus,regions:qwenGeometry(ocr).length}));
 }
 void main().catch(e=>{console.error(String(e));process.exitCode=1;});
