@@ -95,7 +95,8 @@ async function provisionRuntime(root:string,allowed:()=>boolean){
   // Windows built-in PowerShell, fixed command; paths only in environment variables.
   await new Promise<void>((resolve,reject)=>{
    const exe=join(process.env.SystemRoot??'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
-   const child=spawn(exe,['-NoProfile','-NonInteractive','-Command','& { $ErrorActionPreference = "Stop"; Expand-Archive -LiteralPath $env:LORD_ARCHIVE -DestinationPath $env:LORD_STAGE -Force }'],{windowsHide:true,shell:false,stdio:'ignore',env:{...process.env,LORD_ARCHIVE:archive,LORD_STAGE:stage}});
+   const command=Buffer.from('$ErrorActionPreference = "Stop"; Expand-Archive -LiteralPath $env:LORD_ARCHIVE -DestinationPath $env:LORD_STAGE -Force','utf16le').toString('base64');
+   const child=spawn(exe,['-NoProfile','-NonInteractive','-EncodedCommand',command],{windowsHide:true,shell:false,stdio:'ignore',env:{...process.env,LORD_ARCHIVE:archive,LORD_STAGE:stage}});
    const timeout=setTimeout(()=>{child.kill();reject(Error('runtime timeout'));},120000);
    child.on('error',e=>{clearTimeout(timeout);reject(e);});child.on('close',code=>{clearTimeout(timeout);code===0?resolve():reject(Error('runtime extraction failed'));});
   });
