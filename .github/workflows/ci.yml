@@ -171,9 +171,11 @@ jobs:
         run: |
           npm install --prefix "$env:RUNNER_TEMP/lord-qwen-browser" --no-save --no-package-lock playwright@1.56.1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PLAYWRIGHT_BROWSERS_PATH = "$env:RUNNER_TEMP/lord-playwright-browsers"
           & "$env:RUNNER_TEMP/lord-qwen-browser/node_modules/.bin/playwright.cmd" install chromium
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "LORD_PLAYWRIGHT_MODULE=$env:RUNNER_TEMP/lord-qwen-browser/node_modules/playwright/index.mjs" >> $env:GITHUB_ENV
+          "PLAYWRIGHT_BROWSERS_PATH=$env:PLAYWRIGHT_BROWSERS_PATH" >> $env:GITHUB_ENV
           "LORD_COCKPIT_INSTALLED_TEST=1" >> $env:GITHUB_ENV
       - name: Compile and inspect standard EXE without publishing
         if: (github.head_ref == 'pilot/cockpit-director-compat' || github.ref_name == 'pilot/cockpit-director-compat')
@@ -201,6 +203,7 @@ jobs:
         run: |
           npm install --prefix "$env:RUNNER_TEMP/lord-qwen-browser" --no-save --no-package-lock playwright@1.56.1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PLAYWRIGHT_BROWSERS_PATH = "$env:RUNNER_TEMP/lord-playwright-browsers"
           & "$env:RUNNER_TEMP/lord-qwen-browser/node_modules/.bin/playwright.cmd" install chromium
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:LORD_PLAYWRIGHT_MODULE = "$env:RUNNER_TEMP/lord-qwen-browser/node_modules/playwright/index.mjs"
