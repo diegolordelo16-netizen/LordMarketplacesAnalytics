@@ -92,13 +92,15 @@ async function provisionRuntime(root:string,allowed:()=>boolean){
  const stage=await mkdtemp(join(root,'runtime-stage-'));
  const ready=await mkdtemp(join(root,'runtime-ready-'));
  try{
-  // Windows built-in PowerShell, fixed command; paths only in environment variables.
+  // Windows 10/11 ship bsdtar (supports ZIP). The archive is SHA-256 verified
+  // before extraction; no shell, execution policy, or PowerShell quoting involved.
   await new Promise<void>((resolve,reject)=>{
-   const exe=join(process.env.SystemRoot??'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
-   const command=Buffer.from('$ErrorActionPreference = "Stop"; Expand-Archive -LiteralPath $env:LORD_ARCHIVE -DestinationPath $env:LORD_STAGE -Force','utf16le').toString('base64');
-   const child=spawn(exe,['-NoProfile','-NonInteractive','-EncodedCommand',command],{windowsHide:true,shell:false,stdio:'ignore',env:{...process.env,LORD_ARCHIVE:archive,LORD_STAGE:stage}});
+   const exe=join(process.env.SystemRoot??'C:\\Windows','System32','tar.exe');
+   const child=spawn(exe,['-xf',archive,'-C',stage],{windowsHide:true,shell:false,stdio:['ignore','ignore','pipe']});
+   child.stderr.resume();
    const timeout=setTimeout(()=>{child.kill();reject(Error('runtime timeout'));},120000);
-   child.on('error',e=>{clearTimeout(timeout);reject(e);});child.on('close',code=>{clearTimeout(timeout);code===0?resolve():reject(Error('runtime extraction failed'));});
+   child.on('error',e=>{clearTimeout(timeout);reject(e);});
+   child.on('close',code=>{clearTimeout(timeout);code===0?resolve():reject(Error('RUNTIME_TAR_EXIT_'+(code??'SIGNAL')));});
   });
   download.phase='RUNTIME_VALIDATE';
   const files=await runtimeFiles(stage),exes=files.filter(p=>p.toLowerCase().endsWith('\\llama-mtmd-cli.exe'));
