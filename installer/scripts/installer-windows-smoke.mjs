@@ -93,6 +93,15 @@ try{
     assert.ok(actual.equals(expected),'Installed panel asset differs from current source: '+name);
   }
   console.log('INSTALLED_PREMIUM_LAYOUT_EVIDENCE exact HTML, CSS, JS and prestart assets PASS');
+  if(process.env.LORD_COCKPIT_INSTALLED_TEST==='1'){
+    for(const name of ['cockpit-core.svg','cockpit.css','cockpit-voice.css','cockpit-voice.js']){
+      const response=await fetch(base+'/'+name,{signal:AbortSignal.timeout(5000)});
+      assert.equal(response.status,200,'Installed cockpit route '+name);
+      assert.ok(Buffer.from(await response.arrayBuffer()).equals(readFileSync(join('packages','local-agent','panel','src',name))),'Installed cockpit asset differs: '+name);
+    }
+    const evidence=run(process.execPath,[resolve('scripts/cockpit-installed-windows-e2e.mjs'),base,resolve('cockpit-windows-evidence')],{timeout:180000});
+    console.log(evidence.stdout);
+  }
   const session=await fetch(base+'/api/token',{headers:{'sec-fetch-site':'same-origin'},signal:AbortSignal.timeout(3000)});
   assert.equal(session.ok,true);const token=(await session.json()).result.token;
   assert.ok(token);
