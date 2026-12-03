@@ -378,7 +378,9 @@ async function watchCockpitBenchmark(host,expectedId=null){
  const active=()=>host.isConnected&&state.view==='exec'&&cockpitBenchmarkLoads.get(host)===mark;
  let shown='',session=state.token;
  for(let attempt=0;attempt<90&&active();attempt++){
-   const result=await api('competitor.cockpitBenchmark',{action:'latest'});
+   let result;
+   try{result=await api('competitor.cockpitBenchmark',{action:'latest'});}
+   catch{if(active())host.textContent='Não consegui consultar a pesquisa. Use Ver resultado para tentar de novo.';return;}
    if(!active()||(session&&session!==state.token)||(expectedId&&result?.id!==expectedId))return;
    session=state.token;
    const stateKey=(result?.id||'')+'|'+(result?.status||'');
@@ -2798,6 +2800,7 @@ function mountDashboardWorkspace(host) {
   const executive = host.querySelector('.executive');
   const directory = executive?.querySelector('.workspace-directory');
   if (!executive || !directory) return;
+  void watchCockpitBenchmark(executive.querySelector('#cockpit-benchmark-out'));
   const widgets = new Map(Object.entries(DASH_WIDGETS).map(([key, [, selector]]) => [key, executive.querySelector(selector)]).filter(([, node]) => node));
   const toolbar = document.createElement('section');
   toolbar.className = 'card lord-customizer';
@@ -3085,7 +3088,6 @@ async function renderView() {
     host.innerHTML = content;
     if (selectedView === 'exec') {
       mountDashboardWorkspace(host);
-      void watchCockpitBenchmark(host.querySelector('#cockpit-benchmark-out')).catch(()=>{});
       const executive = host.querySelector('.executive');
       if (executive) {
         const pulse = document.createElement('div'); pulse.innerHTML = executivePulseMarkup();
@@ -4252,7 +4254,7 @@ const ACTIONS = {
     const r=await api('competitor.cockpitBenchmark',{action:'request',product,brand,...(ownUrl?{ownUrl}:{})});
     if(generation!==viewRenderSequence||host!==$('#cockpit-benchmark-out'))return;
     host.innerHTML=cockpitBenchmarkMarkup({status:'queued',brand});
-    void watchCockpitBenchmark(host,r.id).catch(()=>{if(host.isConnected)host.textContent='Não consegui consultar a pesquisa. Use Ver resultado para tentar de novo.';});
+    void watchCockpitBenchmark(host,r.id);
   },
   'cockpit-benchmark-refresh':async()=>{await watchCockpitBenchmark($('#cockpit-benchmark-out'));},
   'autocomp-research':async()=>{
