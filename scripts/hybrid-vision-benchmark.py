@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory() as tmp:
      d.text((x+5,y+12),(["Item exemplo","15","A001","Ativo"] if name=="listagem_sem_preco" else ["Item exemplo","R$ 25,00","15","8"])[j],font=font,fill="black")
   path=Path(tmp)/(name+".png");image.save(path)
   # Sequential fresh processes, same runner and identical PNG for all modes.
-  for mode in ("qwen","smol","hybrid"):
+  for mode in ("qwen","smol","hybrid","qwen-gated"):
    started=time.monotonic()
    p=subprocess.Popen(["node",str(ROOT/"dist/local-agent/hybrid-vision-benchmark.cjs"),mode,str(path)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
    proc=psutil.Process(p.pid);peak=0
@@ -55,11 +55,11 @@ data=Path(os.environ["LORD_QWEN_DATA_DIR"])/"models"
 def model_bytes(folder):
  return sum(p.stat().st_size for p in (data/folder).glob("*.gguf"))
 summary={}
-for mode in ("qwen","smol","hybrid"):
+for mode in ("qwen","smol","hybrid","qwen-gated"):
  rows=[r for r in results if r["mode"]==mode]
  attempts=[a for r in rows for a in r["attempts"]]
  summary[mode]=dict(**stats(rows,"combined"),modelAttempts=len(attempts),validResponses=sum(a["valid"] for a in attempts),qwenCalls=sum(a["engine"]=="qwen" for a in attempts),smolCalls=sum(a["engine"]=="smol" for a in attempts),meanAttemptMs=sum(a["ms"] for a in attempts)/max(1,len(attempts)),meanCaseMs=sum(r["elapsedMs"] for r in rows)/len(rows),peakRssMiB=max(r["peakRssMiB"] for r in rows),potentialFallbacksAvoided=sum(not r["baseline"] and bool(r["combined"]) and r["truth"] for r in rows))
 report=dict(fixture="synthetic-pt-BR-not-real-store",platform=platform.platform(),cpuCount=os.cpu_count(),ramMiB=round(psutil.virtual_memory().total/1048576),baseline=stats([r for r in results if r["mode"]=="qwen"],"baseline"),weightsBytes=dict(qwen=model_bytes("qwen35"),smol=model_bytes("smolvlm2")),runtimeArchiveBytes=(data/"qwen35"/"llama-b12024-bin-win-cpu-x64.zip").stat().st_size,summary=summary,actualGeminiCallsAvoided=None,cases=results)
 out=ROOT/"hybrid-vision-results.json";out.write_text(json.dumps(report,indent=2),encoding="utf-8");print(json.dumps(report))
-for mode in ("qwen","smol","hybrid"):
+for mode in ("qwen","smol","hybrid","qwen-gated"):
  if not summary[mode]["validResponses"]: raise SystemExit("No valid inference: "+mode)
