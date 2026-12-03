@@ -1,7 +1,8 @@
 /** Actual installed Windows panel in Chromium. Speech API events are explicitly simulated; no physical mic is accessed. */
 import assert from 'node:assert/strict';
-import {pathToFileURL} from 'node:url';
-import {mkdirSync,writeFileSync,appendFileSync} from 'node:fs';
+import {pathToFileURL,fileURLToPath} from 'node:url';
+import {spawn,spawnSync} from 'node:child_process';
+import {mkdirSync,writeFileSync,appendFileSync,readFileSync,existsSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 assert.equal(process.platform,'win32');
 assert.ok(process.env.LORD_PLAYWRIGHT_MODULE);
@@ -10,7 +11,7 @@ assert.match(base,/^http:\/\/127\.0\.0\.1:\d+$/);
 assert.ok(output,'Evidence directory is required');
 mkdirSync(output,{recursive:true});
 const started=Date.now();
-let phase='startup',browser,page,native;
+let phase='startup',browser,page;
 const log=(name,detail='')=>{
  phase=name;
  const line=JSON.stringify({phase,elapsedMs:Date.now()-started,detail});
@@ -22,23 +23,21 @@ const bounded=async(label,ms,fn)=>{
  try{return await Promise.race([Promise.resolve().then(fn),new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error(label+' exceeded '+ms+'ms')),ms);})]);}
  finally{clearTimeout(timer);}
 };
-// Remain below the parent process's 180s deadline and always leave a diagnostic.
-const watchdog=setTimeout(()=>{
- writeFileSync(join(output,'cockpit-failure.json'),JSON.stringify({phase,elapsedMs:Date.now()-started,error:'Cockpit watchdog exceeded 155s',passed:false},null,2));
- console.error('COCKPIT_WATCHDOG '+phase);
- process.exit(1);
-},155000);
-try{
- log('import-playwright');
- const {chromium}=await bounded('Playwright import',12000,()=>import(pathToFileURL(process.env.LORD_PLAYWRIGHT_MODULE).href));
- log('launch-chromium');
- browser=await chromium.launch({headless:true,timeout:25000});
- log('native-panel');
- native=await bounded('native page creation',12000,()=>browser.newPage());
- native.setDefaultTimeout(15000);native.setDefaultNavigationTimeout(20000);
- await native.goto(base+'/app');await native.locator('.workspace-directory').waitFor();
- log('native-speech-probe');
- const actualEnvironment=await bounded('native speech probe',14000,()=>native.evaluate(async()=>{
+const nativeResultPath=join(output,'native-speech-environment.json');
+// Native Web Speech capability queries may stall the renderer itself; timers
+// inside that renderer are insufficient. Run the informational probe in an
+// independent Node/Chromium process, never in the mandatory functional browser.
+if(process.argv[4]==='--native-probe'){
+ let nativeBrowser;
+ try{
+  log('native-child-launch');
+  const {chromium}=await import(pathToFileURL(process.env.LORD_PLAYWRIGHT_MODULE).href);
+  nativeBrowser=await chromium.launch({headless:true,timeout:15000});
+  const native=await nativeBrowser.newPage();
+  native.setDefaultTimeout(10000);native.setDefaultNavigationTimeout(10000);
+  await native.goto(base+'/app');await native.locator('.workspace-directory').waitFor();
+  log('native-child-query');
+ const actualEnvironment=await native.evaluate(async()=>{
   const R=globalThis.SpeechRecognition||globalThis.webkitSpeechRecognition;
   // Native capabilities are informational; unavailable/timeout is never a successful physical microphone test.
   const probe=async(fn)=>{
@@ -51,10 +50,62 @@ try{
    ? await probe(()=>R.available({langs:['pt-BR'],processLocally:true})) : {status:'unsupported',value:null};
   const microphone=await probe(async()=>(await navigator.permissions.query({name:'microphone'})).state);
   return {recognitionSupported:typeof R==='function',localAvailability:recognition.value,microphonePermission:microphone.value,localBrazilianVoices:globalThis.speechSynthesis?.getVoices().filter(v=>v.localService&&/^pt[-_]br$/i.test(v.lang)).length??0,recognitionProbe:recognition.status,microphoneProbe:microphone.status};
- }));
- log('native-speech-probe-complete',actualEnvironment);
- writeFileSync(join(output,'native-speech-environment.json'),JSON.stringify(actualEnvironment,null,2));
- await bounded('native page close',8000,()=>native.close());native=null;
+ });
+
+  writeFileSync(nativeResultPath,JSON.stringify({...actualEnvironment,probeOutcome:'observed'},null,2));
+  await nativeBrowser.close();nativeBrowser=null;
+ }catch(error){
+  console.error('NATIVE_PROBE_ERROR '+String(error));
+  if(nativeBrowser)await bounded('native child cleanup',3000,()=>nativeBrowser.close());
+  process.exit(2);
+ }
+ process.exit(0);
+}
+async function isolatedNativeProbe(){
+ log('native-speech-probe-isolated');
+ if(existsSync(nativeResultPath))rmSync(nativeResultPath);
+ const child=spawn(process.execPath,[fileURLToPath(import.meta.url),base,output,'--native-probe'],{windowsHide:true,stdio:'inherit'});
+ const outcome=await new Promise((resolve,reject)=>{
+  let expired=false,settled=false,killDeadline;
+  const finish=(error,value)=>{
+   if(settled)return;settled=true;clearTimeout(timer);clearTimeout(killDeadline);
+   if(error)reject(error);else resolve(value);
+  };
+  const timer=setTimeout(()=>{
+   expired=true;
+   // Kill the entire probe-only process tree; the fixture browser is not started yet.
+   const killed=spawnSync('taskkill.exe',['/PID',String(child.pid),'/T','/F'],{windowsHide:true,timeout:5000,encoding:'utf8'});
+   if(killed.error||killed.status!==0){finish(new Error('Native probe process-tree cleanup failed: '+String(killed.error??killed.stderr)));return;}
+   killDeadline=setTimeout(()=>finish(new Error('Native probe did not exit after taskkill')),3000);
+  },25000);
+  child.once('error',error=>finish(error));
+  child.once('exit',(code,signal)=>finish(null,{code,signal,expired}));
+ });
+ let result;
+ if(!outcome.expired&&outcome.code===0){
+  result=JSON.parse(readFileSync(nativeResultPath,'utf8'));
+  assert.equal(result.probeOutcome,'observed');
+ }else{
+  // Unknown is neither supported nor unsupported. Never promote a timeout to
+  // a successful native capability check or a physical microphone test.
+  result={probeOutcome:outcome.expired?'timeout':'error',recognitionSupported:null,localAvailability:null,microphonePermission:null,localBrazilianVoices:null,recognitionProbe:'not-observed',microphoneProbe:'not-observed',exitCode:outcome.code,signal:outcome.signal};
+  writeFileSync(nativeResultPath,JSON.stringify(result,null,2));
+ }
+ log('native-speech-probe-finished',result);
+ return result;
+}
+// Remain below the parent process's 180s deadline and always leave a diagnostic.
+const watchdog=setTimeout(()=>{
+ writeFileSync(join(output,'cockpit-failure.json'),JSON.stringify({phase,elapsedMs:Date.now()-started,error:'Cockpit watchdog exceeded 155s',passed:false},null,2));
+ console.error('COCKPIT_WATCHDOG '+phase);
+ process.exit(1);
+},155000);
+try{
+ log('import-playwright');
+ const {chromium}=await bounded('Playwright import',12000,()=>import(pathToFileURL(process.env.LORD_PLAYWRIGHT_MODULE).href));
+ const actualEnvironment=await isolatedNativeProbe();
+ log('launch-functional-chromium');
+ browser=await chromium.launch({headless:true,timeout:25000});
  log('simulated-voice-page');
  page=await bounded('fixture page creation',12000,()=>browser.newPage({viewport:{width:1440,height:1000}}));
  page.setDefaultTimeout(15000);page.setDefaultNavigationTimeout(20000);
@@ -116,13 +167,13 @@ try{
  await page.evaluate(()=>{window.__voiceFixture.localVoice=false;});await page.getByRole('button',{name:'Ouvir briefing',exact:true}).click();await page.getByText('Nenhuma voz local em português do Brasil disponível.',{exact:false}).waitFor();
  assert.ok(await page.locator('.lord-voice-transcript').isVisible());assert.deepEqual(errors,[]);
  log('capture-success-evidence');await page.screenshot({path:join(output,'installed-cockpit.png'),fullPage:true,timeout:10000});
- const report={installedWindows:true,actualChromium:true,cockpit:true,searchAndShortcuts:true,modules:57,voiceEvents:'simulated-Web-Speech-API',realMicrophoneTested:false,actualEnvironment,briefingPtBR:true,openStock:true,refreshPanel:true,deniedMicrophoneFallback:true,missingLanguagePackageFallback:true,typedCommands:true,missingLocalSynthesisFallback:true,unsafeCommandRejected:true};
+ const report={installedWindows:true,actualChromium:true,cockpit:true,searchAndShortcuts:true,modules:57,voiceEvents:'simulated-Web-Speech-API',realMicrophoneTested:false,nativeVoiceAvailabilityConfirmed:actualEnvironment.probeOutcome==='observed'&&actualEnvironment.recognitionProbe==='observed'&&actualEnvironment.localAvailability==='available',actualEnvironment,briefingPtBR:true,openStock:true,refreshPanel:true,deniedMicrophoneFallback:true,missingLanguagePackageFallback:true,typedCommands:true,missingLocalSynthesisFallback:true,unsafeCommandRejected:true};
  writeFileSync(join(output,'installed-cockpit-voice.json'),JSON.stringify(report,null,2));console.log('INSTALLED_COCKPIT_VOICE_EVIDENCE '+JSON.stringify(report));
 }catch(error){
  const failedPhase=phase;
  writeFileSync(join(output,'cockpit-failure.json'),JSON.stringify({phase:failedPhase,elapsedMs:Date.now()-started,error:String(error?.stack??error),passed:false},null,2));
  console.error('COCKPIT_FAILURE '+failedPhase+' '+String(error));
- const failingPage=page??native;
+ const failingPage=page;
  if(failingPage)try{await bounded('failure screenshot',6000,()=>failingPage.screenshot({path:join(output,'cockpit-failure.png'),timeout:5000}));}catch{}
  throw error;
 }finally{
