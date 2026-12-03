@@ -653,8 +653,10 @@ describe('extensão: o worker executa de verdade', () => {
       'console', 'fetch', 'setTimeout', 'setInterval', 'clearTimeout', 'clearInterval',
       'parseInt', 'parseFloat', 'isNaN', 'isFinite', 'encodeURIComponent', 'decodeURIComponent',
       'structuredClone', 'queueMicrotask', 'getComputedStyle',
+      // Web Worker globals used for decoding and encoding screenshots.
+      'atob', 'btoa', 'createImageBitmap',
     ]);
-    // palavras que o regex pega dentro de comentários/strings em português
+    // Legacy exemptions retained for callbacks and other existing identifiers.
     const noise = new Set([
       'nativo', 'local', 'fixa', 'ocioso', 'onInstalled', 'reject', 'resolve', 'vel', 'gina',
       'barato', 'conta', 'processada', 'sendResponse', 'async', 'catch', 'while', 'void',
