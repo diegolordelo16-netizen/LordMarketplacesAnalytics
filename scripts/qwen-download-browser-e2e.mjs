@@ -41,7 +41,7 @@ try{
   await page.locator('[data-act=qwen-refresh]').click();
   status=(await (await res).json()).result;
   if(status?.state==='READY')break;
-  assert.notEqual(status?.state,'FAILED','verified download failed');
+  assert.notEqual(status?.state,'FAILED','verified download failed: '+JSON.stringify(status));
  }
  assert.equal(status?.state,'READY');
  assert.equal(status.filesPresent,true);assert.equal(status.runtime,true);
