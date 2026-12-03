@@ -45,6 +45,16 @@ try{
       cancel(){fixture.stopped++;},
     }});
     Object.defineProperty(window,'SpeechSynthesisUtterance',{configurable:true,value:class{constructor(text){this.text=text;}}});
+    window.__boardRecognition={starts:0,aborts:0,available:'available'};
+    class LocalRecognition {
+      get processLocally(){return this.local;}
+      set processLocally(value){this.local=value;}
+      static async available(options){window.__boardRecognition.options=options;return window.__boardRecognition.available;}
+      start(){window.__boardRecognition.starts++;window.__boardRecognition.active=this;this.onstart?.();}
+      abort(){window.__boardRecognition.aborts++;}
+    }
+    Object.defineProperty(window,'SpeechRecognition',{configurable:true,value:LocalRecognition});
+
   });
   await page.goto(origin+'/app');
   await page.locator('.workspace-directory').waitFor();
@@ -62,6 +72,25 @@ try{
   assert.equal(await page.evaluate(()=>window.__boardVoice.calls.length),1,'Do not fall back to a remote voice');
   assert.match(await page.locator('.lord-voice-status').innerText(),/voz local/);
   assert.ok(await page.locator('.lord-voice-transcript').isVisible());
+
+  const mic=page.getByRole('button',{name:'Dar comando',exact:true});
+  await mic.click();
+  assert.equal(await page.evaluate(()=>window.__boardRecognition.starts),0,'No microphone until explicitly requested');
+  await page.getByRole('button',{name:'Falar agora',exact:true}).click();
+  await page.getByText('Ouvindo um comando…',{exact:true}).waitFor();
+  assert.deepEqual(await page.evaluate(()=>({options:window.__boardRecognition.options,local:window.__boardRecognition.active.processLocally})),{options:{langs:['pt-BR'],processLocally:true},local:true});
+  await page.evaluate(()=>window.__boardRecognition.active.onresult({resultIndex:0,results:[{isFinal:true,0:{transcript:'Jarvis, abra o estoque.'}}]}));
+  await page.locator('#view[data-render-view=inventory][data-render-state=ready]').waitFor();
+  assert.equal(await page.locator('#lord-command-dialog').isVisible(),false);
+  await mic.click();
+  await page.locator('#lord-command-dialog input').fill('publique todos os anúncios');
+  await page.getByRole('button',{name:'Executar comando',exact:true}).click();
+  await page.getByText('Não reconheci um comando disponível.',{exact:false}).waitFor();
+  assert.equal(await page.locator('#view').getAttribute('data-render-view'),'inventory');
+  await page.locator('#lord-command-dialog input').fill('abrir painel');
+  await page.getByRole('button',{name:'Executar comando',exact:true}).click();
+  await page.locator('#view[data-render-view=exec][data-render-state=ready]').waitFor();
+  await page.locator('.lord-pulse-grid[aria-busy=false]').waitFor();
 
   assert.equal(await page.locator('html').getAttribute('data-lord-theme'),'dark','New users get the cockpit theme');
   assert.ok(await page.locator('.exec-hero img').evaluate(img=>img.complete&&img.naturalWidth>0),'Cockpit art must be served locally');
