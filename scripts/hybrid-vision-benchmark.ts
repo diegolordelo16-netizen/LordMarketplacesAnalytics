@@ -15,7 +15,7 @@ async function main(){
   writeFileSync('smol-provision-results.json',JSON.stringify(report));
   console.log(JSON.stringify(report));return;
  }
- if(mode!=='qwen'&&mode!=='smol'&&mode!=='hybrid')throw Error('invalid benchmark mode');
+ if(mode!=='qwen'&&mode!=='smol'&&mode!=='hybrid'&&mode!=='qwen-gated')throw Error('invalid benchmark mode');
  const image=readFileSync(process.argv[3]!).toString('base64');
  const start=performance.now(),ocr=await recognizeLocalPng(image,true),baseline=classifyLocalOcr(ocr);
  const ocrMs=performance.now()-start,regions=qwenGeometry(ocr).length;
@@ -31,8 +31,9 @@ async function main(){
  if(mode==='hybrid'){
   const result=await hybridVisionPilot({candidate,labels:baseline.labels,regions,smol:()=>run('smol'),qwen:()=>run('qwen')});
   candidate=result.candidate;trace=result.trace;
- }else if(!candidate&&regions>=3){
-  candidate=visionHint(await run(mode),baseline.labels);trace=[mode.toUpperCase()];
+ }else if(!candidate&&regions>=3&&(mode!=='qwen-gated'||baseline.labels>=2)){
+  const engine=mode==='qwen-gated'?'qwen':mode;
+  candidate=visionHint(await run(engine),baseline.labels);trace=[engine.toUpperCase()];
  }else trace=[candidate?'OCR_OMNI':'INSUFFICIENT_LOCAL_EVIDENCE'];
  console.log(JSON.stringify({mode,baseline:baseline.candidate??null,combined:candidate,trace,attempts,ocrMs,regions,detectorStatus:ocr.detectorStatus}));
 }
