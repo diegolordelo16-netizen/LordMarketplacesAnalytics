@@ -36,3 +36,9 @@ it('official price never overrides conflicting DOM, wrong SKU or stale observati
  expect(crossCheckDirectorCapture(data,target,now,{state:'OBSERVED',evidence:{...evidence,observedAt:new Date(now-20000).toISOString()}}).report.reason).toBe('OFFICIAL_CAPTURE_TIME_MISMATCH');
  expect(crossCheckDirectorCapture(data,target,now,{state:'INCONCLUSIVE',reason:'HTTP_401',scopeInvalid:true}).listing).toBeNull();
 });
+
+it('does not promote DOM stock when the official warehouse scope is ambiguous',()=>{
+ const data=sample();data.listings[0]!.stockAvailable=14;
+ const result=crossCheckDirectorCapture(data,target,now,{state:'OBSERVED',evidence:{connector:'mercado_livre_official_api',accountId,listingId,sku:'SKU-1',observedAt:at,fields:{},fieldReasons:{stockAvailable:'STOCK_LOCATION_AMBIGUOUS_OR_UNAVAILABLE'}}});
+ expect(result.listing?.stockAvailable).toBeUndefined();expect(result.report.inconclusive.stockAvailable).toBe('STOCK_LOCATION_AMBIGUOUS_OR_UNAVAILABLE');
+});

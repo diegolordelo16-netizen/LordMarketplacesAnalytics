@@ -1730,13 +1730,13 @@ export class LocalService {
           if(remaining<=0)throw new ProviderError('OFFICIAL_TIME_WINDOW_EXPIRED');
           db.transaction(()=>{
             const cutoff=new Date(Date.now()-86400000).toISOString();
-            if((db.row<{n:number}>('SELECT COUNT(*) n FROM connector_request_log WHERE connector_id=? AND requested_at>=?',id,cutoff)?.n??0)>=30||requests>=3)throw new ProviderError('LIMITE_LOCAL');
+            if((db.row<{n:number}>('SELECT COUNT(*) n FROM connector_request_log WHERE connector_id=? AND requested_at>=?',id,cutoff)?.n??0)>=30||requests>=4)throw new ProviderError('LIMITE_LOCAL');
             db.db.prepare('INSERT INTO connector_request_log(id,connector_id,requested_at,operation) VALUES(?,?,?,?)').run(randomUUID(),id,nowIso(),'DIRECTOR_READ');
           });
           requests++;
           return boundedRequest(url,{...init,signal:AbortSignal.timeout(remaining)});
         };
-        const evidence=await readOfficialListingEvidence(id,config,secrets,{accountId:data.accountId,officialSellerId,listingId:target.external_id,sku:dom[0]!.sku},request);
+        const evidence=await readOfficialListingEvidence(id,config,secrets,{accountId:data.accountId,officialSellerId,listingId:target.external_id,sku:dom[0]!.sku,requestedFields:(['price','originalPrice','stockAvailable'] as const).filter(k=>Object.hasOwn(primary[0]!,k))},request);
         if(!allowed())return rejected('AUTHORIZATION_REVOKED',true);
         if(Date.now()>deadline)return rejected('OFFICIAL_TIME_WINDOW_EXPIRED');
         return {state:'OBSERVED',evidence};

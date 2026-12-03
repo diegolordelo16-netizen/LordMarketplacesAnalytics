@@ -1,7 +1,7 @@
 import {ProviderError,shopeeUrl,verifyMarketplace,type Config,type Secrets,type RequestFn} from './sync';
 export type OfficialConnector='mercado_livre_official_api'|'shopee_official_api'|'amazon_sp_api';
 export type OfficialField='price'|'originalPrice'|'stockAvailable';
-export type OfficialEvidence={connector:OfficialConnector;accountId:string;listingId:string;sku:string|null;observedAt:string;fields:Partial<Record<OfficialField,{value:number;unit:'BRL'|'COUNT'}>>};
+export type OfficialEvidence={connector:OfficialConnector;accountId:string;listingId:string;sku:string|null;observedAt:string;fields:Partial<Record<OfficialField,{value:number;unit:'BRL'|'COUNT'}>>;fieldReasons?:Partial<Record<OfficialField,string>>;stockScope?:'ML_SINGLE_LOCATION'|'AMAZON_SINGLE_MFN'|'SHOPEE_SINGLE_MODEL'};
 export type OfficialCheck={state:'UNAVAILABLE'|'INCONCLUSIVE';reason:string;scopeInvalid?:boolean}|{state:'OBSERVED';evidence:OfficialEvidence};
 const obj=(v:unknown):Record<string,unknown>=>v&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,unknown>:{};
 const arr=(v:unknown):Record<string,unknown>[]=>Array.isArray(v)?v.map(obj):[];
@@ -11,9 +11,11 @@ const money=(v:unknown)=>{const n=typeof v==='number'?v:typeof v==='string'&&/^\
 const count=(v:unknown)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0?v:null;
 const mismatch=()=>{throw new ProviderError('IDENTIDADE_DIVERGENTE');};
 /** Seller-scoped, read-only current fields, never lifetime totals or public stock buckets. */
-export async function readOfficialListingEvidence(id:OfficialConnector,c:Config,s:Secrets,expected:{accountId:string;officialSellerId:string;listingId:string;sku:string|null},request:RequestFn):Promise<OfficialEvidence>{
+export async function readOfficialListingEvidence(id:OfficialConnector,c:Config,s:Secrets,expected:{accountId:string;officialSellerId:string;listingId:string;sku:string|null;requestedFields?:readonly OfficialField[]},request:RequestFn):Promise<OfficialEvidence>{
  if(c.accountId!==expected.accountId||(id==='shopee_official_api'?c.shopId:c.sellerId)!==expected.officialSellerId||!s.accessToken)mismatch();
- const fields:OfficialEvidence['fields']={};
+ const fields:OfficialEvidence['fields']={},fieldReasons:NonNullable<OfficialEvidence['fieldReasons']>={};
+ let stockScope:OfficialEvidence['stockScope'];
+ const wantsStock=expected.requestedFields?.includes('stockAvailable')===true;
  const add=(field:OfficialField,v:unknown,unit:'BRL'|'COUNT')=>{const n=unit==='BRL'?money(v):count(v);if(n!==null)fields[field]={value:n,unit};};
  const headers={authorization:'Bearer '+s.accessToken,accept:'application/json'};
  const listing=expected.listingId;
@@ -28,6 +30,21 @@ export async function readOfficialListingEvidence(id:OfficialConnector,c:Config,
   const sale=await request('https://api.mercadolibre.com/items/'+listing+'/sale_price?context=channel_marketplace',{method:'GET',headers});
   if(sale.currency_id!=='BRL')throw new ProviderError('UNIDADE_DIVERGENTE');
   add('price',sale.amount,'BRL');add('originalPrice',sale.regular_amount,'BRL');
+  if(wantsStock){
+   const up=item.user_product_id;
+   if(typeof up!=='string'||!/^MLBU\d{5,20}$/.test(up)){
+    // Legacy listings have no equivalent UP source; retain independent DOM.
+   }else{
+    const stock=await request('https://api.mercadolibre.com/user-products/'+up+'/stock',{method:'GET',headers});
+    if(stock.id!==up||idString(stock.user_id)!==c.sellerId)mismatch();
+    const locations=arr(stock.locations),location=locations[0],logistic=obj(item.shipping).logistic_type;
+    // Full and seller-managed quantities may be different; no summation.
+    const compatible=location?.type==='meli_facility'?logistic==='fulfillment':
+      (location?.type==='seller_warehouse'||location?.type==='selling_address')&&['cross_docking','xd_drop_off','drop_off','self_service'].includes(String(logistic));
+    if(locations.length!==1||!compatible||count(location?.quantity)===null)fieldReasons.stockAvailable='STOCK_LOCATION_AMBIGUOUS_OR_UNAVAILABLE';
+    else{add('stockAvailable',location?.quantity,'COUNT');stockScope='ML_SINGLE_LOCATION';}
+   }
+  }
  }else if(id==='shopee_official_api'){
   if(!/^\d{5,20}$/.test(listing))mismatch();
   const shop=await request(shopeeUrl('/api/v2/shop/get_shop_info',c,s),{method:'GET'});
@@ -44,14 +61,20 @@ export async function readOfficialListingEvidence(id:OfficialConnector,c:Config,
   if(prices.length>1||(prices.length===1&&prices[0]?.currency!=='BRL'))throw new ProviderError('UNIDADE_OU_PRECO_AMBIGUO');
   if(prices.length===1){add('price',prices[0]?.current_price,'BRL');add('originalPrice',prices[0]?.original_price,'BRL');}
   add('stockAvailable',obj(obj(item.stock_info_v2).summary_info).total_available_stock,'COUNT');
+  if(fields.stockAvailable)stockScope='SHOPEE_SINGLE_MODEL';
  }else{
   if(!expected.sku||listing!=='SKU:'+expected.sku||!/^[A-Za-z0-9_.-]{1,100}$/.test(expected.sku))mismatch();
-  const url='https://sellingpartnerapi-na.amazon.com/listings/2021-08-01/items/'+encodeURIComponent(c.sellerId!)+'/'+encodeURIComponent(expected.sku!)+'?marketplaceIds=A2Q3Y263D00KWC&includedData=summaries,offers';
+  const url='https://sellingpartnerapi-na.amazon.com/listings/2021-08-01/items/'+encodeURIComponent(c.sellerId!)+'/'+encodeURIComponent(expected.sku!)+'?marketplaceIds=A2Q3Y263D00KWC&includedData=summaries,offers,fulfillmentAvailability';
   const body=await request(url,{method:'GET',headers:{'x-amz-access-token':s.accessToken!,'user-agent':'MarketplaceIntelligence/4.2.3 (Language=JavaScript)'}});
   if(body.errors||body.sku!==expected.sku||arr(body.summaries).filter(x=>x.marketplaceId==='A2Q3Y263D00KWC').length!==1)mismatch();
   const offers=arr(body.offers).filter(x=>x.marketplaceId==='A2Q3Y263D00KWC'&&x.offerType==='B2C');
   if(offers.length!==1||obj(offers[0]?.price).currencyCode!=='BRL'||(offers[0]?.audience!==undefined&&obj(offers[0]?.audience).value!=='ALL'))throw new ProviderError('ESCOPO_NAO_COMPARAVEL');
   add('price',obj(offers[0]?.price).amount,'BRL');
+  if(wantsStock){
+   const availability=arr(body.fulfillmentAvailability),only=availability[0];
+   if(availability.length===1&&only?.fulfillmentChannelCode==='DEFAULT'&&count(only.quantity)!==null){add('stockAvailable',only.quantity,'COUNT');stockScope='AMAZON_SINGLE_MFN';}
+   else fieldReasons.stockAvailable='FULFILLMENT_CHANNEL_AMBIGUOUS_OR_UNAVAILABLE';
+  }
  }
- return {connector:id,accountId:expected.accountId,listingId:listing,sku:expected.sku,observedAt:new Date().toISOString(),fields};
+ return {connector:id,accountId:expected.accountId,listingId:listing,sku:expected.sku,observedAt:new Date().toISOString(),fields,...(Object.keys(fieldReasons).length?{fieldReasons}:{}),...(stockScope?{stockScope}:{})};
 }

@@ -15,7 +15,7 @@ const valid=(value:unknown,unit:Unit):value is number=>{
  return value<=5;
 };
 export function crossCheckDirectorCapture(data:CaptureIngest,target:Target,now=Date.now(),official?:OfficialCheck){
- const result={version:1,source:'STRUCTURED_DOM' as const,listingId:target.listingId,sku:target.sku,confirmed:[] as string[],inconclusive:{} as Record<string,string>,reason:'',readerProfile:data.directorEvidence?.readerProfile??'BASELINE_DOM',layoutHash:data.directorEvidence?.layoutHash??null,observedAt:data.directorEvidence?.observedAt??null,usedLearnedRule:data.directorEvidence?.usedLearnedRule===true,officialApi:official?.state??'DISABLED',officialReason:official&&official.state!=='OBSERVED'?official.reason:null,officialFields:[] as string[],officialConnector:official?.state==='OBSERVED'?official.evidence.connector:null,officialObservedAt:official?.state==='OBSERVED'?official.evidence.observedAt:null};
+ const result={version:1,source:'STRUCTURED_DOM' as const,listingId:target.listingId,sku:target.sku,confirmed:[] as string[],inconclusive:{} as Record<string,string>,reason:'',readerProfile:data.directorEvidence?.readerProfile??'BASELINE_DOM',layoutHash:data.directorEvidence?.layoutHash??null,observedAt:data.directorEvidence?.observedAt??null,usedLearnedRule:data.directorEvidence?.usedLearnedRule===true,officialApi:official?.state??'DISABLED',officialReason:official&&official.state!=='OBSERVED'?official.reason:null,officialFields:[] as string[],officialConnector:official?.state==='OBSERVED'?official.evidence.connector:null,officialObservedAt:official?.state==='OBSERVED'?official.evidence.observedAt:null,officialStockScope:official?.state==='OBSERVED'?official.evidence.stockScope??null:null};
  const deny=(reason:string)=>({listing:null,report:{...result,reason}});
  const p=data.directorEvidence;
  if(!p)return deny('MISSING_INDEPENDENT_EVIDENCE');
@@ -40,6 +40,8 @@ export function crossCheckDirectorCapture(data:CaptureIngest,target:Target,now=D
   const unit=Object.hasOwn(units,field)?units[field]:undefined;
   const observed=Object.hasOwn(b.fields,field)?b.fields[field]:undefined;
   const apiValue=api&&Object.hasOwn(api.fields,field)?api.fields[field as OfficialField]:undefined;
+  const apiReason=api?.fieldReasons&&Object.hasOwn(api.fieldReasons,field)?api.fieldReasons[field as OfficialField]:undefined;
+  if(apiReason){result.inconclusive[field]=apiReason;continue;}
   if(official?.state==='INCONCLUSIVE'&&['price','originalPrice','stockAvailable'].includes(field)){result.inconclusive[field]='OFFICIAL_READ_INCONCLUSIVE';continue;}
   if(!unit||(!observed&&!apiValue)){result.inconclusive[field]='NO_INDEPENDENT_CONFIRMATION';continue;}
   if((observed&&observed.unit!==unit)||(apiValue&&apiValue.unit!==unit)){result.inconclusive[field]='UNIT_MISMATCH';continue;}

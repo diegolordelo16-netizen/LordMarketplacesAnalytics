@@ -61,3 +61,30 @@ describe('Director official listing evidence — simulated provider responses',(
   expect(request.mock.calls[0]?.[0]).not.toContain('fixture');
  });
 });
+
+describe('Official inventory: exact source and single compatible scope',()=>{
+ const target={accountId:'a',officialSellerId:'123',listingId:'MLB123456789',sku:'SKU-1',requestedFields:['stockAvailable'] as const};
+ const cfg={accountId:'a',sellerId:'123'},secret={accessToken:'fixture'};
+ const item={id:target.listingId,seller_id:123,site_id:'MLB',status:'active',currency_id:'BRL',variations:[],attributes:[{id:'SELLER_SKU',value_name:'SKU-1'}],user_product_id:'MLBU123456789',shipping:{logistic_type:'fulfillment'},available_quantity:500};
+ const stock={id:item.user_product_id,user_id:123,locations:[{type:'meli_facility',quantity:7}]};
+ const mock=(payload:unknown)=>vi.fn<RequestFn>().mockResolvedValueOnce({id:123,site_id:'MLB'}).mockResolvedValueOnce(item).mockResolvedValueOnce({currency_id:'BRL',amount:100}).mockResolvedValueOnce(payload as Record<string,unknown>);
+ it('ML obtains real scoped UP quantity and does not use public bucket',async()=>{
+  const request=mock(stock);
+  const e=await readOfficialListingEvidence('mercado_livre_official_api',cfg,secret,target,request);
+  expect(e).toMatchObject({stockScope:'ML_SINGLE_LOCATION',fields:{stockAvailable:{value:7,unit:'COUNT'}}});
+  expect(request.mock.calls[3]?.[0]).toBe('https://api.mercadolibre.com/user-products/MLBU123456789/stock');
+ });
+ it('ML refuses mixed locations and wrong seller',async()=>{
+  const mixed=await readOfficialListingEvidence('mercado_livre_official_api',cfg,secret,target,mock({...stock,locations:[...stock.locations,{type:'seller_warehouse',quantity:15}]}));
+  expect(mixed.fields.stockAvailable).toBeUndefined();expect(mixed.fieldReasons?.stockAvailable).toBe('STOCK_LOCATION_AMBIGUOUS_OR_UNAVAILABLE');
+  await expect(readOfficialListingEvidence('mercado_livre_official_api',cfg,secret,target,mock({...stock,user_id:456}))).rejects.toThrow('IDENTIDADE_DIVERGENTE');
+ });
+ it('Amazon preserves zero MFN stock and refuses combined channels',async()=>{
+  const base={sku:'SKU-1',summaries:[{marketplaceId:'A2Q3Y263D00KWC'}],offers:[{marketplaceId:'A2Q3Y263D00KWC',offerType:'B2C',price:{currencyCode:'BRL',amount:'100.00'}}]};
+  const scope={...target,officialSellerId:'A12345',listingId:'SKU:SKU-1'},config={accountId:'a',sellerId:'A12345'};
+  const read=(availability:unknown)=>readOfficialListingEvidence('amazon_sp_api',config,secret,scope,vi.fn<RequestFn>().mockResolvedValue({...base,fulfillmentAvailability:availability}));
+  expect(await read([{fulfillmentChannelCode:'DEFAULT',quantity:0}])).toMatchObject({stockScope:'AMAZON_SINGLE_MFN',fields:{stockAvailable:{value:0,unit:'COUNT'}}});
+  const mixed=await read([{fulfillmentChannelCode:'DEFAULT',quantity:3},{fulfillmentChannelCode:'AMAZON_NA',quantity:10}]);
+  expect(mixed.fields.stockAvailable).toBeUndefined();expect(mixed.fieldReasons?.stockAvailable).toBe('FULFILLMENT_CHANNEL_AMBIGUOUS_OR_UNAVAILABLE');
+ });
+});
