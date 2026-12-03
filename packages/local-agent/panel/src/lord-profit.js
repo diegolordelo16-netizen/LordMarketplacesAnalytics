@@ -28,6 +28,13 @@ function int(value, field, max=MAX, min=0) {
 const roundPct = (value, bps) => Math.floor((value*bps+5000)/10000);
 function bands(s) {
   if (!Object.hasOwn(policies,s.platform)) throw Error('Selecione uma plataforma.');
+  if (s.mode==='official') {
+    const q=s.quote;
+    if(s.platform!=='mercado'||q?.source!=='OFFICIAL_LISTING_QUOTE'||q.itemId!==s.itemId||q.priceCents!==s.price||
+       !Number.isSafeInteger(q.saleFeeCents)||!Number.isSafeInteger(q.fixedFeeCents)||q.fixedFeeCents<0||q.saleFeeCents<q.fixedFeeCents||q.saleFeeCents>s.price)
+      throw Error('Tarifa não confirmada para este anúncio e preço.');
+    return [[s.price,s.price,0,q.fixedFeeCents,0,0,0,q.saleFeeCents-q.fixedFeeCents]];
+  }
   if (s.mode==='manual') return [[1,MAX,int(s.commission,'commission',10000),int(s.fixed,'fixed'),int(s.program,'program',10000),0,int(s.programCap,'programCap')]];
   if (s.mode!=='reference'||!Object.hasOwn(segments,s.platform)) throw Error('Informe a tarifa da sua loja no modo manual.');
   return segments[s.platform];
@@ -36,8 +43,8 @@ function inputs(s) {
   const unitCost = ['materials','labor','overhead','packaging','freight'].reduce((sum,k)=>sum+int(s[k],k),0);
   return {...s, unitCost, tax:int(s.tax,'tax',10000), affiliate:int(s.affiliate,'affiliate',10000), ads:int(s.ads,'ads'), target:int(s.target,'target',9999), volume:int(s.volume,'volume',1000000), monthly:int(s.monthly,'monthly')};
 }
-function line(price, s, [, , rate, fixed, program=0, included=0, cap=0]) {
-  const commission=roundPct(price,rate), programFee=included+(cap?Math.min(cap,roundPct(price,program)):roundPct(price,program));
+function line(price, s, [, , rate, fixed, program=0, included=0, cap=0, quotedCommission=null]) {
+  const commission=quotedCommission??roundPct(price,rate), programFee=included+(cap?Math.min(cap,roundPct(price,program)):roundPct(price,program));
   const platformFees=commission+fixed+programFee, tax=roundPct(price,s.tax), affiliate=roundPct(price,s.affiliate);
   const beforeAds=price-s.unitCost-platformFees-tax-affiliate;
   const contribution=beforeAds-s.ads;
@@ -56,6 +63,7 @@ export function simulate(s) {
  * Use unrounded fees to bracket the search. Each rounded fee moves the result by <1 cent.
  * At very small slopes the finite bounded fallback still checks the exact cent result. */
 export function minimumPrice(s, target=s.target) {
+  if(s.mode==='official') return null; // Quote is scoped to one exact price, not a schedule.
   const basis=inputs({...s,target});
   for (const band of bands(s)) {
     const [lo,hi,rate,fixed,program=0,included=0,cap=0]=band;
@@ -107,9 +115,10 @@ if (typeof customElements!=='undefined') customElements.define('lord-profit',cla
     this.innerHTML=`<p class="muted small">Simulação por unidade; não publica preços e não registra lucro realizado. Use 0 somente quando o custo não se aplicar.</p>
       <form novalidate>
         <div class="form-grid"><label>Plataforma<select name="platform">${Object.entries(policies).map(([key,p])=>`<option value="${key}">${p.label}</option>`).join('')}</select></label>
-        <label>Origem das tarifas<select name="mode"><option value="manual">Tarifas da minha conta (manual)</option><option value="reference">Tabela de referência</option></select></label>
+        <label>Origem das tarifas<select name="mode"><option value="manual">Tarifas da minha conta (manual)</option><option value="reference">Tabela de referência</option><option value="official">Automática · cotação oficial do anúncio</option></select></label>
         ${field('price')}</div>
         <p class="muted small" data-profit-source></p>
+        <div class="form-grid" data-profit-official hidden><label>Anúncio da loja ativa<input name="item" list="lord-profit-items" maxlength="21" placeholder="Selecione ou informe MLB…"></label></div>
         <div class="form-grid" data-profit-manual>${field('commission','%')}${field('fixed')}${field('program','%')}${field('programCap','R$','title="0 para não aplicar teto"')}</div>
         <details open><summary>Custos de produção, operação e metas</summary><div class="form-grid">
         ${['materials','labor','overhead','packaging','freight'].map(k=>field(k)).join('')}
@@ -121,16 +130,24 @@ if (typeof customElements!=='undefined') customElements.define('lord-profit',cla
       </form>`;
     const form=this.querySelector('form'), get=k=>form.elements.namedItem(k);
     const source=this.querySelector('[data-profit-source]'), manual=this.querySelector('[data-profit-manual]');
+    const official=this.querySelector('[data-profit-official]');
     const status=this.querySelector('[data-profit-status]'), output=this.querySelector('[data-profit-output]');
     const exportBtn=this.querySelector('[data-profit-export]'), savedFile=this.querySelector('[data-profit-file]');
-    let current=null;
+    let current=null, provenance='', revision=0, pending=false, previousPlatform='';
     const notify=s=>{status.textContent=s;};
     const refresh=()=>{
       const key=get('platform').value, p=policies[key];
       const opt=get('mode').options[1];
       opt.disabled=!Object.hasOwn(segments,key);
-      if(opt.disabled) get('mode').value='manual';
+      const live=get('mode').options[2];
+      live.disabled=key!=='mercado'||!this.dataset.account;
+      if(previousPlatform!==key){
+        previousPlatform=key;
+        get('mode').value=key==='tiktok'?'reference':!live.disabled?'official':'manual';
+      }
+      if(get('mode').selectedOptions[0]?.disabled)get('mode').value='manual';
       manual.hidden=get('mode').value!=='manual';
+      official.hidden=get('mode').value!=='official';
       source.textContent=p.note+' Consulta: '+REVIEWED+' · ';
       const link=(url,name)=>{
         const el=document.createElement('a'); el.href=url;el.target='_blank';el.rel='noopener noreferrer';el.textContent=name;source.append(el);
@@ -138,7 +155,7 @@ if (typeof customElements!=='undefined') customElements.define('lord-profit',cla
       link(p.source,'Fonte oficial');
       if(p.shippingSource){source.append(' · ');link(p.shippingSource,'Programa de envio');}
     };
-    const invalidate=()=>{current=null;output.hidden=true;exportBtn.disabled=true;notify('');};
+    const invalidate=()=>{revision++;current=null;provenance='';output.hidden=true;exportBtn.disabled=true;notify('');};
     form.addEventListener('input',()=>{invalidate();refresh();});
     form.addEventListener('change',()=>{invalidate();refresh();});
     const collect=()=>Object.fromEntries(new FormData(form));
@@ -147,10 +164,23 @@ if (typeof customElements!=='undefined') customElements.define('lord-profit',cla
       if(!/^\d+(?:\.\d{1,2})?$/.test(raw)) return NaN;
       return Math.round(Number(raw)*(k==='volume'?1:100));
     };
-    form.addEventListener('submit',event=>{
-      event.preventDefault();invalidate();
+    form.addEventListener('submit',async event=>{
+      event.preventDefault(); if(pending)return; invalidate();
+      const expected=revision;
       const s={platform:get('platform').value,mode:get('mode').value,...Object.fromEntries(Object.keys(defaults).map(k=>[k,parse(k)]))};
       try {
+        if(s.mode==='official'){
+          s.itemId=get('item').value.trim().toUpperCase().replace(/^MLB-/,'MLB');
+          if(!/^MLB\d{5,17}$/.test(s.itemId))throw Error('Selecione um anúncio da loja ou informe o ID MLB.');
+          int(s.price,'price',MAX,1);inputs(s);
+          let promise;
+          pending=true;notify('Consultando a tarifa do anúncio no Mercado Livre…');
+          this.dispatchEvent(new CustomEvent('lord-profit-quote',{bubbles:true,detail:{itemId:s.itemId,priceCents:s.price,respond:value=>{promise=value;}}}));
+          if(!promise)throw Error('Selecione a loja vinculada ao conector oficial.');
+          try{s.quote=await promise;}catch{throw Error('Tarifa indisponível. Confira se a loja está conectada, se o anúncio pertence a ela e se a logística é compatível. Nenhum valor foi estimado.');}
+          if(expected!==revision||!this.isConnected)return;
+          provenance='Mercado Livre · cotação oficial para '+s.itemId+' em '+new Date(s.quote.observedAt).toLocaleString('pt-BR')+'. Não inclui frete; um novo preço exige nova consulta.';
+        }
         const value=simulate(s);
         current={...value, minimum:minimumPrice(s,0),targetPrice:minimumPrice(s)};
         const dl=output.querySelector('dl');
@@ -158,8 +188,9 @@ if (typeof customElements!=='undefined') customElements.define('lord-profit',cla
           const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=k;dd.textContent=value(current);return [dt,dd];
         }));
         output.hidden=false;exportBtn.disabled=false;
-        notify('Estimativa calculada. Confirme as tarifas no anúncio ou extrato; não é orientação fiscal.');
-      } catch(e) { notify(e.message); }
+        notify(provenance||'Estimativa calculada. Confirme as tarifas no anúncio ou extrato; não é orientação fiscal.');
+      } catch(e) { if(expected===revision&&this.isConnected)notify(e.message); }
+      finally{pending=false;}
     });
     const save=(content,type,name)=>{
       const url=URL.createObjectURL(new Blob([content],{type}));
@@ -167,7 +198,7 @@ if (typeof customElements!=='undefined') customElements.define('lord-profit',cla
     };
     exportBtn.addEventListener('click',()=>{
       if(!current) return;
-      const rows=[['Plataforma',policies[get('platform').value].label],['Origem',get('mode').selectedOptions[0].textContent],['Revisão',REVIEWED],...results.map(([k,f])=>[k,f(current)])];
+      const rows=[['Plataforma',policies[get('platform').value].label],['Origem',get('mode').selectedOptions[0].textContent],['Revisão',REVIEWED],['Evidência',provenance],...results.map(([k,f])=>[k,f(current)])];
       const csv=rows.map(r=>r.map(x=>'"'+x.replaceAll('"','""')+'"').join(';')).join('\r\n');
       save('\uFEFF'+csv,'text/csv;charset=utf-8','lord-profit-relatorio.csv');
     });
@@ -178,13 +209,17 @@ if (typeof customElements!=='undefined') customElements.define('lord-profit',cla
       try{
         if(file.size>16000) throw Error();
         const data=JSON.parse(await file.text()),v=data?.values;
-        if(data?.version!==1||!v||!Object.hasOwn(policies,v.platform)||!['manual','reference'].includes(v.mode))throw Error();
+        if(data?.version!==1||!v||!Object.hasOwn(policies,v.platform)||!['manual','reference','official'].includes(v.mode))throw Error();
         for(const k of Object.keys(defaults)) if(typeof v[k]!=='string'||(v[k]&&!/^\d{1,8}(?:\.\d{1,2})?$/.test(v[k])))throw Error();
-        for(const k of ['platform','mode',...Object.keys(defaults)])get(k).value=v[k];
+        get('platform').value=v.platform;
+        refresh(); get('mode').value=v.mode;
+        for(const k of Object.keys(defaults))get(k).value=v[k];
+        get('item').value=typeof v.item==='string'&&/^MLB-?\d{5,17}$/i.test(v.item)?v.item:'';
         invalidate();refresh();notify('Cenário carregado. Simule para recalcular com as regras desta versão.');
       }catch{notify('Arquivo de cenário inválido.');}
       finally{savedFile.value='';}
     });
+    if(Object.hasOwn(policies,this.dataset.platform||''))get('platform').value=this.dataset.platform;
     refresh();
   }
 });
