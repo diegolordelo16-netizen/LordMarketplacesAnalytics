@@ -47,7 +47,7 @@ export const RUNTIME={name:'llama-b12024-bin-win-cpu-x64.zip',sha256:'a8a1bc0167
 export function qwenSupported(){return process.platform==='win32'&&process.arch==='x64';}
 export function qwenModelDirectory(dataDir:string){return join(dataDir,'models','qwen35');}
 export function qwenDirectory(dataDir:string){return join(qwenModelDirectory(dataDir),'runtime-b12024');}
-type DownloadStatus={state:'IDLE'|'DOWNLOADING'|'READY'|'FAILED'|'UNSUPPORTED';bytes:number;phase?:string};
+type DownloadStatus={state:'IDLE'|'DOWNLOADING'|'READY'|'FAILED'|'UNSUPPORTED';bytes:number;phase?:string;error?:string};
 let download:DownloadStatus={state:'IDLE',bytes:0};
 export function qwenStatus(dataDir?:string){
  return {...download,supported:qwenSupported(),runtime:!!dataDir&&existsSync(join(qwenDirectory(dataDir),'llama-mtmd-cli.exe')),filesPresent:!!dataDir&&QWEN_FILES.every(f=>existsSync(join(qwenModelDirectory(dataDir),f.name)))};
@@ -66,7 +66,7 @@ export async function fetchVerifiedFile(url:string,target:string,sha:string,maxB
    if(![301,302,303,307,308].includes(response.status))break;
    const location=response.headers.get('location');await response.body?.cancel();if(!location)throw Error('redirect inválido');current=new URL(location,current);
   }
-  if(!response?.ok||!response.body)throw Error('download recusado');
+  if(!response?.ok||!response.body)throw Error('HTTP_'+(response?.status??0));
   const reader=response.body.getReader(),file=await open(part,'wx',0o600),hash=createHash('sha256');let bytes=0;
   try{
    for(;;){if(!allowed())throw Error('download revogado');const {done,value}=await reader.read();if(done)break;
@@ -85,8 +85,10 @@ async function runtimeFiles(root:string):Promise<string[]>{
  return result;
 }
 async function provisionRuntime(root:string,allowed:()=>boolean){
+ download.phase='RUNTIME_DOWNLOAD';
  const archive=join(root,RUNTIME.name);
  await fetchVerifiedFile(RUNTIME.url,archive,RUNTIME.sha256,100_000_000,allowed,n=>download.bytes+=n);
+ download.phase='RUNTIME_EXTRACT';
  const stage=await mkdtemp(join(root,'runtime-stage-'));
  const ready=await mkdtemp(join(root,'runtime-ready-'));
  try{
@@ -97,9 +99,13 @@ async function provisionRuntime(root:string,allowed:()=>boolean){
    const timeout=setTimeout(()=>{child.kill();reject(Error('runtime timeout'));},120000);
    child.on('error',e=>{clearTimeout(timeout);reject(e);});child.on('close',code=>{clearTimeout(timeout);code===0?resolve():reject(Error('runtime extraction failed'));});
   });
+  download.phase='RUNTIME_VALIDATE';
   const files=await runtimeFiles(stage),exes=files.filter(p=>p.toLowerCase().endsWith('\\llama-mtmd-cli.exe'));
-  if(exes.length!==1||!files.some(p=>/license|notice|copying/i.test(p.split(/[\\/]/).pop()??''))||!allowed())throw Error('runtime incompleto');
+  if(exes.length!==1)throw Error('RUNTIME_EXECUTABLE_COUNT_'+exes.length);
+  if(!files.some(p=>/license|notice|copying/i.test(p.split(/[\\/]/).pop()??'')))throw Error('RUNTIME_LICENSE_MISSING');
+  if(!allowed())throw Error('download revogado');
   const dest=join(root,'runtime-b12024');
+  download.phase='RUNTIME_COPY';
   await cp(dirname(exes[0]!),ready,{recursive:true});
   const notices=join(ready,'upstream-licenses');await mkdir(notices,{recursive:true});
   let i=0;for(const p of files.filter(p=>/license|notice|copying/i.test(p.split(/[\\/]/).pop()??'')))await cp(p,join(notices,String(i++)+'-'+p.split(/[\\/]/).pop()));
@@ -118,10 +124,11 @@ export async function downloadQwenModels(dataDir:string,allowed:()=>boolean){
   await mkdir(root,{recursive:true});await provisionRuntime(root,allowed);
   download.phase='MODELS';
   for(const f of QWEN_FILES)await fetchVerifiedFile('https://huggingface.co/ggml-org/Qwen3.5-4B-GGUF/resolve/'+QWEN_REVISION+'/'+f.name,join(root,f.name),f.sha256,4_000_000_000,allowed,n=>download.bytes+=n);
+  download.phase='LICENSES';
   await cp(join(__dirname,'third-party','qwen','LICENSE'),join(root,'QWEN-LICENSE'));
   await cp(join(__dirname,'third-party','qwen','NOTICE.md'),join(root,'QWEN-NOTICE.md'));
   download={...download,state:'READY',phase:'COMPLETE'};
- }catch{download={...download,state:'FAILED'};}
+ }catch(e){const reason=e instanceof Error?e.message:'unknown';const code=(e as NodeJS.ErrnoException)?.code;download={...download,state:'FAILED',error:typeof code==='string'&&/^[A-Z0-9_]+$/.test(code)?code:/^(HTTP_\d+|RUNTIME_[A-Z0-9_]+|download revogado|download recusado|integridade ou autorização inválida|runtime extraction failed|runtime timeout|arquivo excedeu limite|fetch failed|redirect inválido)$/.test(reason)?reason:'PROVISION_FAILED'};}
  return download;
 }
 let busy=false;
