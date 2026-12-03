@@ -1,25 +1,64 @@
 /** Actual installed Windows panel in Chromium. Speech API events are explicitly simulated; no physical mic is accessed. */
 import assert from 'node:assert/strict';
 import {pathToFileURL} from 'node:url';
-import {mkdirSync,writeFileSync} from 'node:fs';
+import {mkdirSync,writeFileSync,appendFileSync} from 'node:fs';
 import {join} from 'node:path';
 assert.equal(process.platform,'win32');
 assert.ok(process.env.LORD_PLAYWRIGHT_MODULE);
 const base=process.argv[2],output=process.argv[3];
 assert.match(base,/^http:\/\/127\.0\.0\.1:\d+$/);
-const {chromium}=await import(pathToFileURL(process.env.LORD_PLAYWRIGHT_MODULE).href);
-const browser=await chromium.launch({headless:true});
+assert.ok(output,'Evidence directory is required');
+mkdirSync(output,{recursive:true});
+const started=Date.now();
+let phase='startup',browser,page,native;
+const log=(name,detail='')=>{
+ phase=name;
+ const line=JSON.stringify({phase,elapsedMs:Date.now()-started,detail});
+ appendFileSync(join(output,'cockpit-progress.jsonl'),line+'\n');
+ console.log('COCKPIT_PHASE '+line);
+};
+const bounded=async(label,ms,fn)=>{
+ let timer;
+ try{return await Promise.race([Promise.resolve().then(fn),new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error(label+' exceeded '+ms+'ms')),ms);})]);}
+ finally{clearTimeout(timer);}
+};
+// Remain below the parent process's 180s deadline and always leave a diagnostic.
+const watchdog=setTimeout(()=>{
+ writeFileSync(join(output,'cockpit-failure.json'),JSON.stringify({phase,elapsedMs:Date.now()-started,error:'Cockpit watchdog exceeded 155s',passed:false},null,2));
+ console.error('COCKPIT_WATCHDOG '+phase);
+ process.exit(1);
+},155000);
 try{
- const native=await browser.newPage();await native.goto(base+'/app');await native.locator('.workspace-directory').waitFor();
- const actualEnvironment=await native.evaluate(async()=>{
+ log('import-playwright');
+ const {chromium}=await bounded('Playwright import',12000,()=>import(pathToFileURL(process.env.LORD_PLAYWRIGHT_MODULE).href));
+ log('launch-chromium');
+ browser=await chromium.launch({headless:true,timeout:25000});
+ log('native-panel');
+ native=await bounded('native page creation',12000,()=>browser.newPage());
+ native.setDefaultTimeout(15000);native.setDefaultNavigationTimeout(20000);
+ await native.goto(base+'/app');await native.locator('.workspace-directory').waitFor();
+ log('native-speech-probe');
+ const actualEnvironment=await bounded('native speech probe',14000,()=>native.evaluate(async()=>{
   const R=globalThis.SpeechRecognition||globalThis.webkitSpeechRecognition;
-  let availability=null,permission=null;
-  try{if(typeof R?.available==='function'&&'processLocally' in R.prototype)availability=await R.available({langs:['pt-BR'],processLocally:true});}catch{}
-  try{permission=(await navigator.permissions.query({name:'microphone'})).state;}catch{}
-  return {recognitionSupported:typeof R==='function',localAvailability:availability,microphonePermission:permission,localBrazilianVoices:globalThis.speechSynthesis?.getVoices().filter(v=>v.localService&&/^pt[-_]br$/i.test(v.lang)).length??0};
- });
- await native.close();
- const page=await browser.newPage({viewport:{width:1440,height:1000}}),errors=[];
+  // Native capabilities are informational; unavailable/timeout is never a successful physical microphone test.
+  const probe=async(fn)=>{
+   let timer;
+   try{return await Promise.race([Promise.resolve().then(fn).then(value=>({status:'observed',value})),new Promise(resolve=>{timer=setTimeout(()=>resolve({status:'timeout',value:null}),4500);})]);}
+   catch(error){return {status:'error',value:null,error:String(error)};}
+   finally{clearTimeout(timer);}
+  };
+  const recognition=typeof R?.available==='function'&&'processLocally' in R.prototype
+   ? await probe(()=>R.available({langs:['pt-BR'],processLocally:true})) : {status:'unsupported',value:null};
+  const microphone=await probe(async()=>(await navigator.permissions.query({name:'microphone'})).state);
+  return {recognitionSupported:typeof R==='function',localAvailability:recognition.value,microphonePermission:microphone.value,localBrazilianVoices:globalThis.speechSynthesis?.getVoices().filter(v=>v.localService&&/^pt[-_]br$/i.test(v.lang)).length??0,recognitionProbe:recognition.status,microphoneProbe:microphone.status};
+ }));
+ log('native-speech-probe-complete',actualEnvironment);
+ writeFileSync(join(output,'native-speech-environment.json'),JSON.stringify(actualEnvironment,null,2));
+ await bounded('native page close',8000,()=>native.close());native=null;
+ log('simulated-voice-page');
+ page=await bounded('fixture page creation',12000,()=>browser.newPage({viewport:{width:1440,height:1000}}));
+ page.setDefaultTimeout(15000);page.setDefaultNavigationTimeout(20000);
+ const errors=[];
  page.on('pageerror',e=>errors.push(e.message));
  await page.addInitScript(()=>{
   const f=window.__voiceFixture={starts:0,aborts:0,spoken:[],availability:'available',deny:false,localVoice:true};
@@ -34,10 +73,12 @@ try{
   }
   Object.defineProperty(window,'SpeechRecognition',{configurable:true,value:R});
  });
+ log('fixture-panel-load');
  await page.goto(base+'/app');await page.locator('.workspace-directory').waitFor();await page.locator('.lord-pulse-grid[aria-busy=false]').waitFor();
  assert.equal(await page.locator('html').getAttribute('data-lord-theme'),'dark');
  assert.equal(await page.locator('.workspace-module').count(),56); // 56 other modules + cockpit
  assert.ok(await page.locator('.exec-hero img').evaluate(img=>img.complete&&img.naturalWidth>0));
+ log('search-shortcuts');
  await page.getByRole('button',{name:'Buscar módulo',exact:true}).click();
  await page.locator('#nav-search').fill('taxas');
  assert.ok(await page.locator('#nav-result-items [data-view=finance]').isVisible());
@@ -45,6 +86,7 @@ try{
  const ready=view=>page.locator('#view[data-render-view='+view+'][data-render-state=ready]').waitFor();
  await page.locator('.lord-cockpit-link[data-view=finance]').click();await ready('finance');
  await page.locator('#nav-groups [data-view=exec]').click();await ready('exec');await page.locator('.lord-pulse-grid[aria-busy=false]').waitFor();
+ log('briefing');
  assert.equal(await page.evaluate(()=>window.__voiceFixture.spoken.length),0);
  await page.getByRole('button',{name:'Ouvir briefing',exact:true}).click();
  const brief=await page.evaluate(()=>window.__voiceFixture.spoken[0]);assert.equal(brief.lang,'pt-BR');assert.equal(brief.local,true);assert.match(brief.text,/Central de bordo/);
@@ -52,22 +94,42 @@ try{
  const listen=()=>page.getByRole('button',{name:'Falar agora',exact:true}).click();
  const speak=async transcript=>{await listen();await page.getByText('Ouvindo um comando…',{exact:true}).waitFor();await page.evaluate(t=>window.__voiceFixture.active.onresult({resultIndex:0,results:[{isFinal:true,0:{transcript:t}}]}),transcript);};
  const type=async text=>{await page.locator('#lord-command-dialog input').fill(text);await page.getByRole('button',{name:'Executar comando',exact:true}).click();};
+ log('jarvis-stock');
  await open();assert.equal(await page.evaluate(()=>window.__voiceFixture.starts),0);
  await speak('Jarvis, abra o estoque');await ready('inventory');
  assert.deepEqual(await page.evaluate(()=>window.__voiceFixture.options),{langs:['pt-BR'],processLocally:true});
+ log('jarvis-refresh');
  await open();await speak('atualizar o painel');await ready('exec');await page.locator('.lord-pulse-grid[aria-busy=false]').waitFor();
+ log('microphone-denied');
  await open();await page.evaluate(()=>{window.__voiceFixture.deny=true;});await listen();await page.getByText('Microfone não autorizado.',{exact:false}).waitFor();
  await type('abrir estoque');await ready('inventory');
+ log('language-unavailable');
  await open();const before=await page.evaluate(()=>window.__voiceFixture.starts);await page.evaluate(()=>{window.__voiceFixture.deny=false;window.__voiceFixture.availability='unavailable';});
  await listen();await page.getByText('Português local indisponível',{exact:false}).waitFor();assert.equal(await page.evaluate(()=>window.__voiceFixture.starts),before);
  await type('abrir painel');await ready('exec');
+ log('unsafe-command-rejected');
  await open();await type('alterar preços e publicar campanhas');await page.getByText('Não reconheci um comando disponível.',{exact:false}).waitFor();
  assert.equal(await page.locator('#view').getAttribute('data-render-view'),'exec');
  await type('atualizar o painel');await page.getByText('Atualizando a central.',{exact:true}).waitFor();
  await page.locator('.lord-pulse-grid[aria-busy=false]').waitFor();
+ log('local-synthesis-unavailable');
  await page.evaluate(()=>{window.__voiceFixture.localVoice=false;});await page.getByRole('button',{name:'Ouvir briefing',exact:true}).click();await page.getByText('Nenhuma voz local em português do Brasil disponível.',{exact:false}).waitFor();
  assert.ok(await page.locator('.lord-voice-transcript').isVisible());assert.deepEqual(errors,[]);
- mkdirSync(output,{recursive:true});await page.screenshot({path:join(output,'installed-cockpit.png'),fullPage:true});
+ log('capture-success-evidence');await page.screenshot({path:join(output,'installed-cockpit.png'),fullPage:true,timeout:10000});
  const report={installedWindows:true,actualChromium:true,cockpit:true,searchAndShortcuts:true,modules:57,voiceEvents:'simulated-Web-Speech-API',realMicrophoneTested:false,actualEnvironment,briefingPtBR:true,openStock:true,refreshPanel:true,deniedMicrophoneFallback:true,missingLanguagePackageFallback:true,typedCommands:true,missingLocalSynthesisFallback:true,unsafeCommandRejected:true};
  writeFileSync(join(output,'installed-cockpit-voice.json'),JSON.stringify(report,null,2));console.log('INSTALLED_COCKPIT_VOICE_EVIDENCE '+JSON.stringify(report));
-}finally{await browser.close();}
+}catch(error){
+ const failedPhase=phase;
+ writeFileSync(join(output,'cockpit-failure.json'),JSON.stringify({phase:failedPhase,elapsedMs:Date.now()-started,error:String(error?.stack??error),passed:false},null,2));
+ console.error('COCKPIT_FAILURE '+failedPhase+' '+String(error));
+ const failingPage=page??native;
+ if(failingPage)try{await bounded('failure screenshot',6000,()=>failingPage.screenshot({path:join(output,'cockpit-failure.png'),timeout:5000}));}catch{}
+ throw error;
+}finally{
+ try{
+  if(browser){log('close-browser');await bounded('browser close',8000,()=>browser.close());}
+ }catch(error){
+  writeFileSync(join(output,'cockpit-cleanup-failure.json'),JSON.stringify({passed:false,error:String(error)},null,2));
+  throw error;
+ }finally{clearTimeout(watchdog);}
+}
