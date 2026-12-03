@@ -3,7 +3,7 @@
   'use strict';
   const KEY='mi.competitor.radar.v1';
   const missing='Não exibido';
-  const marketName={mercado_livre:'Mercado Livre',shopee:'Shopee (experimental)'};
+  const marketName={mercado_livre:'Mercado Livre',shopee:'Shopee (experimental)',tiktok_shop:'TikTok Shop Brasil (experimental)'};
   const periodName={LAST_30_DAYS:'últimos 30 dias',LAST_MONTH:'mês passado',UNDISCLOSED:'período não informado'};
   const kindName={LOWER_BOUND:'mínimo público',ROUNDED:'número arredondado',REPORTED:'contagem pública'};
   const formatPrice=n=>n==null?missing:new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'}).format(n/100);
@@ -62,7 +62,8 @@
     function card(row,capture){
       const box=node('article');box.className='radar-public-item';
       const link=node('a',row.title);link.href=row.url;link.target='_blank';link.rel='noopener noreferrer';
-      if(row.offerMayDependOnSelection)link.title='O link abre a variante padrão; confira a seleção na página.';
+      if(row.experimental)link.title='Abre a ficha pública; variante não homologada.';
+      else if(row.offerMayDependOnSelection)link.title='O link abre a variante padrão; confira a seleção na página.';
       box.append(link,line('Escopo',row.scope==='CATALOG'?'Catálogo; não atribuir vendas ao lojista da oferta principal':'Anúncio individual'),line('Loja',row.seller||missing),line('Vendidos',labelSold(row)),
         line('Preço exibido',formatPrice(row.priceCents)),line('Estrelas',row.rating===null?missing:String(row.rating).replace('.',',')),line('Vídeo',videoText(row)));
       if(row.variant?.length)box.append(line('Seleção visível',row.variant.join(' · ')));
@@ -98,8 +99,8 @@
           })));
         comparison.scrollIntoView({block:'nearest'});
       });
-      comp.disabled=row.scope!=='LISTING';
-      if(comp.disabled)comp.title='Abra o anúncio individual do lojista antes de comparar.';
+      comp.disabled=row.scope!=='LISTING'||row.experimental===true;
+      if(comp.disabled)comp.title=row.experimental?'Envio ao painel indisponível até homologar a leitura deste marketplace.':'Abra o anúncio individual do lojista antes de comparar.';
       box.append(watch,comp);return box;
     }
     async function refresh(){
@@ -111,6 +112,14 @@
         const r=await chrome.tabs.sendMessage(tab.id,{type:'MI_PUBLIC_RADAR_READ'},{frameId:0});
         const [next]=await chrome.tabs.query({active:true,currentWindow:true});
         if(turn!==generation)return;
+        const tiktokReasons={
+          TIKTOK_ACCESS_RESTRICTED:'TikTok Shop pediu login ou verificação. Nenhum dado foi coletado.',
+          TIKTOK_MARKET_MISMATCH:'TikTok Shop exibiu uma moeda diferente de BRL. Nenhum dado foi coletado.',
+          TIKTOK_UNVERIFIED_MARKUP:'TikTok Shop Brasil experimental: não foi possível verificar a identidade pública do anúncio.'
+        };
+        if(next?.id===tab.id&&next?.url===tab.url&&Object.hasOwn(tiktokReasons,r?.reason)){
+          status.textContent=tiktokReasons[r.reason];return;
+        }
         if(!r?.rows?.length||next?.id!==tab.id||next?.url!==r.sourceUrl)throw Error('no verified rows');
         const capture={...r,tabId:tab.id};active=capture;
         list.replaceChildren(...capture.rows.map(row=>card(row,capture)));

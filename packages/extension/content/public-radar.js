@@ -20,7 +20,7 @@
       if(catalog || product) return {id:(catalog || product)[1].toUpperCase(),scope:'CATALOG'};
       if (offer && url.hostname === 'produto.mercadolivre.com.br') return {id:'MLB'+offer[1],scope:'LISTING'};
     } else {
-      const x = p.match(/(?:-i\.|\/product\/)(\d{1,17})[./](\d{1,17})\/?$/);
+      const x = p.match(/^\/product\/(\d{1,17})\/(\d{1,17})\/?$/) || p.match(/^\/[^/]+-i\.(\d{1,17})\.(\d{1,17})\/?$/);
       if (x) return {id:x[1]+'.'+x[2],scope:'LISTING'};
     }
     return null;
@@ -35,7 +35,8 @@
       if (/^\/loja\/[a-z0-9-]+(?:\/|$)/i.test(url.pathname)) return {market,kind:'STORE'};
       if(url.hostname==='lista.mercadolivre.com.br' && url.pathname.length>1) return {market,kind:'SEARCH'};
     } else {
-      if(url.pathname==='/search' && url.searchParams.has('keyword')) return {market,kind:'SEARCH'};
+      if(url.pathname==='/search' && url.searchParams.get('keyword')?.trim()) return {market,kind:'SEARCH'};
+      if(/^\/list(?:\/[^/]+){1,5}\/?$/.test(url.pathname)) return {market,kind:'SEARCH',indexedList:true};
       if(/^\/shop\/\d+\/?$/.test(url.pathname)) return {market,kind:'STORE'};
     }
     return null;
@@ -64,6 +65,18 @@
     const n=m ? Number(m[1].replace(/\./g,''))*100+Number(m[2]||0) : NaN;
     return Number.isSafeInteger(n)&&n>=0&&n<=1e10?n:null;
   }
+  // Indexed Shopee BR product anchors mix title, offer/payment and a bare score. The score may
+  // be store reputation; only an explicitly product-scoped selector can populate rating.
+  function shopeeIndexedOffer(raw) {
+    const label=normalize(raw);
+    const m=label.match(/^(.{2,300}?)\s*(R\$\s*(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2})(.*)$/);
+    if(!m || /^\d+\.\s/.test(m[1]))return null; // skip the duplicate, numbered SEO summary
+    const tail=normalize(m[3]);
+    // This is a candidate link, not comparable delivered price. Withhold mixed offers,
+    // ranges, or advertised Pix conditions when the schema has no payment discriminator.
+    const priceCents= !tail||/^(?:[0-5][.,]\d{1,2})$/.test(tail) ? brlLabel(m[2]):null;
+    return {title:m[1].trim(),priceCents};
+  }
   function read(document, rawUrl, style) {
     const url=parseUrl(rawUrl),ctx=pageType(url);
     if(!ctx) return {rows:[],kind:null};
@@ -75,6 +88,7 @@
     const get=(root,sel,max)=>clean(first(root,sel),max);
     const one=values=>[...new Set(values.filter(v=>v!==null))].length===1?values.find(v=>v!==null):null;
     const isMl=ctx.market==='mercado_livre';
+    if(!isMl && els(document,'h1, h2, [role="heading"]').some(e=>/^login necessário$/i.test(clean(e,80)))) return {rows:[],kind:null};
     function price(root,isDetail){
       const source=isMl?(isDetail?'.ui-pdp-price__second-line .andes-money-amount:not(.andes-money-amount--previous)':'.poly-price__current .andes-money-amount:not(.andes-money-amount--previous)'):'[data-sqe="price"], [data-testid="product-price"]';
       return one(els(root,source).slice(0,8).map(e=>{
@@ -106,17 +120,29 @@
       const rating=one(els(root,ratingNodes).slice(0,15).flatMap(e=>[ratingLabel(clean(e,90),true),ratingLabel(e.getAttribute('aria-label'))]));
       const seller=id.scope==='CATALOG'?null:get(root,isMl?(detail?'.ui-pdp-seller-summary__link, .ui-pdp-seller__header__title, .ui-pdp-seller__link-trigger, [class*="ui-pdp-seller"] a[href*="/loja/"], [class*="ui-seller-data"] a[href*="/loja/"]':'.poly-component__seller'):'[data-testid="shop-name"], [data-sqe="shop-name"]',160).replace(/^por\s+/i,'')||null;
       const variant=detail&&isMl?els(root,'.ui-pdp-variations [aria-pressed="true"], .ui-pdp-variations [aria-checked="true"], .ui-pdp-outside_variations__thumbnails__item--SELECTED').map(e=>normalize(e.getAttribute('aria-label')||clean(e,80)).replace(/^.*?,\s*selecionado,\s*/i,'').slice(0,80)).filter(Boolean).slice(0,5):[];
-      const video=detail&&isMl&&els(root,'.ui-pdp-gallery [class*="clip-icon"], .ui-pdp-gallery [aria-label^="Vídeo"], .ui-pdp-gallery [aria-label^="Reproduzir vídeo"]').length?'OBSERVED':null;
+      // Shopee's indexed BR page shows an explicit play icon before the product heading.
+      const mlClip=detail&&isMl&&els(root,'.ui-pdp-gallery [class*="clip-icon"], .ui-pdp-gallery [aria-label^="Vídeo"], .ui-pdp-gallery [aria-label^="Reproduzir vídeo"]').length;
+      const shpClip=detail&&!isMl&&els(root,'img[alt="icon video play" i]').some(e=>Boolean(e.compareDocumentPosition(titleEl)&4));
+      const video=mlClip||shpClip?'OBSERVED':null;
       // Never save navigation/session parameters. Variation-specific prices stay in the profile's snapshots.
-      const offerMayDependOnSelection = variant.length>0 || item.searchParams.has('attributes') || item.searchParams.has('variationId');
+      const offerMayDependOnSelection = variant.length>0 || item.searchParams.has('attributes') || item.searchParams.has('variationId') || (!isMl && item.searchParams.has('extraParams'));
       const savedUrl=new URL(item.href);
       savedUrl.search='';savedUrl.hash='';
       return {...id,market:ctx.market,title,seller,url:savedUrl.href,sold,priceCents:price(root,detail),rating,variant,offerMayDependOnSelection,video};
     }
-    const roots=ctx.kind==='DETAIL'?[document]:els(document,isMl?'.poly-card, .ui-search-result':'.shopee-search-item-result__item, [data-sqe="item"]');
+    function indexedShopee(anchor) {
+      const item=parseUrl(anchor.href);
+      const id=identity(item,'shopee');
+      const offer=shopeeIndexedOffer(clean(anchor,500));
+      if(!id||!offer)return null;
+      const offerMayDependOnSelection=item.searchParams.has('extraParams')||item.searchParams.has('variationId');
+      item.search='';item.hash='';
+      return {...id,market:'shopee',title:offer.title,seller:null,url:item.href,sold:[],priceCents:offer.priceCents,rating:null,variant:[],offerMayDependOnSelection,video:null};
+    }
+    const roots=ctx.kind==='DETAIL'?[document]:ctx.indexedList?els(document,'a[href*="-i."], a[href^="/product/"]'):els(document,isMl?'.poly-card, .ui-search-result':'.shopee-search-item-result__item, [data-sqe="item"]');
     const seen=new Set(),rows=[];
     for(const root of roots.slice(0,120)){
-      const row=extract(root,ctx.kind==='DETAIL');
+      const row=ctx.indexedList?indexedShopee(root):extract(root,ctx.kind==='DETAIL');
       if(!row||seen.has(row.id+'|'+row.scope))continue;
       seen.add(row.id+'|'+row.scope); rows.push(row);
       if(rows.length>=20)break;
@@ -129,5 +155,5 @@
     respond(read(document,location.href,getComputedStyle));
     return false;
   });
-  if(typeof module!=='undefined' && module.exports)module.exports={soldLabel,ratingLabel,brlLabel,identity,parseUrl,pageType,read};
+  if(typeof module!=='undefined' && module.exports)module.exports={soldLabel,ratingLabel,brlLabel,identity,parseUrl,pageType,read,shopeeIndexedOffer};
 })();

@@ -58,6 +58,16 @@
     },
     {
       "matches": [
+        "https://shop.tiktok.com/br/pdp/*"
+      ],
+      "js": [
+        "content/dom-utils.js",
+        "content/tiktok-public-radar.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
         "https://sellercentral.amazon.com.br/*"
       ],
       "js": [

@@ -77,3 +77,37 @@ describe('radar público: evidência dos vendidos, identidade e segurança',()=>
     expect(Object.keys(store)).toHaveLength(100);
   });
 });
+
+describe('radar Shopee BR: descoberta pública em /list e indícios de mídia',()=>{
+  const listing='https://shopee.com.br/Capacete-Race-Tech-Hit-Monocolor-Tit%C3%A2nio-Fosco-i.399729312.22498462448';
+  const url='https://shopee.com.br/list/Capacete/Race%20Tech/Titanium%20Fosco';
+  const parseDom=browserFile('content/public-radar.js',{window:{MI_DOM:{hasChallenge:()=>false}}});
+  const style=()=>({visibility:'visible',display:'block',opacity:'1'});
+  function element(label:string,extra={}) {
+    return {innerText:label,getClientRects:()=>[1],closest:()=>null,getAttribute:()=>null,...extra};
+  }
+  it('extrai candidato em cartão da página indexada sem atribuir preço Pix ou nota ambígua ao item',()=>{
+    const anchor=element('Capacete Race Tech Hit Monocolor Titânio Fosco R$270,67 no Pix-10%4.8',{href:listing+'?extraParams=%7B%22display_model_id%22%3A239421358202%7D'});
+    const duplicate=element('1. Capacete Race Tech Hit Monocolor Titânio Fosco R$284,91',{href:listing});
+    const external=element('Outro capacete R$99,90',{href:'https://shopee.com.br.example.org/Outro-i.42.123'});
+    const doc={querySelectorAll:(q:string)=>q.includes('a[href')?[anchor,duplicate,external]:[]};
+    const r=parseDom.read(doc,url,style);
+    expect(r.kind).toBe('SEARCH');
+    expect(r.rows).toHaveLength(1);
+    expect(r.rows[0]).toMatchObject({id:'399729312.22498462448',title:'Capacete Race Tech Hit Monocolor Titânio Fosco',priceCents:null,rating:null,seller:null,sold:[],offerMayDependOnSelection:true,url:listing});
+    expect(parseDom.shopeeIndexedOffer('Produto completo R$ 329,90')).toEqual({title:'Produto completo',priceCents:32990});
+    expect(parseDom.shopeeIndexedOffer('Produto completo R$ 229,90 a R$ 399,90')?.priceCents).toBeNull();
+    expect(parseDom.pageType(parseDom.parseUrl('https://shopee.com.br/verify/traffic/Outro-i.42.123'))).toBeNull();
+  });
+  it('reconhece ícone positivo anterior ao título, sem puxar nota ou contagem da loja',()=>{
+    const heading=element('Capacete Race Tech Hit Monocolor Titânio Fosco');
+    const clip=element('',{compareDocumentPosition:()=>4});
+    const after=element('',{compareDocumentPosition:()=>2});
+    for(const [icon,expected] of [[clip,'OBSERVED'],[after,null]] as const) {
+      const doc={querySelectorAll:(q:string)=>q.includes('h1')?[heading]:q.startsWith('img[')?[icon]:[]};
+      expect(parseDom.read(doc,listing,style).rows[0]).toMatchObject({video:expected,sold:[],rating:null,seller:null});
+    }
+    const signIn={querySelectorAll:(q:string)=>q.includes('h1')?[element('Login Necessário')]:[]};
+    expect(parseDom.read(signIn,listing,style)).toMatchObject({rows:[],kind:null});
+  });
+});
