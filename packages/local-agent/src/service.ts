@@ -40,6 +40,8 @@ import { SecretStore, hashPassword, sha256, verifyPassword } from './security/se
 import { DEFAULT_BUDGET, type GeminiClient } from './ai/gemini-client';
 import {renderVisionImage,visionLayoutSchema,validateVisionScreenshot} from './ai/vision-image';
 import {localOcrAvailable,localOmniAvailable,recognizeLocalPng,classifyLocalOcr} from './ai/local-ocr';
+import {runLocalQwen,qwenStatus,downloadQwenModels,qwenSupported} from './ai/local-qwen';
+import {consultDirectorQwen} from './ai/director-qwen-advisor';
 import {validateEvidence,evidencePrompt,compactSnapshots,feedbackSchema,type EvidenceSnapshot} from './ai/evidence-review';
 import {scoringSchema,benchmarkSchema,benchmarkQuality,syntheticCases,evidenceQuality,detailSchema,verifiedCorrection,comparisonAgreement} from './ai/reliability';
 import {adaptiveOpsSchema,evidenceConsensus,commercialLearning} from './ai/adaptive-operations';
@@ -112,6 +114,7 @@ function parseJsonObject(value: string | null | undefined): Record<string, unkno
 
 
 export interface ServiceDeps {
+  dataDir?: string;
   db: LocalDatabase;
   secrets: SecretStore;
   tasks: TaskScheduler;
@@ -123,6 +126,7 @@ export interface ServiceDeps {
 }
 
 export interface AuthContext {
+  sessionActive?:()=>boolean;
   userId: string;
   role: AccessRole;
   correlationId?: string;
@@ -219,6 +223,8 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'capture.accountSnapshots': 'view_reports',
   'capture.details':'view_reports',
   'capture.chartPoints':'view_reports',
+  'qwen.model.status': 'manage_accounts',
+  'qwen.model.download': 'manage_accounts',
   'capture.vision.get': 'execute_task',
   'capture.vision.set': 'manage_accounts',
   'capture.vision.lookup': 'execute_task',
@@ -1735,7 +1741,7 @@ export class LocalService {
     const visionPolicyKey=(accountId:string)=>'lord_control:vision_web:'+JSON.stringify(accountId);
     const visionPolicy=(accountId:string)=>{
       const row=db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?',visionPolicyKey(accountId));
-      return row?z.object({revision:z.string().uuid(),enabled:z.boolean(),automatic:z.boolean().default(false),apiFallback:z.boolean().default(false),screenshotAutomatic:z.boolean().default(false)}).strict().parse(JSON.parse(row.value_json)):{revision:null,enabled:false,automatic:false,apiFallback:false,screenshotAutomatic:false};
+      return row?z.object({revision:z.string().uuid(),enabled:z.boolean(),automatic:z.boolean().default(false),apiFallback:z.boolean().default(false),screenshotAutomatic:z.boolean().default(false),localQwen:z.literal(true).optional()}).strict().parse(JSON.parse(row.value_json)):{revision:null,enabled:false,automatic:false,apiFallback:false,screenshotAutomatic:false,localQwen:undefined};
     };
     const visionContext=navigationContext.extend({layoutHash:z.string().regex(/^[a-f0-9]{64}$/),pageKind:z.enum(['seller_dashboard','seller_listings','seller_ads','seller_inventory','seller_orders','seller_questions','seller_reputation','seller_returns','seller_complaints'])});
     const visionDiagnosis=z.enum(['TABLE_LAYOUT_CHANGED','LABELS_CHANGED','CHART_ONLY','EMPTY_OR_LOADING','UNSUPPORTED_LAYOUT']);
@@ -1743,13 +1749,31 @@ export class LocalService {
     const localHints=new Map<string,{revision:string;at:number;diagnosis:'TABLE_LAYOUT_CHANGED'|'LABELS_CHANGED'}>();
     const localHint=(i:z.infer<typeof visionContext>)=>{const value=localHints.get(visionMemoryKey(i));return value&&Date.now()-value.at<120000&&value.revision===visionPolicy(i.accountId).revision?value:null;};
     const visionPrefix=(accountId:string)=>'lord_control:vision_memory:'+JSON.stringify([accountId]).slice(0,-1)+',';
+    const qwenAdmin=(auth:AuthContext|null):auth is AuthContext=>!!auth&&auth.sessionActive?.()===true&&!auth.technicalExecutor&&auth.role==='super_admin'&&this.permitted(auth,'manage_accounts')&&!!db.row("SELECT id FROM users WHERE id=? AND role='super_admin' AND is_active=1",auth.userId);
+    this.register('qwen.model.status',(payload,auth)=>{
+      z.object({}).strict().parse(payload??{});
+      if(!qwenAdmin(auth))throw Error('administrador necessário');
+      return qwenStatus(this.deps.dataDir);
+    });
+    this.register('qwen.model.download',(payload,auth)=>{
+      z.object({confirmed:z.literal(true)}).strict().parse(payload);
+      if(!qwenAdmin(auth)||this.readEmergency().paused)throw Error('download não autorizado');
+      if(!this.deps.dataDir||!qwenSupported())return {ok:false,state:'UNSUPPORTED'};
+      const status=qwenStatus(this.deps.dataDir);
+      if(status.state==='DOWNLOADING')return {ok:true,state:'DOWNLOADING'};
+      this.audit(auth,'QWEN_MODEL_DOWNLOAD','installation',null,'STARTED');
+      void downloadQwenModels(this.deps.dataDir,()=>qwenAdmin(auth)&&!this.readEmergency().paused)
+        .then(result=>this.audit(auth,'QWEN_MODEL_DOWNLOAD','installation',null,result.state==='READY'?'OK':'FAILED',result.state))
+        .catch(()=>{try{this.audit(auth,'QWEN_MODEL_DOWNLOAD','installation',null,'FAILED');}catch{/* service closed */}});
+      return {ok:true,state:'DOWNLOADING'};
+    });
     this.register('capture.vision.get',payload=>{const i=navigationContext.strict().parse(payload);navigationAccount(i);return visionPolicy(i.accountId);});
     this.register('capture.vision.set',(payload,auth)=>db.transaction(()=>{
       if(auth?.role!=='super_admin')throw Error('super_admin necessário');
-      const i=navigationContext.extend({expectedRevision:z.string().uuid().nullable(),enabled:z.boolean(),automatic:z.boolean().optional(),apiFallback:z.boolean().optional(),screenshotAutomatic:z.boolean().optional(),confirmed:z.literal(true)}).strict().parse(payload);
+      const i=navigationContext.extend({expectedRevision:z.string().uuid().nullable(),enabled:z.boolean(),automatic:z.boolean().optional(),apiFallback:z.boolean().optional(),screenshotAutomatic:z.boolean().optional(),localQwen:z.boolean().optional(),confirmed:z.literal(true)}).strict().parse(payload);
       navigationAccount(i);const before=visionPolicy(i.accountId);
       if(before.revision!==i.expectedRevision)throw Error('revisão alterada');
-      const after={revision:randomUUID(),enabled:i.enabled,automatic:i.enabled&&(i.automatic??before.automatic),apiFallback:i.enabled&&(i.apiFallback??before.apiFallback),screenshotAutomatic:i.enabled&&(i.screenshotAutomatic??before.screenshotAutomatic)};saveControlSetting(visionPolicyKey(i.accountId),after,auth.userId);
+      const after={revision:randomUUID(),enabled:i.enabled,automatic:i.enabled&&(i.automatic??before.automatic),apiFallback:i.enabled&&(i.apiFallback??before.apiFallback),screenshotAutomatic:i.enabled&&(i.screenshotAutomatic??before.screenshotAutomatic),...(i.enabled&&(i.localQwen??before.localQwen)?{localQwen:true as const}:{})};saveControlSetting(visionPolicyKey(i.accountId),after,auth.userId);
       // A prior geometry-only failure must not prevent the first real-image diagnosis.
       // Keep strategies already proven by a persisted capture.
       if(after.screenshotAutomatic&&!before.screenshotAutomatic){
@@ -1765,7 +1789,7 @@ export class LocalService {
       const policy=visionPolicy(i.accountId),allowed=effectiveAiLimits(db,i.accountId).enabled;
       const fresh=row&&Date.now()-Date.parse(row.updated_at)<=30*86400000;
       const rule=db.row<{value_json:string;updated_at:string}>('SELECT value_json,updated_at FROM settings WHERE key=?','lord_control:vision_rule:'+visionMemoryKey(i));
-      return {enabled:true,revision:policy.revision,...(localOcrAvailable()?{localOcr:true}:{}),...(localOmniAvailable()?{localOmni:true}:{}),screenshotAutomatic:policy.screenshotAutomatic&&allowed,automatic:policy.automatic&&allowed,apiFallback:policy.apiFallback&&allowed,diagnosis:fresh?visionDiagnosis.parse(JSON.parse(row.value_json)):localHint(i)?.diagnosis??null,rule:fresh&&rule&&Date.now()-Date.parse(rule.updated_at)<=30*86400000?z.enum(['EXPLICIT_LISTING_TABLE','RETRY_DOM','SEMANTIC_TABLE','SEMANTIC_GRID']).parse(JSON.parse(rule.value_json)):null};
+      return {enabled:true,revision:policy.revision,...(policy.localQwen===true?{localQwen:true}:{}),...(localOcrAvailable()?{localOcr:true}:{}),...(localOmniAvailable()?{localOmni:true}:{}),screenshotAutomatic:policy.screenshotAutomatic&&allowed,automatic:policy.automatic&&allowed,apiFallback:policy.apiFallback&&allowed,diagnosis:fresh?visionDiagnosis.parse(JSON.parse(row.value_json)):localHint(i)?.diagnosis??null,rule:fresh&&rule&&Date.now()-Date.parse(rule.updated_at)<=30*86400000?z.enum(['EXPLICIT_LISTING_TABLE','RETRY_DOM','SEMANTIC_TABLE','SEMANTIC_GRID']).parse(JSON.parse(rule.value_json)):null};
     });
     const rememberVisionDiagnosis=(i:z.infer<typeof visionContext>&{diagnosis:z.infer<typeof visionDiagnosis>;source:string},auth:AuthContext)=>{
       const key=visionMemoryKey(i),prefix=visionPrefix(i.accountId);
@@ -1791,22 +1815,32 @@ export class LocalService {
     }));
     this.register('capture.vision.local',async(payload,auth)=>{
       if(!auth)throw Error('usuário autenticado necessário');
-      const i=visionContext.extend({screenshotPng:z.string().max(1_400_000),expectedRevision:z.string().uuid()}).strict().parse(payload);
+      const i=visionContext.extend({screenshotPng:z.string().max(1_400_000),expectedRevision:z.string().uuid(),director:z.object({jobId:z.string().uuid(),url:z.string().url().max(2048),filterSignature:z.string().max(512)}).strict().optional()}).strict().parse(payload);
       navigationAccount(i);
-      const allowed=()=>{const p=visionPolicy(i.accountId);return p.enabled&&p.revision===i.expectedRevision&&!this.readEmergency().paused&&this.permitted(auth,'execute_task');};
+      const directorAllowed=()=>{if(!i.director)return true;const row=collectionById(db,i.director.jobId);return auth.sessionActive?.()===true&&!auth.technicalExecutor&&!!row&&row.status==='CLAIMED'&&row.account_id===i.accountId&&row.url===i.director.url&&new URL(row.url).origin===i.origin&&directorCollectionAllowed(row,auth);};
+      const allowed=()=>{const p=visionPolicy(i.accountId);return p.enabled&&p.revision===i.expectedRevision&&!this.readEmergency().paused&&this.permitted(auth,'execute_task')&&directorAllowed();};
       if(!allowed())throw Error('OCR local não autorizado');
       if(!localOcrAvailable())return {ok:false,error:'LOCAL_OCR_UNAVAILABLE'};
       const recognized=await recognizeLocalPng(i.screenshotPng,localOmniAvailable());
       navigationAccount(i);
       if(!allowed())throw Error('autorização revogada durante OCR');
       const summary=classifyLocalOcr(recognized);
+      // Director consultation is never a recovery diagnosis, navigation command, or capture receipt.
+      const qwenPackage=qwenStatus(this.deps.dataDir);
+      const advisor=i.director?await consultDirectorQwen({ocr:recognized,pageKind:i.pageKind,enabled:visionPolicy(i.accountId).localQwen===true,available:qwenPackage.supported&&qwenPackage.runtime&&qwenPackage.filesPresent,allowed,reserve:()=>db.transaction(()=>{
+        if(!allowed()||db.row("SELECT 1 FROM audit_log WHERE action='DIRECTOR_QWEN_ATTEMPT' AND entity_id=?",i.director!.jobId))return false;
+        this.audit(auth,'DIRECTOR_QWEN_ATTEMPT','director_collection',i.director!.jobId,'STARTED',undefined,{accountId:i.accountId,layoutHash:i.layoutHash,advisoryOnly:true});
+        return true;
+      }),infer:runLocalQwen,dataDir:this.deps.dataDir}):null;
+      if(!allowed())throw Error('autorização revogada durante consulta local');
+      if(advisor)this.audit(auth,'DIRECTOR_QWEN_ADVICE','director_collection',i.director!.jobId,'OK',undefined,{accountId:i.accountId,layoutHash:i.layoutHash,...advisor});
       // Raw images/text are not persisted or sent externally. Only a bounded provisional hint.
       if(summary.candidate&&i.pageKind==='seller_listings'){
         if(localHints.size>=64){const oldest=localHints.keys().next().value;if(oldest!==undefined)localHints.delete(oldest);}
         localHints.set(visionMemoryKey(i),{revision:i.expectedRevision,at:Date.now(),diagnosis:summary.candidate});
       }
       this.audit(auth,'CAPTURE_LOCAL_OCR','account',i.accountId,'OK');
-      return {ok:true,engine:recognized.engine,elapsedMs:recognized.elapsedMs,lineCount:summary.lineCount,detectorStatus:recognized.detectorStatus??'UNAVAILABLE',regions:recognized.detectorStatus==='OK'?recognized.regions??[]:[],diagnosis:i.pageKind==='seller_listings'?summary.candidate:null};
+      return {ok:true,engine:recognized.engine,elapsedMs:recognized.elapsedMs,lineCount:summary.lineCount,detectorStatus:recognized.detectorStatus??'UNAVAILABLE',regions:recognized.detectorStatus==='OK'?recognized.regions??[]:[],diagnosis:i.pageKind==='seller_listings'?summary.candidate:null,...(advisor?{directorAdvice:advisor}:{})};
     });
     this.register('capture.vision.api',async(payload,auth)=>{
       if(!auth)throw Error('usuário autenticado necessário');
@@ -7066,7 +7100,7 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
     let resolved:AuthContext|null;
     try{resolved=req.token?this.resolveSession(req.token):null;}catch{return {id:req.id,ok:false,protocolVersion:1,error:{code:'AUTH_UNAVAILABLE',message:'autenticação indisponível; comando não executado'}};}
     const correlation=randomUUID();
-    const auth=resolved?{...resolved,correlationId:correlation}:null;
+    const auth=resolved?{...resolved,correlationId:correlation,sessionActive:()=>{const current=req.token?this.resolveSession(req.token):null;return current?.userId===resolved.userId&&current?.role===resolved.role;}}:null;
     // Scope is only a requested account, verified to exist; actor comes solely from the authenticated session.
     const rawScope=req.payload&&typeof req.payload==='object'?(req.payload as Record<string,unknown>).accountId:null;
     let accountId:string|null=null;

@@ -1876,7 +1876,9 @@ async function viewControlCenter(){
   const records=await api('control.scope.list',{accountId:accountId||undefined}).catch(()=>null);
   const scopes=records?scopedControlCard(records,accountId):card('Políticas granulares','<p>Consulta restrita à administração financeira.</p>');
   const ai=await api('control.ai.get',{accountId:accountId||null}).catch(()=>null);
-  const aiCard=ai?aiLimitsCard(ai,accountId):'';
+  const qwen=await api('qwen.model.status',{}).catch(()=>null);
+  const localCard=qwen?card('IA local — Qwen3.5-4B (consultor Director)','<p>Consultor de leitura do Director, não executa ações. Opcional, desativado por padrão. Download aproximado de 3,71 GB; os arquivos são verificados antes do uso. O botão instala também o runtime verificado no diretório de dados. Nenhuma imagem ou credencial é enviada ao provedor do modelo.</p><p>Runtime: '+esc(qwen.runtime?'presente':'ausente')+' · Arquivos: '+esc(qwen.filesPresent?'presentes (integridade conferida na inferência)':'incompletos')+' · Estado: '+esc(qwen.state)+' · '+num(qwen.bytes/1048576,1)+' MiB</p><button class="btn" data-act="qwen-download" '+(!qwen.supported||qwen.state==='DOWNLOADING'?'disabled':'')+'>Baixar / verificar pacote</button> <button class="btn" data-act="qwen-refresh">Atualizar estado</button>'+(accountId?'<p>Ativação por loja: selecione a origem oficial correspondente. As permissões de Gemini permanecem inalteradas.</p><label>Origem<select id="qwen-origin"><option>https://vendedores.mercadolivre.com.br</option><option>https://seller.shopee.com.br</option><option>https://sellercentral.amazon.com.br</option></select></label><button class="btn" data-act="qwen-policy-read">Consultar política</button> <button class="btn" data-act="qwen-enable">Ativar piloto nesta loja</button> <button class="btn" data-act="qwen-disable">Desativar piloto nesta loja</button><p id="qwen-policy-result" aria-live="polite"></p>':'')):'';
+  const aiCard=(ai?aiLimitsCard(ai,accountId):'')+localCard;
   if(!accountId)return stop+audit+scopes+aiCard+card('Lord Control Center','<p>Selecione uma loja para configurar Growth.</p>');
   const result=await api('control.policy.get',{accountId});
   const p=result.policy;
@@ -3060,6 +3062,11 @@ function createXlsxReport(report) {
 
 let compareRequestSequence=0;
 const ACTIONS = {
+  'qwen-download':async()=>{if(!confirm('Baixar runtime e cerca de 3,71 GB de modelos locais? Nenhum dado de loja será enviado.'))return;const r=await api('qwen.model.download',{confirmed:true});toast('Qwen: '+r.state);await renderView();},
+  'qwen-refresh':async()=>{await renderView();},
+  'qwen-policy-read':async()=>{const accountId=state.accountId,origin=$('#qwen-origin').value;const p=await api('capture.vision.get',{accountId,origin});if(state.accountId===accountId&&$('#qwen-policy-result'))$('#qwen-policy-result').textContent=p.localQwen?'Piloto ativado':'Piloto desativado';},
+  'qwen-enable':async()=>{const accountId=state.accountId,origin=$('#qwen-origin').value;if(!confirm('Ativar diagnóstico visual local nesta loja? Não habilita acesso externo nem altera anúncios.'))return;const p=await api('capture.vision.get',{accountId,origin});if(state.accountId!==accountId)return;await api('capture.vision.set',{accountId,origin,expectedRevision:p.revision,enabled:true,localQwen:true,confirmed:true});toast('Piloto ativado para a loja.');await renderView();},
+  'qwen-disable':async()=>{const accountId=state.accountId,origin=$('#qwen-origin').value;if(!confirm('Desativar o piloto local nesta loja?'))return;const p=await api('capture.vision.get',{accountId,origin});if(state.accountId!==accountId)return;await api('capture.vision.set',{accountId,origin,expectedRevision:p.revision,enabled:p.enabled,localQwen:false,confirmed:true});toast('Piloto desativado.');await renderView();},
   'lord-competitor-add':async()=>{
     const root=$('#lord-competitor-register'),accountId=state.accountId;
     if(!accountId||root?.dataset.account!==accountId)throw Error('Selecione a conta correta');
