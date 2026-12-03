@@ -1,3 +1,5 @@
+import { findJoomPulseEstimates, normalizeJoomPulseEstimate, type JoomPulseEstimate } from './joompulse-estimates';
+
 /**
  * Pure report layer: it consumes verified, normalized snapshots, never visits a marketplace,
  * approves a match, estimates traffic, or modifies the existing competitor history.
@@ -76,12 +78,12 @@ export type AuditSnapshot = {
   /** Positive signal only. Missing evidence means unknown, not that the listing has no video. */
   clip?: AuditFact<'observed'>;
 };
-export type AuditListingInput = { own: AuditSnapshot; candidates: AuditSnapshot[] };
+export type AuditListingInput = { own: AuditSnapshot; candidates: AuditSnapshot[]; joomPulse?: JoomPulseEstimate[] };
 export type AuditReportInput = { listings: AuditListingInput[]; coverage: AuditCoverage[] };
 type MatchReason = 'gtin' | 'attributes' | 'missing_identity' | 'conflicting_variant' | 'catalog_only' | 'seller_unverified';
 type Rival = { snapshot: AuditSnapshot; match: 'verified' | 'candidate' | 'different'; reason: MatchReason; priceDeltaCents?: number; freightDeltaCents?: number };
 type AuditAction={code:string; market:AuditMarketplace; priority:'agir'|'confirmar'; label:string; next:string; url:string; at:string};
-type AuditListing = { actions:AuditAction[]; own: AuditSnapshot; rivals: Rival[]; otherCandidates: Rival[]; omittedVerified: number; recommendations: string[] };
+type AuditListing = { actions:AuditAction[]; joomPulse:(JoomPulseEstimate&{ title:string })[]; own: AuditSnapshot; rivals: Rival[]; otherCandidates: Rival[]; omittedVerified: number; recommendations: string[] };
 export type CompetitiveAuditReport = {
   schemaVersion: 1;
   status: 'generated' | 'partial' | 'blocked';
@@ -297,7 +299,13 @@ export function buildCompetitiveAuditReport(input:AuditReportInput):CompetitiveA
     const verified=pairs.filter(p=>p.match==='verified').filter((p,i,all)=>!all.slice(0,i).some(prior=>sameSeller(p.snapshot,prior.snapshot)||key(p.snapshot)===key(prior.snapshot)));
     const rivals=verified.slice(0,5);
     const otherCandidates=pairs.filter(p=>p.match!=='verified');
-    listings.push({own,rivals,otherCandidates,actions:opportunities(own,rivals,otherCandidates),omittedVerified:Math.max(0,verified.length-5),recommendations:recommend(own,rivals)});
+    // A provider hint never creates or verifies a rival and never affects business recommendations.
+    const byOffer=new Map(pairs.filter(r=>r.snapshot.scope==='seller_offer').map(r=>[r.snapshot.marketplace+'|'+r.snapshot.id,r.snapshot]));
+    const joomPulse=findJoomPulseEstimates(item.joomPulse??[]).flatMap(x=>{
+      const offer=byOffer.get(x.marketplace+'|'+x.listingId);
+      return offer&&normalizeJoomPulseEstimate({...x,listingUrl:offer.url})?[{...x,title:offer.title}]:[];
+    });
+    listings.push({own,rivals,otherCandidates,joomPulse,actions:opportunities(own,rivals,otherCandidates),omittedVerified:Math.max(0,verified.length-5),recommendations:recommend(own,rivals)});
   }
   const status=!listings.length && coverage.some(c=>c.status==='blocked')?'blocked':
     !listings.length||omittedInvalidListings>0||listings.some(l=>!l.rivals.length)||coverage.some(c=>c.status!=='complete')?'partial':'generated';
@@ -352,7 +360,7 @@ function htmlSnapshot(s:AuditSnapshot, label:string):string {
 export function renderCompetitiveAuditReportHtml(report:CompetitiveAuditReport):string {
   const cover=report.coverage.map(c=>'<li>'+esc(marketLabel[c.marketplace])+': <b>'+esc(coverLabel[c.status])+'</b>'+
     (c.observed===undefined?'':' ('+esc(c.observed)+' observações)')+(c.note?' · '+esc(c.note):'')+'</li>').join('');
-  const listings=report.listings.map(({own,rivals,otherCandidates,omittedVerified,recommendations,actions})=>{
+  const listings=report.listings.map(({own,rivals,otherCandidates,omittedVerified,recommendations,actions,joomPulse})=>{
     const matches=rivals.map(r=>'<li><p><b>'+esc(matchLabel[r.reason])+'</b>'+
       (r.priceDeltaCents===undefined?' · Preço não comparado em condições equivalentes.':' · Diferença de preço (rival menos próprio): '+esc(mny(r.priceDeltaCents)))+
       (r.freightDeltaCents===undefined?'':' · Diferença de frete, mesmo CEP: '+esc(mny(r.freightDeltaCents)))+'</p>'+
@@ -365,6 +373,11 @@ export function renderCompetitiveAuditReportHtml(report:CompetitiveAuditReport):
       '<p>'+esc(sameProductCaveat)+(different||unconfirmed?' '+different+' referência(s) incompatível(is); '+unconfirmed+' ainda sem equivalência comprovada.':'')+'</p>'+
       (actions.length?'<h3>Onde agir primeiro</h3><ol>'+actions.map(a=>'<li><b>'+esc(a.label)+'</b> '+esc(a.next)+' '+urlHtml(a.url,'Fonte',a.market,true)+'</li>').join('')+'</ol>':'')+
       (otherCandidates.length?'<h3>Referências não comparadas</h3><ul>'+otherCandidates.map(r=>'<li>'+urlHtml(r.snapshot.url,r.snapshot.title,r.snapshot.marketplace,true)+' · '+esc(r.snapshot.sellerName||'Loja não confirmada')+' · '+esc(matchLabel[r.reason])+'</li>').join('')+'</ul>':'')+
+      (joomPulse.length?'<h3>JoomPulse: estimativas externas</h3><p>Não são pedidos reais nem receita perdida. As janelas dos marketplaces não são somadas.</p><ul>'+
+        joomPulse.map(x=>'<li>'+esc(marketLabel[x.marketplace])+' · '+urlHtml(x.listingUrl,x.title,x.marketplace)+' · '+esc(x.start+' a '+x.end)+
+          (x.estimatedUnits===undefined?'':' · '+esc(x.estimatedUnits)+' unidades estimadas')+
+          (x.estimatedRevenueCents===undefined?'':' · '+esc(mny(x.estimatedRevenueCents))+' de receita estimada')+
+          ' · consultado em '+esc(x.observedAt)+'</li>').join('')+'</ul>':'')+
       '<h3>Recomendações</h3><ul>'+recommendations.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul></article>';
   }).join('');
   return '<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'+
@@ -448,6 +461,12 @@ export function renderCompetitiveAuditReportCsv(report:CompetitiveAuditReport):s
     }
     for(const a of listing.actions) lines.push(['lacuna_acao',listing.own.id,'proprio',marketLabel[listing.own.marketplace],listing.own.scope,listing.own.id,'',listing.own.title,listing.own.url,listing.own.observedAt,
       a.priority,a.code,'acao',a.label,'','','', '',a.url,a.at,a.next]);
+    for(const x of listing.joomPulse){
+      const row=['estimativa_externa',listing.own.id,'referencia_externa',marketLabel[x.marketplace],'seller_offer',x.listingId,'',x.title,x.listingUrl,x.observedAt,'estimativa','joompulse'];
+      for (const [metric,value] of [['vendas_estimadas',x.estimatedUnits],['receita_estimada_centavos',x.estimatedRevenueCents]] as const) {
+        if(value!==undefined)lines.push([...row,metric,value,'estimativa',x.period,x.start,x.end,x.listingUrl,x.observedAt,'Dados fornecidos pelo JoomPulse; o link identifica o anúncio no marketplace, não é um recibo de vendas.']);
+      }
+    }
     for(const recommendation of listing.recommendations) lines.push(['recomendacao',listing.own.id,'proprio',marketLabel[listing.own.marketplace],'',listing.own.id,'',listing.own.title,listing.own.url,listing.own.observedAt,'','','orientacao','','','','','','','',recommendation]);
   }
   return '\uFEFF'+lines.map(line=>line.map(csvCell).join(';')).join('\r\n')+'\r\n';
