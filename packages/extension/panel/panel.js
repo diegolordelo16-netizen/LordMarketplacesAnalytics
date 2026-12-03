@@ -40,6 +40,7 @@ function installSectionNavigation() {
 }
 
 document.addEventListener('DOMContentLoaded',installSectionNavigation);
+document.addEventListener('DOMContentLoaded',()=>globalThis.MI_PUBLIC_RADAR_PANEL?.install($,call));
 
 const MP_LABEL = { mercado_livre: 'Mercado Livre', shopee: 'Shopee', amazon: 'Amazon', tiktok_shop: 'TikTok Shop' };
 let currentRole = null;
@@ -769,7 +770,7 @@ async function compProducts(){
   $('comp-content-relation').replaceChildren();++compRelationsLoad;
   if(!accountId)return;
   const r=await call('competitor.ownProduct.list',{accountId});if(generation!==compLoad||accountId!==$('comp-account').value)return;
-  for(const row of r?.ok?r.result??[]:[]){const o=document.createElement('option');o.value=row.id;o.textContent=(row.research_only?'Pesquisa: ':'')+row.title;select.append(o);}
+  for(const row of r?.ok?r.result??[]:[]){const o=document.createElement('option');o.value=row.id;o.textContent=(row.research_only?'Pesquisa: ':'')+row.title;if(Number.isSafeInteger(row.price_cents)&&row.price_cents>=0)o.dataset.radarPrice=String(row.price_cents);select.append(o);}
   await compRelations();
 }
 async function compAccounts(){
