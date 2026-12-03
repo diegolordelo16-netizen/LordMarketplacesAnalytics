@@ -8,13 +8,19 @@
  */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 
+// Fail closed if a developer accidentally stages optional models or llama.cpp in the installer input.
+const distAgent=join(root,'dist','local-agent');
+if(existsSync(distAgent)){
+ const staged=readdirSync(distAgent,{recursive:true}).map(String);
+ if(staged.some(name=>/(?:^|[\\/])(?:lord-qwen|qwen35|runtime-b12024)(?:[\\/]|$)|\.gguf$|llama-.*\.(?:exe|dll|zip)$/i.test(name)))throw Error('Pacote opcional Qwen encontrado no conteúdo do instalador padrão');
+}
 const CANDIDATES = [
   process.env.ISCC_PATH,
   join(process.env.LOCALAPPDATA ?? '', 'Programs', 'Inno Setup 6', 'ISCC.exe'),
