@@ -326,7 +326,7 @@ export function renderCompetitiveAuditReportHtml(report:CompetitiveAuditReport):
 }
 
 type CsvCell = string | number;
-const csvCell=(v:CsvCell)=> {
+export const csvCell=(v:CsvCell)=> {
   const raw=String(v).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g,'');
   // CSV quotes alone do not disable spreadsheet formulas. Numeric values produced by our
   // own arithmetic may remain numeric; user/marketplace text must be neutralized.
@@ -334,13 +334,15 @@ const csvCell=(v:CsvCell)=> {
   return '"'+safe.replace(/"/g,'""')+'"';
 };
 
+export const competitiveAuditCsvHeader=['tipo_registro','id_proprio','papel','plataforma','escopo','id','loja','titulo','anuncio_url','observado_em',
+  'situacao','fundamento','metrica','valor','qualificador','periodo','inicio','fim','fonte_url','fonte_observada_em','observacao'] as const;
+
 /**
  * Spreadsheet-friendly, stable long-form format (UTF-8 BOM, semicolon, CRLF).
  * Each metric, each explicit hourly bucket, and each marketplace coverage status get their own row.
  */
 export function renderCompetitiveAuditReportCsv(report:CompetitiveAuditReport):string {
-  const lines:CsvCell[][]=[['tipo_registro','id_proprio','papel','plataforma','escopo','id','loja','titulo','anuncio_url','observado_em',
-    'situacao','fundamento','metrica','valor','qualificador','periodo','inicio','fim','fonte_url','fonte_observada_em','observacao']];
+  const lines:CsvCell[][]=[[...competitiveAuditCsvHeader]];
   for (const c of report.coverage) lines.push(['cobertura','','',marketLabel[c.marketplace],'','','','','','',c.status,'','observacoes',c.observed??'','','','','','',c.note??'']);
   for(const listing of report.listings){
     const emit=(s:AuditSnapshot, role:string, status:string, reason:string, r?:Rival)=>{

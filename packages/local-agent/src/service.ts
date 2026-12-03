@@ -53,6 +53,7 @@ import type { AutoUpgradeEngine } from './ai/auto-upgrade';
 import type { CaptureService } from './capture/capture-service';
 import { CompetitorService } from './competitive/competitor-service';
 import { readCompetitorAutosheet, replayCompetitorAutosheet, saveCompetitorAutosheet } from './competitive/competitor-autosheet';
+import { addStoreBatchMember, createStoreBatch, listStoreBatches, readStoreBatchReport, recordStoreBatchOutcome, sealStoreBatchRound } from './competitive/competitor-store-batch';
 import { MercadoLivreVariations, legacyVariationOption, legacyStockOption, upOfferOption } from './adapters/mercado-livre-variations';
 import { IMPLEMENTED_ADAPTERS, PLANNED_ADAPTERS } from './adapters';
 import { evaluateGuard, type GuardContext } from './guard/automation-guard';
@@ -3552,6 +3553,9 @@ export class LocalService {
       const schedule={marketplaces:markets,cycles:z.number().int().min(1).max(30).default(1),intervalMinutes:z.number().int().min(15).max(43200).default(1440)};
       const i=z.discriminatedUnion('action',[
         z.object({action:z.literal('enqueue'),accountId:z.string().min(1),ownProductId:z.string().min(1).optional(),maxProducts:z.number().int().min(1).max(500).default(50),...schedule}).strict(),
+        z.object({action:z.literal('enqueueBatch'),accountId:z.string().min(1),maxProducts:z.number().int().min(1).max(500).default(50),...schedule}).strict(),
+        z.object({action:z.literal('listBatches'),accountId:z.string().min(1)}).strict(),
+        z.object({action:z.literal('downloadBatch'),accountId:z.string().min(1),reportId:z.string().uuid()}).strict(),
         z.object({action:z.literal('list'),accountId:z.string().min(1)}).strict(),
         z.object({action:z.literal('downloadReport'),accountId:z.string().min(1),reportId:z.string().uuid()}).strict(),
         z.object({action:z.literal('pause'),accountId:z.string().min(1),id:z.string().uuid()}).strict(),
@@ -3581,10 +3585,17 @@ export class LocalService {
         db.db.prepare('UPDATE competitor_autonomous_jobs SET status=?,cycles_remaining=?,due_at=?,lease_hash=NULL,lease_until=NULL,result_json=?,updated_at=? WHERE id=?').run(status,remaining,new Date(Date.now()+row.interval_minutes*60000).toISOString(),JSON.stringify(i.outcomes),now,i.id);
         const report=verified?saveCompetitorAutosheet(db,{jobId:i.id,accountId:row.account_id,ownProductId:row.own_product_id,
           marketplaces:requested,startedAt:row.updated_at,finishedAt:now,remaining,leaseHash}):null;
+        recordStoreBatchOutcome(db,{jobId:i.id,accountId:row.account_id,userId:auth.userId,priorRemaining:row.cycles_remaining,verified,reportId:report?.id,now});
         this.audit(auth,'COMPETITOR_AUTONOMOUS_FINISH','competitor_job',i.id,verified?'OK':'FAILED');
         return {status,remaining,verified,...(report?{reportId:report.id,reportStatus:report.status}:{})};
       }
       if(!db.row('SELECT id FROM accounts WHERE id=? AND is_active=1',i.accountId))throw Error('conta ativa necessária');
+      if(i.action==='listBatches')return listStoreBatches(db,i.accountId,auth.userId);
+      if(i.action==='downloadBatch'){
+        const report=readStoreBatchReport(db,i.reportId,i.accountId,auth.userId);
+        if(!report)throw Error('planilha do lote não encontrada nesta conta para o usuário');
+        return {...report,filename:'concorrencia-loja-'+report.finished_at.slice(0,10)+'-rodada-'+report.round+'-'+report.id+'.csv'};
+      }
       if(i.action==='downloadReport'){
         const report=readCompetitorAutosheet(db,i.reportId,i.accountId,auth.userId);
         if(!report)throw Error('planilha não encontrada nesta conta para o usuário');
@@ -3600,18 +3611,28 @@ export class LocalService {
         if(!change.changes)throw Error('tarefa indisponível para esta ação');
         this.audit(auth,'COMPETITOR_AUTONOMOUS_'+i.action.toUpperCase(),'competitor_job',i.id,'OK');return {status};
       }
-      if(i.action!=='enqueue')throw Error('ação inválida');
-      const products=db.rows<{id:string}>(`SELECT id FROM own_products WHERE account_id=? AND ((? IS NOT NULL AND id=?) OR (? IS NULL AND listing_id IS NOT NULL AND research_only=0)) ORDER BY id LIMIT ?`,i.accountId,i.ownProductId??null,i.ownProductId??null,i.ownProductId??null,i.maxProducts+1);
+      if(i.action!=='enqueue'&&i.action!=='enqueueBatch')throw Error('ação inválida');
+      const selected=i.action==='enqueue'?i.ownProductId??null:null;
+      const products=db.rows<{id:string;external_id:string|null;title:string;marketplace:string}>(`SELECT p.id,COALESCE(l.external_id,p.external_id) AS external_id,p.title,p.marketplace
+        FROM own_products p LEFT JOIN listings l ON l.id=p.listing_id AND l.account_id=p.account_id AND l.marketplace=p.marketplace
+        WHERE p.account_id=? AND ((? IS NOT NULL AND p.id=?) OR (? IS NULL AND l.id IS NOT NULL AND p.research_only=0 AND (?=0 OR l.status='ACTIVE')))
+        ORDER BY p.id LIMIT ?`,i.accountId,selected,selected,selected,i.action==='enqueueBatch'?1:0,i.maxProducts+1);
       if(!products.length)throw Error('nenhum produto encontrado; capture anúncios da loja primeiro');
-      const active=db.row<{n:number}>("SELECT COUNT(*) n FROM competitor_autonomous_jobs WHERE account_id=? AND status IN ('QUEUED','RUNNING','PAUSED','NOT_VERIFIED') AND cycles_remaining>0",i.accountId)?.n??0;
-      if(active+Math.min(products.length,i.maxProducts)>500)throw Error('limite de 500 tarefas ativas por conta');
-      let queued=0;
-      for(const p of products.slice(0,i.maxProducts)){
-        if(db.row("SELECT id FROM competitor_autonomous_jobs WHERE account_id=? AND own_product_id=? AND cycles_remaining>0 AND status IN ('QUEUED','RUNNING','PAUSED','NOT_VERIFIED')",i.accountId,p.id))continue;
-        db.db.prepare("INSERT INTO competitor_autonomous_jobs(id,account_id,own_product_id,marketplaces_json,status,cycles_remaining,interval_minutes,due_at,requested_by,created_at,updated_at) VALUES(?,?,?,?,'QUEUED',?,?,?,?,?,?)").run(randomUUID(),i.accountId,p.id,JSON.stringify([...new Set(i.marketplaces)]),i.cycles,i.intervalMinutes,now,auth.userId,now,now);queued++;
+      const activeJobs=db.rows<{own_product_id:string}>("SELECT own_product_id FROM competitor_autonomous_jobs WHERE account_id=? AND status IN ('QUEUED','RUNNING','PAUSED','NOT_VERIFIED') AND cycles_remaining>0",i.accountId);
+      const alreadyActive=new Set(activeJobs.map(j=>j.own_product_id));
+      const included=products.slice(0,i.maxProducts);
+      const truncated=products.length>i.maxProducts;
+      const queued=included.filter(p=>!alreadyActive.has(p.id)).length;
+      if(activeJobs.length+queued>500)throw Error('limite de 500 tarefas ativas por conta');
+      const batchId=i.action==='enqueueBatch'?createStoreBatch(db,{accountId:i.accountId,userId:auth.userId,now,cycles:queued?i.cycles:1,truncated}):null;
+      for(const p of included){
+        const jobId=alreadyActive.has(p.id)?null:randomUUID();
+        if(jobId)db.db.prepare("INSERT INTO competitor_autonomous_jobs(id,account_id,own_product_id,marketplaces_json,status,cycles_remaining,interval_minutes,due_at,requested_by,created_at,updated_at) VALUES(?,?,?,?,'QUEUED',?,?,?,?,?,?)").run(jobId,i.accountId,p.id,JSON.stringify([...new Set(i.marketplaces)]),i.cycles,i.intervalMinutes,now,auth.userId,now,now);
+        if(batchId)addStoreBatchMember(db,batchId,p,jobId);
       }
-      this.audit(auth,'COMPETITOR_AUTONOMOUS_ENQUEUE','account',i.accountId,'OK',String(queued)+' tarefas');
-      return {queued,truncated:products.length>i.maxProducts};
+      if(batchId&&!queued)sealStoreBatchRound(db,batchId,1,now);
+      this.audit(auth,batchId?'COMPETITOR_AUTONOMOUS_ENQUEUE_BATCH':'COMPETITOR_AUTONOMOUS_ENQUEUE',batchId?'competitor_store_batch':'account',batchId??i.accountId,'OK',String(queued)+' tarefas');
+      return {queued,truncated,...(batchId?{batchId,selected:included.length,skipped:included.length-queued}:{})};
     }));
 
     this.register('competitor.searchPlan',payload=>{
