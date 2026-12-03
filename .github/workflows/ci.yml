@@ -135,7 +135,7 @@ jobs:
     needs: omni-convert
     name: Windows installer and actual update/rollback smoke
     runs-on: windows-latest
-    timeout-minutes: 85
+    timeout-minutes: 105
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -159,6 +159,23 @@ jobs:
           path: packages/local-agent/vision/
       - name: Build and benchmark bundled Lord Vision worker
         run: python packages/local-agent/vision/build_windows.py
+      - name: Install Inno Setup for unpublished pilot verification
+        if: github.head_ref == 'pilot/local-qwen35-vision'
+        run: choco install innosetup --no-progress -y
+      - name: Compile and inspect standard EXE without publishing
+        if: github.head_ref == 'pilot/local-qwen35-vision'
+        env:
+          ISCC_PATH: C:\Program Files (x86)\Inno Setup 6\ISCC.exe
+        shell: pwsh
+        run: |
+          npm run package:win
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node installer/scripts/installer-windows-smoke.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Delete unpublished pilot installer
+        if: always() && github.head_ref == 'pilot/local-qwen35-vision'
+        shell: pwsh
+        run: Remove-Item -LiteralPath installer/output/MarketplaceIntelligence-Setup.exe -Force -ErrorAction SilentlyContinue
       - name: Real Windows model download via dashboard
         if: github.head_ref == 'pilot/local-qwen35-vision'
         shell: pwsh
