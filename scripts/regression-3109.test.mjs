@@ -835,3 +835,35 @@ test('comando de bordo aceita intenções conhecidas, não ações arbitrárias'
   assert.deepEqual(resolveVoiceCommand('Fale o status'),{kind:'brief'});
   for(const phrase of ['execute código','mude o preço','abra estoque e publique anúncios','desabilitar segurança','abra constructor','https://example.org','JARVIS'])assert.equal(resolveVoiceCommand(phrase),null);
 });
+
+test('Jarvis consulta prioridades por voz ou texto sem aceitar instruções de escrita',async()=>{
+  const {resolveVoiceCommand}=await import('../packages/local-agent/panel/src/cockpit-voice.js');
+  for(const [phrase,scope] of [['Jarvis, o que precisa da minha atenção hoje?','all'],['Como está o estoque?','stock'],['Tem prejuízo?','finance'],['Tem Ads sem estoque?','ads'],['O que falta coletar?','collection']]){
+    assert.deepEqual(resolveVoiceCommand(phrase),{kind:'priorities',scope});
+  }
+  assert.equal(resolveVoiceCommand('prioridades e pause campanha'),null);
+});
+
+test('Jarvis limita prioridades, preserva zero, não mistura lojas nem usa observação antiga',async()=>{
+  const {prioritizeStore,spokenPriorities}=await import('../packages/local-agent/panel/src/jarvis-priorities.js');
+  const recent='2026-12-02T10:00:00Z',now=Date.parse('2026-12-03T00:00:00Z');
+  const data={accountId:'a',accountName:'Loja A',now,inventory:{items:[
+    {id:'one',title:'Vestido',stock:0,adSpend:39,capturedAt:recent},
+    {id:'two',title:'Blusa',stock:2,coverageDays:3.2,capturedAt:recent,window:{from:'2026-11-01',to:'2026-11-30'}},
+    {id:'stale',title:'Antigo',stock:0,adSpend:10,capturedAt:'2026-10-01T00:00:00Z'},
+    {id:'nil',title:'Ausente',stock:null,adSpend:10,capturedAt:recent},
+  ]},finance:{accountId:'a',records:2,realizedProfitCents:-1500},extension:{connected:false},alerts:[
+    {account_id:'b',severity:'CRITICAL',title:'Outra loja',created_at:recent},
+    {account_id:'a',severity:'CRITICAL',title:'Alerta silenciado',created_at:recent,muted_until:'2026-12-04'},
+  ]};
+  const result=prioritizeStore(data);
+  assert.deepEqual(result.priorities.map(x=>x.group),['ads','finance','collection']);
+  assert.doesNotMatch(spokenPriorities(result),/Outra loja|Antigo|Ausente|sessão expirou/);
+  assert.match(spokenPriorities(result),/não comprova que a campanha ainda está ativa/);
+  assert.deepEqual(prioritizeStore({...data,scope:'stock'}).priorities.map(r=>r.id),['one','two']);
+  assert.equal(prioritizeStore({...data,accountId:''}),null);
+  const insufficient=prioritizeStore({accountId:'a',now,scope:'finance',finance:{accountId:'a',confidence:'CONFLICTING_RECORDS',records:2,realizedProfitCents:-1000}});
+  assert.equal(insufficient.priorities.length,0);
+  assert.match(insufficient.gaps[0],/conflitantes/);
+  assert.match(prioritizeStore({accountId:'a',now,scope:'finance',finance:{accountId:'b',records:1,realizedProfitCents:-1000}}).gaps[0],/Não há/);
+});
