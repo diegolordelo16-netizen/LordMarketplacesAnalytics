@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 630 325" fill="none">
+ <defs>
+  <radialGradient id="halo"><stop stop-color="#30e0ff" stop-opacity=".31"/><stop offset=".46" stop-color="#167d9b" stop-opacity=".17"/><stop offset="1" stop-color="#050c14" stop-opacity="0"/></radialGradient>
+  <radialGradient id="glass"><stop stop-color="#133041"/><stop offset=".7" stop-color="#061926"/><stop offset="1" stop-color="#0e2f41"/></radialGradient>
+  <linearGradient id="metal" x1="190" y1="60" x2="451" y2="268" gradientUnits="userSpaceOnUse"><stop stop-color="#5e272f"/><stop offset=".39" stop-color="#301e28"/><stop offset=".54" stop-color="#66473c"/><stop offset="1" stop-color="#372029"/></linearGradient>
+  <linearGradient id="cyan" x1="205" y1="30" x2="414" y2="286" gradientUnits="userSpaceOnUse"><stop stop-color="#81f3ff"/><stop offset=".51" stop-color="#30a7ce"/><stop offset="1" stop-color="#113b51"/></linearGradient>
+  <pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#7cb5c8" opacity=".25"/></pattern>
+  <filter id="glow" x="-80%" width="260%" y="-80%" height="260%"><feGaussianBlur stdDeviation="6"/></filter>
+ </defs>
+ <path fill="url(#dots)" d="M14 18h600v286H14z" opacity=".46"/>
+ <ellipse cx="324" cy="165" rx="272" ry="159" fill="url(#halo)"/>
+ <g stroke="#4d90a5" stroke-width="1" opacity=".48">
+  <path d="M25 103h114l32 32h25m-153 93h84l52-39h28m229-43h51l34-34h86M439 205h45l40 43h63M327 8v40m0 226v45M203 162h241M327 41v236" stroke-dasharray="3 5"/>
+  <path d="M54 84H27v20m0 121v25h27M573 84h29v20m0 122v24h-29"/>
+  <path d="M65 125h67m-67 7h42m430 92h45m-33 7h33"/>
+ </g>
+ <g fill="#e6a365"><circle cx="138" cy="104" r="2"/><circle cx="520" cy="112" r="2"/><circle cx="523" cy="248" r="2"/><circle cx="128" cy="228" r="2"/></g>
+ <g transform="translate(327 162)">
+  <circle r="132" stroke="#5f8590" opacity=".49"/><circle r="124" stroke="#839e9e" stroke-dasharray="1 6" opacity=".55"/>
+  <circle r="114" stroke="#241f2d" stroke-width="16"/><circle r="114" stroke="#ac5655" stroke-width="2" stroke-dasharray="76 26 32 45" transform="rotate(32)"/>
+  <path d="M-88-76-75-100l29-11 14 9 32-4 32 4 14-9 29 11 13 24-8 17 20 30 15 11v37l-17 9-17 29 7 16-13 25-29 11-12-10-34 4-34-4-12 10-29-11-13-25 7-16-17-29-17-9v-37l15-11 20-30z" fill="url(#metal)" stroke="#b56b60" stroke-opacity=".72"/>
+  <circle r="86" fill="#060e18" stroke="#593d47" stroke-width="5"/><circle r="78" fill="url(#glass)" stroke="#448596" stroke-width="1.5"/>
+  <circle r="71" stroke="#23dbff" stroke-width="5" opacity=".65" filter="url(#glow)"/><circle r="71" stroke="#76ebfa" stroke-width="2" stroke-dasharray="76 14 9 13" transform="rotate(-23)"/>
+  <circle r="59" stroke="#5ab2c9" stroke-dasharray="2 6" opacity=".8"/><circle r="50" stroke="#65b9c8" stroke-opacity=".38"/>
+  <path d="M0-42 36-21v42L0 42l-36-21v-42z" fill="#06141d" stroke="#62c5d8" stroke-width="1.5"/>
+  <path d="M0-29 25-14v28L0 29l-25-15v-28z" fill="#39d4e8" opacity=".68" filter="url(#glow)"/>
+  <path d="M0-27 23-13v26L0 27l-23-14v-26z" fill="#0b2631" stroke="#a7f4ff" stroke-width="2.4"/>
+  <path d="M-11 7h9V-8h-4v11h-5v4zm14 0h9v-4H7V-8H3V7z" fill="#d4fbff"/>
+  <path d="M0-54v-7m0 115v7M-54 0h-7M54 0h7" stroke="#a7e8ef" stroke-width="2"/>
+ </g>
+ <g fill="#87a7b8" font-family="monospace" font-size="9" letter-spacing="2"><text x="58" y="74">LORD / CORE</text><text x="493" y="74">LA // 01</text><text x="58" y="267">CONSOLE LOCAL</text><text x="483" y="267">OPERAÇÃO</text></g>
+</svg>
