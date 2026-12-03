@@ -1,0 +1,96 @@
+/** Real packaged extension and real local service/SQLite, synthetic seller HTML only. */
+import assert from 'node:assert/strict';
+import {mkdtempSync,mkdirSync,readFileSync,rmSync,writeFileSync,existsSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join,resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {randomUUID} from 'node:crypto';
+import {DatabaseSync} from 'node:sqlite';
+import {setTimeout as sleep} from 'node:timers/promises';
+assert.ok(process.env.LORD_PLAYWRIGHT_MODULE);
+const {chromium}=await import(pathToFileURL(process.env.LORD_PLAYWRIGHT_MODULE).href);
+const profile=mkdtempSync(join(tmpdir(),'director-browser-profile-')),data=mkdtempSync(join(tmpdir(),'director-browser-data-'));
+const output=resolve(process.env.LORD_UI_ARTIFACTS||'ui-browser-artifacts');
+mkdirSync(output,{recursive:true});
+const extension=resolve('dist/extension');
+let context,child,origin,token;
+async function boot(){
+ const portFile=join(data,'port.txt');rmSync(portFile,{force:true});
+ child=spawn(process.execPath,['dist/local-agent/main.js','--serve','--port=0','--data='+data],{env:{...process.env,MI_ADMIN_PASSWORD:'Temporary-CI-password-12345'},stdio:['ignore','pipe','pipe']});
+ child.stdout.resume();child.stderr.resume();
+ for(let i=0;i<150&&!existsSync(portFile);i++){assert.equal(child.exitCode,null);await sleep(200);}
+ assert.ok(existsSync(portFile),'service start');
+ origin='http://127.0.0.1:'+Number(readFileSync(portFile,'utf8'));
+ token=(await (await fetch(origin+'/api/token',{headers:{'sec-fetch-site':'same-origin'}})).json()).result.token;
+ assert.ok(token);
+}
+async function ipc(method,payload){
+ const response=await fetch(origin+'/api/ipc',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+token,origin},body:JSON.stringify({id:randomUUID(),protocolVersion:1,method,payload,token})});
+ const json=await response.json();assert.equal(json.ok,true,method+': '+JSON.stringify(json.error));return json.result;
+}
+function query(sql,...args){const db=new DatabaseSync(join(data,'marketplace-intelligence.db'),{readOnly:true});try{return db.prepare(sql).get(...args);}finally{db.close();}}
+try{
+ context=await chromium.launchPersistentContext(profile,{channel:'chromium',headless:true,ignoreDefaultArgs:['--disable-extensions'],args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+ const id=new URL(worker.url()).host;writeFileSync(join(data,'extension-id.txt'),id);await boot();
+ const panel=await context.newPage();await panel.goto('chrome-extension://'+id+'/panel/panel.html');
+ await panel.locator('#manual-port').fill(origin.split(':').at(-1));await panel.locator('#manual-token').fill(token);await panel.locator('#manual-save').click();
+ await panel.waitForFunction(()=>document.querySelector('#manual-out')?.textContent?.includes('sinal de vida confirmado'),{},{timeout:60000});
+ const sellerOrigin='https://vendedores.mercadolivre.com.br',url=sellerOrigin+'/anuncios';
+ const external='MLB123456789';let phase='seed';
+ const date=(n)=>new Date(Date.now()+n*86400000).toISOString().slice(0,10);
+ await context.route(sellerOrigin+'/**',route=>{
+  const dates=phase==='closed'?'<label>Início<input type="date" name="start_date" value="'+date(-30)+'"></label><label>Fim<input type="date" name="end_date" value="'+date(-1)+'"></label>':'';
+  const body=phase==='login'?'<form action="/login"><input type="password"></form>':'<header><button data-testid="user-name">Loja Director CI</button></header><main><h1>Anúncios</h1>'+dates+'<table><thead><tr><th>Publicação</th><th>Preço</th><th>Estoque</th><th>Visitas</th><th>Pedidos</th></tr></thead><tbody><tr data-item-id="'+external+'"><td><h2>Produto sintético</h2><div>#123456789</div></td><td>R$ 100,00</td><td>'+ (phase==='seed'?9:15)+'</td><td>200</td><td>10</td></tr></tbody></table></main>';
+  return route.fulfill({status:200,contentType:'text/html',body:'<!doctype html><html lang="pt-BR"><meta charset="UTF-8"><body>'+body+'</body></html>'});
+ });
+ const seller=await context.newPage();await seller.goto(url);
+ const info=await worker.evaluate(async url=>{const tabs=await chrome.tabs.query({url});return readCapturePageInfo(tabs[0].id);},url);
+ assert.equal(info.pageKind,'seller_listings');assert.equal(info.accountHandle,'Loja Director CI');assert.ok(info.accountId);
+ const accountId=info.accountId;
+ await ipc('account.upsert',{accountId,marketplace:'mercado_livre',displayName:info.accountHandle,handle:info.accountHandle,confidence:.6,verifiedByUser:false});
+ await ipc('account.confirmDetected',{accountId,confirmed:true});
+ const initial=await worker.evaluate(async url=>{const tabs=await chrome.tabs.query({url});const tab=tabs[0];const capture=await captureTab(tab.id);if(capture.ok)await learnCapturedRoute(tab.id,capture.snapshot);return capture;},url);
+ assert.equal(initial.ok,true,JSON.stringify(initial.error));assert.equal(initial.snapshot.listings[0].listingId,external);assert.equal(initial.snapshot.listings[0].stockAvailable,9);
+ const listing=query('SELECT id FROM listings WHERE account_id=? AND external_id=?',accountId,external);
+ assert.ok(listing);
+ await ipc('navigation.observe',{accountId,origin:sellerOrigin,route:'/anuncios',pageKind:'seller_listings'});
+ const hash=await worker.evaluate(async url=>{const tabs=await chrome.tabs.query({url});return (await visualContext(tabs[0].id,false)).layoutHash;},url);
+ await ipc('navigation.experience.record',{accountId,origin:sellerOrigin,url,goal:'LISTINGS',filterSignature:initial.snapshot.filterSignature,captureKey:initial.captureKey,methods:initial.receiptMethods,hash});
+ const policy=await ipc('director.policy.set',{accountId,expectedRevision:null,policy:{enabled:true,automatic:true,collectEvidence:true,objectives:[{goal:'PROFIT',weight:90}],maxSpecialists:1},confirmed:true});
+ const vision=await ipc('capture.vision.set',{accountId,origin:sellerOrigin,expectedRevision:null,enabled:true,localQwen:false,confirmed:true});assert.equal(vision.localQwen,undefined);
+ await worker.evaluate(async origin=>browserAgentCommand('siteAdd',{origin,confirmed:true}),sellerOrigin);
+ const plan=await ipc('director.plan.create',{accountId,expectedRevision:policy.revision,requestId:randomUUID(),listingIds:[listing.id],days:30,automatic:true,confirmed:true});
+ const step=await ipc('director.plan.step',{accountId,planId:plan.id,stepId:plan.steps[0].id,confirmed:true});
+ assert.equal(step.plan.collections[0].status,'QUEUED',JSON.stringify(step.plan.collections));
+ const jobId=step.plan.collections[0].id;
+ phase='closed';await seller.close();await panel.bringToFront();
+ let row;
+ for(let i=0;i<12;i++){
+  await worker.evaluate(()=>directorBrowserTick());await sleep(400);
+  row=query('SELECT * FROM director_collections WHERE id=?',jobId);
+  if(['RECONCILED','REVIEW'].includes(row.status))break;
+ }
+ assert.equal(row?.status,'RECONCILED',JSON.stringify({status:row?.status,reason:row?.reason,worker:await worker.evaluate(()=>browserAgentLoad())}));
+ assert.equal(row.account_id,accountId);assert.ok(row.capture_key&&row.snapshot_id);
+ const snapshot=query('SELECT * FROM listing_snapshots WHERE id=?',row.snapshot_id);
+ assert.equal(snapshot.account_id,accountId);assert.equal(snapshot.source_class,'A_PRIMARY_UI');assert.equal(JSON.parse(snapshot.metrics_json).stockAvailable,15);
+ assert.equal(JSON.parse(snapshot.evidence_json).receiptCaptureKey,row.capture_key);
+ const signature=JSON.parse(snapshot.evidence_json).filtersAndPeriod;
+ assert.ok(signature.includes('start_date=')&&signature.includes('end_date='));
+ const receipt={jobId,accountId,origin:sellerOrigin,url,pageKind:'seller_listings',filterSignature:signature,captureKey:row.capture_key,methods:['capture.ingest']};
+ assert.ok(query('SELECT 1 ok FROM capture_receipts WHERE account_id=? AND capture_key=? AND method=?',accountId,row.capture_key,'capture.ingest'));
+ const counts=()=>({snapshots:query('SELECT COUNT(*) n FROM listing_snapshots WHERE account_id=?',accountId).n,analyses:query('SELECT COUNT(*) n FROM agent_runs WHERE account_id=?',accountId).n,receipts:query('SELECT COUNT(*) n FROM capture_receipts WHERE account_id=?',accountId).n,consultations:query("SELECT COUNT(*) n FROM audit_log WHERE action='DIRECTOR_QWEN_ATTEMPT' AND entity_id=?",jobId).n});
+ const before=counts();assert.equal(before.consultations,0);
+ // Actual service process restart, same SQLite data, authenticated receipt replay.
+ const exited=once(child,'exit');child.kill();await exited;await boot();
+ const replay=await ipc('director.collection.receipt',receipt);assert.equal(replay.replayed,true);assert.equal(replay.status,'RECONCILED');
+ assert.deepEqual(counts(),before);
+ phase='login';const expired=await context.newPage();await expired.goto(url);
+ const rejected=await worker.evaluate(async url=>{const tabs=await chrome.tabs.query({url});const tab=tabs.find(t=>t.active);const info=await readCapturePageInfo(tab.id);const capture=await chrome.tabs.sendMessage(tab.id,{type:'MI_CAPTURE_REQUEST'});return {loginRequired:info.loginRequired,captureOk:capture.ok};},url);
+ assert.deepEqual(rejected,{loginRequired:true,captureOk:false});assert.deepEqual(counts(),before);
+ const report={fixture:'synthetic-seller-not-real-account',realChromium:true,realExtension:true,realServiceRestart:true,realSQLite:true,accountMatches:true,stock:15,receiptReconciled:true,replayed:true,noDuplicates:true,qwenDisabled:true,loginBlocked:true,counts:before};
+ writeFileSync(join(output,'director-browser-pilot.json'),JSON.stringify(report,null,2));console.log('DIRECTOR_BROWSER_PILOT '+JSON.stringify(report));
+}finally{await context?.close();if(child?.exitCode===null){const exited=once(child,'exit');child.kill();await exited;}rmSync(profile,{recursive:true,force:true});rmSync(data,{recursive:true,force:true});}
