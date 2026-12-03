@@ -52,6 +52,7 @@ import type { KnowledgeBase } from './ai/knowledge-base';
 import type { AutoUpgradeEngine } from './ai/auto-upgrade';
 import type { CaptureService } from './capture/capture-service';
 import { CompetitorService } from './competitive/competitor-service';
+import { withoutUnverifiedAuditRows } from './competitive/competitive-audit-report';
 import { readCompetitorAutosheet, replayCompetitorAutosheet, saveCompetitorAutosheet } from './competitive/competitor-autosheet';
 import { addStoreBatchMember, createStoreBatch, listStoreBatches, readStoreBatchReport, recordStoreBatchOutcome, sealStoreBatchRound } from './competitive/competitor-store-batch';
 import { MercadoLivreVariations, legacyVariationOption, legacyStockOption, upOfferOption } from './adapters/mercado-livre-variations';
@@ -3594,12 +3595,16 @@ export class LocalService {
       if(i.action==='downloadBatch'){
         const report=readStoreBatchReport(db,i.reportId,i.accountId,auth.userId);
         if(!report)throw Error('planilha do lote não encontrada nesta conta para o usuário');
-        return {...report,filename:'concorrencia-loja-'+report.finished_at.slice(0,10)+'-rodada-'+report.round+'-'+report.id+'.csv'};
+        const csv=withoutUnverifiedAuditRows(report.csv);
+        if(csv===null)throw Error('formato da planilha do lote não reconhecido');
+        return {...report,csv,filename:'concorrencia-loja-'+report.finished_at.slice(0,10)+'-rodada-'+report.round+'-'+report.id+'.csv'};
       }
       if(i.action==='downloadReport'){
         const report=readCompetitorAutosheet(db,i.reportId,i.accountId,auth.userId);
         if(!report)throw Error('planilha não encontrada nesta conta para o usuário');
-        return {...report,filename:'concorrencia-'+report.finished_at.slice(0,10)+'-'+report.id+'.csv'};
+        const csv=withoutUnverifiedAuditRows(report.csv);
+        if(csv===null)throw Error('formato da planilha não reconhecido');
+        return {...report,csv,filename:'concorrencia-'+report.finished_at.slice(0,10)+'-'+report.id+'.csv'};
       }
       if(i.action==='list')return db.rows(`SELECT j.id,j.own_product_id,j.status,j.cycles_remaining,j.interval_minutes,j.due_at,j.result_json,j.updated_at,
         (SELECT r.id FROM competitor_autosheets r WHERE r.job_id=j.id ORDER BY r.finished_at DESC,r.id DESC LIMIT 1) AS report_id

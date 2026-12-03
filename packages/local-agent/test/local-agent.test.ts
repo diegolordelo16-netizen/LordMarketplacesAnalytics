@@ -569,10 +569,12 @@ describe('Rastreabilidade IPC — pesquisa competitiva autônoma',()=>{
     const sheet=(await call('competitor.autonomous',request)).result as {csv:string;report_status:string};
     expect(sheet.report_status).toBe('partial');
     expect(sheet.csv.charCodeAt(0)).toBe(0xfeff);
-    expect(sheet.csv).toContain('"candidato_nao_comparado"');
-    expect(sheet.csv).toContain("'=Candidato CI");
-    expect(sheet.csv).toContain('"vendas";"100";"lower_bound";"undisclosed"');
-    expect(sheet.csv).toContain('"preco_vitrine_centavos";"22000";"condicoes_nao_verificadas"');
+    expect(sheet.csv).not.toContain('"candidato_nao_comparado"');
+    expect(sheet.csv).not.toContain('Candidato CI');
+    expect(sheet.csv).not.toContain('"22000"');
+    expect(sheet.csv).toContain('"sem_equivalencia_comprovada";"1"');
+    expect(db.row('SELECT title,sold_lower_bound,price_cents FROM competitor_public_search_observations WHERE own_product_id=?',ownProductId))
+      .toMatchObject({title:'=Candidato CI',sold_lower_bound:100,price_cents:22000});
     expect(sheet.csv).not.toContain('diferenca_preco_centavos');
     db.close();
     db=new LocalDatabase({file:join(dir,'test.db')});
@@ -595,7 +597,7 @@ describe('Lote competitivo da loja',()=>{
     const accountId='store-batch-a',other='store-batch-b',at=new Date().toISOString();
     seedImportAccount(accountId);seedImportAccount(other);
     const products=new Map<string,string>();
-    for(const [key,title] of [['1','Capacete A'],['2','@Capacete B'],['3','Capacete C já ativo'],['4','Capacete fora de venda']] as const){
+    for(const [key,title] of [['1','=Capacete "A"\r\nsegunda linha'],['2','@Capacete B'],['3','Capacete C já ativo'],['4','Capacete fora de venda']] as const){
       const externalId='MLB345678'+key,listingId='batch-list-'+key,url='https://produto.mercadolivre.com.br/MLB-345678'+key+'-cap-_JM';
       db.db.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,url,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)')
         .run(listingId,accountId,'mercado_livre',externalId,title,url,key==='4'?'PAUSED':'ACTIVE',at,at);
@@ -651,7 +653,7 @@ describe('Lote competitivo da loja',()=>{
     expect(csv.csv).toContain('\uFEFF"lote";"rodada";"chave_produto"');
     expect(csv.csv.match(/tipo_registro/g)).toHaveLength(1);
     expect(csv.csv).not.toContain('MLB3456784');
-    for(const key of ['MLB3456781','MLB3456782','MLB3456783',"'@Capacete B","'=Rival \"\"de teste\"\"\r\nsegunda linha",'"not_verified"','"already_active"'])expect(csv.csv).toContain(key);
+    for(const key of ['MLB3456781','MLB3456782','MLB3456783',"'@Capacete B","'=Capacete \"\"A\"\"\r\nsegunda linha",'"not_verified"','"already_active"'])expect(csv.csv).toContain(key);
     const successful=success(first.job.ownProductId)?first:second;
     const failed=success(first.job.ownProductId)?second:first;
     expect((await invoke(successful.finish)).result).toMatchObject({replayed:true});
@@ -665,7 +667,9 @@ describe('Lote competitivo da loja',()=>{
     expect(laterReports[0]?.reports).toEqual([expect.objectContaining({round:2,snapshots:2}),expect.objectContaining({round:1,snapshots:1})]);
     const later=(await invoke({...req,reportId:laterReports[0]!.reports[0]!.id})).result as {csv:string};
     expect(later.csv).not.toContain('MLB4100001');
-    expect(later.csv).toContain('MLB4100003');
+    expect(later.csv).not.toContain('MLB4100003');
+    expect(later.csv).not.toContain('Rival da rodada seguinte');
+    expect(later.csv).toContain('"sem_equivalencia_comprovada";"1"');
     db.close();db=new LocalDatabase({file:join(dir,'test.db')});db.migrate();service=build();
     expect((await invoke(req)).result).toMatchObject({csv:csv.csv});
   });

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { LocalDatabase } from '../db/database';
-import { competitiveAuditCsvHeader, csvCell } from './competitive-audit-report';
+import { competitiveAuditCsvHeader, csvCell, withoutUnverifiedAuditRows } from './competitive-audit-report';
 
 const newline='\r\n';
 const snapshotHeader='\uFEFF'+competitiveAuditCsvHeader.map(csvCell).join(';')+newline;
@@ -59,12 +59,13 @@ export function sealStoreBatchRound(db:LocalDatabase,batchId:string,round:number
   if(!rows.length)return;
   const lines=['\uFEFF'+batchHeader];
   const meta=[batchId,round,'','cobertura_lote','','','','','','','','',now,b.truncated?'limitado':'selecionado','',
-    'anuncios_selecionados',rows.length,'','','','','',b.truncated?'A seleção atingiu o limite. Há anúncios capturados fora deste lote.':'A cobertura considera os anúncios próprios ativos no catálogo capturado, não toda a loja ao vivo.'];
+    'anuncios_selecionados',rows.length,'','','','','','',b.truncated?'A seleção atingiu o limite. Há anúncios capturados fora deste lote.':'A cobertura considera os anúncios próprios ativos no catálogo capturado, não toda a loja ao vivo.'];
   lines.push(meta.map(csvCell).join(';')+newline);
   let saved=0,complete=0;
   for(const r of rows){
     const prefix=[batchId,round,r.own_product_id].map(csvCell).join(';')+';';
-    const data=r.result==='saved'&&r.csv?prefixSnapshotRecords(r.csv,prefix):null;
+    const safe=r.result==='saved'&&r.csv?withoutUnverifiedAuditRows(r.csv):null;
+    const data=safe?prefixSnapshotRecords(safe,prefix):null;
     const status:MemberOutcome=r.excluded?'already_active':!r.job_id?'unavailable':data?'saved':r.result==='saved'?'unavailable':r.result??'unavailable';
     const cells=['cobertura_anuncio',r.listing_code??r.own_product_id,'proprio',r.marketplace,'',r.listing_code??'','',r.title,'',r.observed_at??'',status,
       statusNotes[status],'planilha_individual','',data?r.report_status??'':'','','','','','',''];

@@ -36,6 +36,10 @@ export type AuditPrice = {
 export type AuditDelivery = { postalCode: string; freightCents: number; currency: 'BRL'; businessDays?: number };
 export type AuditVariant = {
   brand?: string; model?: string; color?: string; size?: string; finish?: string; generation?: string;
+  /** Variant graphics from an explicit model/variant field, not inferred from photo styling or SEO title. */
+  graphics?: string;
+  /** Canonical part identifiers and quantities actually included. Missing is unknown; [] explicitly means no supplemental kit content. */
+  kitContents?: { item: string; quantity: number }[];
   /** Code read from the identified variant, not a candidate code or a family-level identifier. */
   gtin?: string;
 };
@@ -141,7 +145,7 @@ function cleanSnapshot(s: AuditSnapshot, ours: boolean): AuditSnapshot | undefin
   return {
     marketplace:s.marketplace,id:s.id.trim(),scope:s.scope,sellerId:s.scope==='seller_offer'?s.sellerId?.trim():undefined,
     sellerName:s.scope==='seller_offer'?s.sellerName?.trim():undefined,title:s.title.trim(),url,observedAt:s.observedAt,
-    variant:fact(s.variant,v=>!!v && typeof v==='object'),
+    variant:fact(s.variant,validVariant),
     sales:fact(s.sales,validCount), visits:fact(s.visits,validCount),hourly,
     stars:fact(s.stars,v=>Number.isFinite(v)&&v>=0&&v<=5),reviews:fact(s.reviews,validCount),
     price:fact(s.price,validPrice),displayedPriceCents:fact(s.displayedPriceCents,positiveInt),delivery:fact(s.delivery,validDelivery),
@@ -165,15 +169,41 @@ function validGtin(code?: string): string | undefined {
   if((10-total%10)%10===digits[0]) return code.padStart(14,'0');
 }
 const variantKeys = ['brand','model','color','size','finish','generation'] as const;
+const explicitlyKnown = [...variantKeys,'graphics'] as const;
+const validText=(v:unknown)=>typeof v==='string'&&!!normalize(v)&&v.length<=160;
+function validVariant(v:AuditVariant):boolean{
+  return !!v&&typeof v==='object'&&explicitlyKnown.every(k=>v[k]===undefined||validText(v[k]))&&
+    (v.gtin===undefined||typeof v.gtin==='string')&&
+    (v.kitContents===undefined||Array.isArray(v.kitContents)&&v.kitContents.length<=60&&v.kitContents.every(x=>
+      !!x&&validText(x.item)&&Number.isSafeInteger(x.quantity)&&x.quantity>0&&x.quantity<=1000));
+}
+function kitKey(v:AuditVariant):string|undefined{
+  if(!v.kitContents)return;
+  const counts=new Map<string,number>();
+  for(const item of v.kitContents){
+    const id=normalize(item.item);
+    counts.set(id,(counts.get(id)??0)+item.quantity);
+  }
+  return JSON.stringify([...counts.entries()].sort(([a],[b])=>a<b?-1:a>b?1:0));
+}
+const kitText=(v:AuditVariant)=>v.kitContents?.length?v.kitContents.map(x=>x.item+' × '+x.quantity).join(' | '):'Sem itens adicionais';
+const sameProductCaveat='Variante, oferta ou loja sem equivalência comprovada não entra na comparação; ausência de comprovação não significa ausência de concorrentes.';
+
 function compareVariant(own: AuditSnapshot, other: AuditSnapshot): Pick<Rival,'match'|'reason'> {
   const a=own.variant?.value,b=other.variant?.value;
   if(!a||!b) return {match:'candidate',reason:'missing_identity'};
-  const conflict = variantKeys.some(k=>a[k] && b[k] && normalize(a[k])!==normalize(b[k]));
+  const ak=kitKey(a),bk=kitKey(b);
+  const conflict = explicitlyKnown.some(k=>a[k] && b[k] && normalize(a[k])!==normalize(b[k])) ||
+    (ak!==undefined&&bk!==undefined&&ak!==bk);
   const ga=validGtin(a.gtin),gb=validGtin(b.gtin);
   if(conflict || (ga&&gb&&ga!==gb)) return {match:'different',reason:'conflicting_variant'};
   // Matching a catalogue product does not establish a distinct seller's offer.
   if(other.scope==='catalog_product') return {match:'candidate',reason:'catalog_only'};
   if(!other.sellerId && !other.sellerName) return {match:'candidate',reason:'seller_unverified'};
+  // The user needs the actual color, not a guess from shared marketplace UPCs.
+  // Structured "não aplicável" is accepted by the same equality test.
+  if(!normalize(a.color)||!normalize(b.color)||(ak===undefined)!==(bk===undefined)||!!a.graphics!==!!b.graphics)
+    return {match:'candidate',reason:'missing_identity'};
   if(ga&&gb&&ga===gb) return {match:'verified',reason:'gtin'};
   // No inferred N/A: explicitly use the same canonical attribute (e.g. "não aplicável"), or use a validated GTIN.
   if(variantKeys.every(k=>normalize(a[k])&&normalize(a[k])===normalize(b[k]))) return {match:'verified',reason:'attributes'};
@@ -198,7 +228,7 @@ function equalDeliveryConditions(a:AuditSnapshot,b:AuditSnapshot):boolean {
 const key = (s:AuditSnapshot) => [s.marketplace,s.scope,s.id].join('|');
 function variantKey(s:AuditSnapshot):string {
   const identity=s.variant?.value;
-  return key(s)+'|'+JSON.stringify(identity?[validGtin(identity.gtin)??'',...variantKeys.map(k=>normalize(identity[k]))]:[]);
+  return key(s)+'|'+JSON.stringify(identity?[validGtin(identity.gtin)??'',...explicitlyKnown.map(k=>normalize(identity[k])),kitKey(identity)]:[]);
 }
 function sameSeller(a:AuditSnapshot,b:AuditSnapshot):boolean {
   if(a.marketplace!==b.marketplace || a.scope!=='seller_offer'||b.scope!=='seller_offer') return false;
@@ -251,7 +281,7 @@ export function buildCompetitiveAuditReport(input:AuditReportInput):CompetitiveA
     listings.push({own,rivals,otherCandidates:pairs.filter(p=>p.match!=='verified'),omittedVerified:Math.max(0,verified.length-5),recommendations:recommend(own,rivals)});
   }
   const status=!listings.length && coverage.some(c=>c.status==='blocked')?'blocked':
-    !listings.length||omittedInvalidListings>0||coverage.some(c=>c.status!=='complete')?'partial':'generated';
+    !listings.length||omittedInvalidListings>0||listings.some(l=>!l.rivals.length)||coverage.some(c=>c.status!=='complete')?'partial':'generated';
   return {schemaVersion:1,status,coverage,listings,omittedInvalidListings};
 }
 
@@ -284,6 +314,8 @@ function htmlSnapshot(s:AuditSnapshot, label:string):string {
   return '<section class="offer"><h3>'+esc(label)+': '+urlHtml(s.url,s.title,s.marketplace,true)+'</h3>'+
     '<p>'+esc(marketLabel[s.marketplace])+' · '+esc(scopeLabel[s.scope])+(s.sellerName?' · '+esc(s.sellerName):'')+' · '+esc(s.observedAt)+'</p><dl>'+
     field('Variante',s.variant,v=>variantKeys.map(k=>v[k]).filter(Boolean).join(' · ') + (v.gtin?' · GTIN '+v.gtin:''))+
+    field('Grafismo da variante',s.variant?.value.graphics?s.variant:undefined,v=>v.graphics!)+
+    field('Itens do kit identificados',s.variant?.value.kitContents!==undefined?s.variant:undefined,kitText)+
     field('Estado do anúncio',s.listingStatus,v=>({active:'Ativo',paused:'Pausado',unavailable:'Indisponível'})[v])+
     field('Preço',s.price,v=>mny(v.amountCents)+' · '+(v.payment==='pix'?'Pix':'outro pagamento')+' · '+({none:'sem condição promocional',public:'promoção pública',conditional:'promoção condicional'}[v.promotion]))+
     field('Preço de vitrine (condições não verificadas)',s.displayedPriceCents,mny)+
@@ -306,12 +338,12 @@ export function renderCompetitiveAuditReportHtml(report:CompetitiveAuditReport):
       (r.priceDeltaCents===undefined?' · Preço não comparado em condições equivalentes.':' · Diferença de preço (rival menos próprio): '+esc(mny(r.priceDeltaCents)))+
       (r.freightDeltaCents===undefined?'':' · Diferença de frete, mesmo CEP: '+esc(mny(r.freightDeltaCents)))+'</p>'+
       htmlSnapshot(r.snapshot,'Concorrente verificado')+'</li>').join('');
-    const other=otherCandidates.map(r=>'<li>'+urlHtml(r.snapshot.url,r.snapshot.title,r.snapshot.marketplace,true)+
-      ' · '+esc(marketLabel[r.snapshot.marketplace])+' · '+esc(matchLabel[r.reason])+' · '+esc(r.snapshot.observedAt)+'</li>').join('');
+    const different=otherCandidates.filter(c=>c.match==='different').length;
+    const unconfirmed=otherCandidates.length-different;
     return '<article>'+htmlSnapshot(own,'Nosso anúncio')+
       '<h3>Concorrentes equivalentes</h3>'+(matches?'<ul class="rivals">'+matches+'</ul>':'<p>Nenhum concorrente equivalente verificado no recorte.</p>')+
       (omittedVerified?'<p>Mais '+omittedVerified+' concorrentes verificados não exibidos (limite de cinco).</p>':'')+
-      (other?'<details><summary>Outros candidatos (não comparados como equivalentes)</summary><ul>'+other+'</ul></details>':'')+
+      '<p>'+esc(sameProductCaveat)+(different||unconfirmed?' '+different+' referência(s) incompatível(is); '+unconfirmed+' ainda sem equivalência comprovada.':'')+'</p>'+
       '<h3>Recomendações</h3><ul>'+recommendations.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul></article>';
   }).join('');
   return '<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'+
@@ -343,7 +375,7 @@ export const competitiveAuditCsvHeader=['tipo_registro','id_proprio','papel','pl
  */
 export function renderCompetitiveAuditReportCsv(report:CompetitiveAuditReport):string {
   const lines:CsvCell[][]=[[...competitiveAuditCsvHeader]];
-  for (const c of report.coverage) lines.push(['cobertura','','',marketLabel[c.marketplace],'','','','','','',c.status,'','observacoes',c.observed??'','','','','','',c.note??'']);
+  for (const c of report.coverage) lines.push(['cobertura','','',marketLabel[c.marketplace],'','','','','','',c.status,'','observacoes',c.observed??'','','','','','','',c.note??'']);
   for(const listing of report.listings){
     const emit=(s:AuditSnapshot, role:string, status:string, reason:string, r?:Rival)=>{
       const prefix:CsvCell[]=['dado',listing.own.id,role,marketLabel[s.marketplace],s.scope,s.id,s.sellerName??'',s.title,s.url,s.observedAt,status,reason];
@@ -355,6 +387,8 @@ export function renderCompetitiveAuditReportCsv(report:CompetitiveAuditReport):s
       };
 
       add('variante',s.variant,v=>[...variantKeys.map(k=>v[k]),v.gtin].filter(Boolean).join(' · '));
+      add('grafismo_variante',s.variant?.value.graphics?s.variant:undefined,v=>v.graphics!);
+      add('itens_identificados_kit',s.variant?.value.kitContents!==undefined?s.variant:undefined,kitText);
       add('estado_anuncio',s.listingStatus,v=>v);
       add('preco_centavos',s.price,v=>v.amountCents,s.price?('BRL|'+s.price.value.payment+'|'+s.price.value.promotion):'');
       add('preco_vitrine_centavos',s.displayedPriceCents,v=>v,'condicoes_nao_verificadas');
@@ -380,8 +414,45 @@ export function renderCompetitiveAuditReportCsv(report:CompetitiveAuditReport):s
     };
     emit(listing.own,'proprio','observado','');
     for(const r of listing.rivals)emit(r.snapshot,'concorrente',r.match,r.reason,r);
-    for(const r of listing.otherCandidates)emit(r.snapshot,'candidato_nao_comparado',r.match,r.reason);
+    const different=listing.otherCandidates.filter(c=>c.match==='different').length;
+    const unconfirmed=listing.otherCandidates.length-different;
+    const coverPrefix:CsvCell[]=['cobertura_variante',listing.own.id,'proprio',marketLabel[listing.own.marketplace],'',listing.own.id,'',listing.own.title,
+      listing.own.url,listing.own.observedAt,listing.rivals.length?'equivalencia_confirmada':'sem_equivalente_verificado',''];
+    for(const [metric,count] of [['diferentes_excluidos',different],['sem_equivalencia_comprovada',unconfirmed]] as const)
+      lines.push([...coverPrefix,metric,count,'referencias_no_recorte','','','','','',sameProductCaveat]);
     for(const recommendation of listing.recommendations) lines.push(['recomendacao',listing.own.id,'proprio',marketLabel[listing.own.marketplace],'',listing.own.id,'',listing.own.title,listing.own.url,listing.own.observedAt,'','','orientacao','','','','','','','',recommendation]);
   }
   return '\uFEFF'+lines.map(line=>line.map(csvCell).join(';')).join('\r\n')+'\r\n';
+}
+
+/**
+ * User-facing barrier for previously saved exports, whose raw candidate rows are
+ * retained in SQLite but not released as product comparisons.
+ */
+export function withoutUnverifiedAuditRows(csv:string):string|null {
+  const ownHeader='\uFEFF'+competitiveAuditCsvHeader.map(csvCell).join(';')+'\r\n';
+  const batchHeader='\uFEFF'+['lote','rodada','chave_produto',...competitiveAuditCsvHeader].map(csvCell).join(';')+'\r\n';
+  const header=csv.startsWith(ownHeader)?ownHeader:csv.startsWith(batchHeader)?batchHeader:null;
+  if(!header)return null;
+  const skip=header===batchHeader?5:2; // Zero-based index of "papel".
+  const kept=[header];
+  const kindIndex=header===batchHeader?3:0;
+  const expected=competitiveAuditCsvHeader.length-1+kindIndex;
+  let inQuotes=false,start=header.length,field=0,role='',kind='',fieldStart=start,lastSep=-1;
+  for(let pos=start;pos<csv.length;pos++){
+    if(csv[pos]==='"')inQuotes=!inQuotes;
+    if(!inQuotes&&csv[pos]===';'){
+      if(field===skip)role=csv.slice(fieldStart,pos);
+      if(field===kindIndex)kind=csv.slice(fieldStart,pos);
+      field++;fieldStart=pos+1;lastSep=pos;
+    }
+    if(!inQuotes&&csv[pos]==='\r'&&csv[pos+1]==='\n'){
+      // Old renderer omitted a blank source-observed column only on coverage.
+      const oldCoverage=(kind==='"cobertura"'||kind==='"cobertura_lote"')&&field===expected-1;
+      if(field!==expected&&!oldCoverage)return null;
+      if(role!=='"candidato_nao_comparado"')kept.push(oldCoverage?csv.slice(start,lastSep)+';""'+csv.slice(lastSep,pos+2):csv.slice(start,pos+2));
+      start=pos+2;fieldStart=start;field=0;role='';kind='';lastSep=-1;pos++;
+    }
+  }
+  return !inQuotes&&start===csv.length?kept.join(''):null;
 }

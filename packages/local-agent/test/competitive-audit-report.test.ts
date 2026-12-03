@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import {
-  buildCompetitiveAuditReport, renderCompetitiveAuditReportCsv, renderCompetitiveAuditReportHtml,
+  buildCompetitiveAuditReport, renderCompetitiveAuditReportCsv, renderCompetitiveAuditReportHtml, competitiveAuditCsvHeader, csvCell, withoutUnverifiedAuditRows,
   type AuditSnapshot, type AuditFact, type AuditVariant,
 } from '../src/competitive/competitive-audit-report';
 
@@ -51,7 +51,7 @@ describe('cross-market competitive audit report',()=>{
     const own=withVariant(listing('4888373192'),{...volt, model:'Signal',size:'62',gtin:'4006381333931'});
     own.listingStatus=fact(own,'paused');
     const incorrect=withVariant(listing('5555551'),{...volt,model:'Signal',size:'55/56',gtin:'4006381333931'});
-    const confirmed=withVariant(listing('5555552'),{size:'62',gtin:'04006381333931'});
+    const confirmed=withVariant(listing('5555552'),{size:'62',color:'Preto',gtin:'04006381333931'});
     const sameWrongGtin1=withVariant(listing('5555553'),{gtin:'4006381333932'});
     const r=buildCompetitiveAuditReport({listings:[{own,candidates:[incorrect,confirmed,sameWrongGtin1]}],coverage:[]});
     expect(r.listings[0]!.rivals.map(x=>x.reason)).toEqual(['gtin']);
@@ -89,6 +89,44 @@ describe('cross-market competitive audit report',()=>{
     expect(r.listings[0]?.omittedVerified).toBe(3);
     expect(r.listings[0]?.rivals.some(x=>x.snapshot.id==='8111111')).toBe(true);
     expect(r.listings[0]?.otherCandidates[0]?.match).toBe('different');
+  });
+
+  test('strict output excludes mismatched color, graphics and kits even with shared valid GTIN',()=>{
+    const fully:AuditVariant={...volt,gtin:'4006381333931',graphics:'Tech volt',kitContents:[{item:'viseira clara',quantity:1},{item:'adesivo',quantity:2}]};
+    const own=withVariant(listing('8211100'),fully);
+    own.price=price(own,52000);
+    const peers=[
+      withVariant(listing('8211101',{title:'KR vermelho diferente'}),{...fully,color:'Vermelho'}),
+      withVariant(listing('8211102',{title:'KR grafismo diferente'}),{...fully,graphics:'Outro grafismo'}),
+      withVariant(listing('8211103',{title:'KR kit diferente'}),{...fully,kitContents:[{item:'adesivo',quantity:1}]}),
+      withVariant(listing('8211104',{title:'KR sem confirmar cor'}),{...fully,color:undefined}),
+      withVariant(listing('8211105',{title:'KR sem confirmar kit'}),{...fully,kitContents:undefined}),
+      withVariant(listing('8211106',{title:'KR equivalente'}),{...fully,graphics:' TECH VÓLT ',kitContents:[{item:'ADESIVO',quantity:1},{item:'viseira clara',quantity:1},{item:'adesivo',quantity:1}]}),
+    ];
+    peers.forEach((r,i)=>{r.price=price(r,41901+i);r.displayedPriceCents=fact(r,991001+i);});
+    const report=buildCompetitiveAuditReport({listings:[{own,candidates:peers}],coverage:[...coverage]});
+    expect(report.listings[0]!.rivals.map(x=>x.snapshot.title)).toEqual(['KR equivalente']);
+    expect(report.listings[0]!.otherCandidates).toHaveLength(5);
+    const csv=renderCompetitiveAuditReportCsv(report),html=renderCompetitiveAuditReportHtml(report);
+    for(const unverified of peers.slice(0,-1)){
+      expect(csv).not.toContain(unverified.title);
+      expect(html).not.toContain(unverified.title);
+      expect(csv).not.toContain(String(unverified.displayedPriceCents?.value));
+    }
+    expect(csv).toContain('"diferentes_excluidos";"3"');
+    expect(csv).toContain('"sem_equivalencia_comprovada";"2"');
+    expect(html).toContain('2 ainda sem equivalência comprovada');
+    expect(csv).toContain('KR equivalente');
+    expect(html).toContain('KR equivalente');
+  });
+
+  test('historical download removes candidate rows by CSV role, not by content or physical newline',()=>{
+    const row=(role:string,title:string)=>competitiveAuditCsvHeader.map((x,i)=>csvCell(i===2?role:i===7?title:'')).join(';')+'\r\n';
+    const head=competitiveAuditCsvHeader.map(csvCell).join(';')+'\r\n';
+    const own=row('proprio','Produto "candidato_nao_comparado"\r\nsegunda linha');
+    const raw=row('candidato_nao_comparado','Rival "privado"\r\nesta linha também');
+    expect(withoutUnverifiedAuditRows('\uFEFF'+head+own+raw)).toBe('\uFEFF'+head+own);
+    expect(withoutUnverifiedAuditRows('\uFEFF'+head+own+raw.slice(0,-1))).toBeNull();
   });
 
   test('renders escaped offline HTML and formula-safe CSV with honest, source-based hourly numbers only',()=>{
