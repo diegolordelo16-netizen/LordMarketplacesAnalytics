@@ -30,7 +30,7 @@ try{
   }
   assert.ok(existsSync(portFile),'Local service port was not written');
   const origin='http://127.0.0.1:'+Number(readFileSync(portFile,'utf8'));
-  browser=await chromium.launch({headless:true});
+  browser=await chromium.launch({headless:true,...(process.env.LORD_CHROMIUM_PATH?{executablePath:process.env.LORD_CHROMIUM_PATH}:{})});
   page=await browser.newPage({viewport:{width:1440,height:1000},reducedMotion:'reduce'});
   const errors=[];page.on('pageerror',err=>errors.push(err.message));
   await page.addInitScript(()=>{
@@ -183,6 +183,14 @@ try{
     fixture.exec('PRAGMA busy_timeout=5000;');
     const at=new Date().toISOString();
     fixture.prepare('INSERT INTO accounts (id,marketplace,external_ref,display_name,handle,detection_confidence,verified_by_user,is_active,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)').run('premium-e2e','mercado_livre','seller-premium','Loja CI','ci',1,1,1,at,at);
+    const batch='3f4a7b42-4f65-4b8b-af8b-17bd3ff6d270',report='c12b7fcc-ae6a-4bc2-a185-46e77b86d120';
+    const owner=fixture.prepare("SELECT id FROM users WHERE role='super_admin' ORDER BY created_at LIMIT 1").get().id;
+    fixture.prepare('INSERT INTO competitor_store_batches VALUES (?,?,?,?,?,?)').run(batch,'premium-e2e',owner,at,1,0);
+    const source='https://produto.mercadolivre.com.br/MLB-123456789-capacete-ci-_JM';
+    const cols='lote rodada chave_produto tipo_registro id_proprio papel plataforma escopo id loja titulo anuncio_url observado_em situacao fundamento metrica valor qualificador periodo inicio fim fonte_url fonte_observada_em observacao'.split(' ');
+    const row=(priority,title,next)=>[batch,1,'product-fixture','lacuna_acao','MLB123456789','proprio','Mercado Livre','seller_offer','MLB123456789','','Capacete CI',source,at,priority,'fato_ci','acao',title,'','','','',source,at,next];
+    const csv='\uFEFF'+[cols,row('agir','Revisar preço comparável','Rever margem e frete'),row('confirmar','Confirmar a variante do candidato','Verificar cor e tamanho')].map(c=>c.map(t=>'"'+t+'"').join(';')).join('\r\n')+'\r\n';
+    fixture.prepare('INSERT INTO competitor_store_batch_reports VALUES (?,?,?,?,?,?,?)').run(report,batch,1,at,'partial',1,csv);
     fixture.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run('premium-director-listing','premium-e2e','mercado_livre','MLB123456789','Anúncio Director CI','ACTIVE',at,at);
     fixture.prepare('INSERT INTO agent_runs(id,agent_key,account_id,started_at,status) VALUES(?,?,?,?,?)').run('premium-run','seo_demand','premium-e2e',at,'OK');
     fixture.prepare('INSERT INTO agent_recommendations(id,agent_run_id,account_id,diagnosis,evidence_json,confidence,status,created_at) VALUES(?,?,?,?,?,?,?,?)').run('premium-opp','premium-run','premium-e2e','Oportunidade sintética CI','[]',.8,'PROPOSTA',at);
@@ -218,6 +226,19 @@ try{
     assert.ok(await page.locator('#history-chart').isVisible());
   }
   await page.locator('#history-chart-mode').selectOption('line');
+  await page.locator('#account').selectOption('premium-e2e');
+  await page.locator('#nav-groups [data-view=competition]').evaluate(el=>{el.closest('details')?.setAttribute('open','');el.click();});
+  await page.locator('#view[data-render-view=competition][data-render-state=ready]').waitFor();
+  await page.getByRole('button',{name:'Ver prioridades',exact:true}).click();
+  const priorityBlock=page.locator('#autocomp-summary-out');
+  await priorityBlock.getByText('Revisar preço comparável',{exact:true}).waitFor();
+  await priorityBlock.locator('[data-priority=confirmar]').click();
+  assert.equal(await priorityBlock.getByText('Revisar preço comparável',{exact:true}).count(),0);
+  assert.equal(await priorityBlock.getByRole('link',{name:'Abrir fonte'}).getAttribute('href'),'https://produto.mercadolivre.com.br/MLB-123456789-capacete-ci-_JM');
+  await priorityBlock.locator('[data-priority=all]').click();
+  assert.equal(await priorityBlock.getByRole('link',{name:'Abrir fonte'}).count(),2);
+  await priorityBlock.screenshot({path:join(output,'competitor-priorities.png')});
+  console.log('COMPETITOR_PRIORITIES_EVIDENCE real UI, SQLite report, IPC, sources and interactive filters PASS');
   // Director integration: local policy, plan and observed analysis via the actual UI.
   await page.locator('#account').selectOption('premium-e2e');
   await page.locator('#nav-groups [data-view=agents]').evaluate(el=>{el.closest('details')?.setAttribute('open','');el.click();});

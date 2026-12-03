@@ -40,7 +40,8 @@
       ],
       "js": [
         "content/dom-utils.js",
-        "content/mercado-livre.js"
+        "content/mercado-livre.js",
+        "content/public-radar.js"
       ],
       "run_at": "document_idle"
     },
@@ -50,7 +51,18 @@
       ],
       "js": [
         "content/dom-utils.js",
-        "content/shopee.js"
+        "content/shopee.js",
+        "content/public-radar.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://shop.tiktok.com/br/pdp/*"
+      ],
+      "js": [
+        "content/dom-utils.js",
+        "content/tiktok-public-radar.js"
       ],
       "run_at": "document_idle"
     },
