@@ -1,0 +1,94 @@
+/* Lord Cockpit design layer: local assets only, preserves existing preference themes. */
+:root:not([data-lord-theme]),:root[data-lord-theme=dark]{
+ color-scheme:dark;--bg:#080d15;--surface:#101925;--surface-2:#131f2e;--line:#243447;--line-strong:#385267;
+ --text:#edf6fe;--text-2:#c3d3e2;--muted:#9badbf;--brand:#87ddeb;--brand-2:#3cb9d0;--brand-soft:#142c3b;
+ --ok:#73e5bf;--ok-soft:#10342c;--warn:#ffd18b;--warn-soft:#442b1f;--bad:#ffb3ba;--bad-soft:#482631;--info:#a2dfff;--info-soft:#18334a;
+ --shadow:0 3px 15px #02050a30;--shadow-lg:0 14px 32px #02050a54;
+}
+:root[data-lord-theme=dark][data-lord-accent=indigo]{--brand:#87ddeb;--brand-2:#3cb9d0;--brand-soft:#142c3b}
+:root[data-lord-theme=light]{--bg:#eff3f9;--surface-2:#f6f9fc;--line:#dce5ee}
+body{font-family:"Segoe UI",Inter,system-ui,sans-serif}
+.sidebar{background:linear-gradient(163deg,#141c2b,#0a111b 58%);border-right:1px solid #29384b;color:#eef6fc}
+.brand{padding-block:23px 21px}
+.brand .logo{display:grid;place-items:center;padding:0;border-radius:12px;background:linear-gradient(135deg,#193443,#081622);border:1px solid #4d8fa3;box-shadow:inset 0 0 13px #62eaff1b,0 0 16px #3ab9d727}
+.logo svg{width:28px;height:28px;color:#a2e9f7}
+.brand-name{font-weight:780;letter-spacing:.01em}.brand-sub{font-size:10px;letter-spacing:.105em;text-transform:uppercase;color:#a6b9cf}
+.nav-search input{background:#111e2b;color:#ecf5fc;border-color:#32465b;padding-right:41px}
+.nav-search input:focus{border-color:#90dbe9;box-shadow:0 0 0 2px #7ae2fa33}.nav-search-icon{border-color:#87b1c6}.nav-search-icon::after{background:#87b1c6}
+.nav-search kbd{position:absolute;right:8px;top:9px;color:#b8cadb;background:#162838;border-radius:5px;padding:1px 4px;font:600 10px/17px ui-monospace,monospace;pointer-events:none}
+.nav-label,.brand-sub,.sidebar-version{color:#9eafc3}
+.nav-item.active{border-color:#477b94;background:linear-gradient(90deg,#1b4257,#182a3e);box-shadow:inset 2px 0 #87dcec;color:#f3fbff}
+.nav-item:hover,.nav-group summary:hover{background:#1b2c3e}.nav-icon{color:#8ad5e5}.nav-icon svg{width:16px;height:16px;vertical-align:middle}
+.sidebar-foot{border-color:#263647}.conn{color:#c6d6e6}
+.topbar{background:var(--surface);border-bottom-color:var(--line);padding-block:12px}
+.topbar h1{font-size:clamp(17px,2vw,23px);font-weight:750}
+.lord-breadcrumb{font-size:10px;font-weight:750;letter-spacing:.1em;text-transform:uppercase}
+.lord-command-open{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.lord-command-open svg{width:15px;height:15px}
+:root:not([data-lord-theme]) .btn.primary,:root[data-lord-theme=dark] .btn.primary{color:#07161e;background:#8bdeeb;border-color:#c0f3ff;font-weight:750}
+:root[data-lord-theme=dark] .btn.primary:hover:not(:disabled){background:#b1eef7;color:#07161e}
+:is(button,summary,a):focus-visible{outline-color:var(--brand)}
+.exec-hero{display:grid;grid-template-columns:minmax(0,1.12fr) minmax(0,1fr);min-height:303px;position:relative;isolation:isolate;align-items:stretch;
+ overflow:hidden;padding:0;border-radius:20px;border:1px solid #36586e;
+ background:radial-gradient(ellipse at 83% 45%,#153349 0,transparent 54%),linear-gradient(112deg,#101725,#0c1522 54%,#0e1f2d 100%);color:#f4faff;box-shadow:0 15px 32px #02060b45}
+.exec-hero::before{content:"";position:absolute;inset:0;pointer-events:none;z-index:-1;background:linear-gradient(105deg,#8c34352e,transparent 30%),repeating-linear-gradient(0deg,transparent 0 7px,#a7deff05 8px)}
+.exec-hero::after{content:"";position:absolute;top:0;left:23px;width:100px;height:2px;background:linear-gradient(90deg,#e99972,#db5d66,transparent)}
+.exec-hero-content{padding:clamp(22px,4vw,48px);align-self:center;min-width:0}
+.lord-hero-eyebrow{display:flex;align-items:center;gap:7px;color:#afedfa;letter-spacing:.16em;text-transform:uppercase;font-size:10px;font-weight:760;margin-bottom:6px}
+.lord-hero-eyebrow svg{height:15px;width:15px}.exec-hero h2{font-size:clamp(29px,3.9vw,62px);letter-spacing:-.058em;line-height:1.03;margin:5px 0 12px;text-wrap:balance}
+.exec-hero p{color:#bdcfe1;font-size:14px;line-height:1.5;margin:0 0 16px}
+.exec-scope{display:inline-flex;align-items:center;max-width:100%;border:1px solid #416579;background:#102131b3;color:#c9eaf3;
+ padding:4px 8px;border-radius:6px;font-size:11px;overflow-wrap:anywhere}
+.exec-scope span{background:#8fdbe8;box-shadow:none}
+.exec-hero-art{position:relative;inset:auto;width:auto;height:auto;display:grid;align-items:center;min-width:0;background:none;pointer-events:none;overflow:hidden;opacity:1}
+.exec-hero-art img{width:100%;height:auto;min-height:230px;object-fit:contain;scale:1.08}
+.exec-hero-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:13px}
+.exec-hero .exec-hero-button:first-child{background:#addfec;color:#0b1d26;border-color:#c9f1fc;font-weight:750}
+.exec-hero .exec-hero-button:first-child:hover{background:#cef4ff}
+.lord-cockpit-links{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:0}
+.lord-cockpit-link{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:center;
+ text-align:left;min-width:0;min-height:66px;padding:9px 12px;font:inherit;color:var(--text);cursor:pointer;
+ background:var(--surface);border:1px solid var(--line);border-radius:12px}
+.lord-cockpit-link strong,.lord-cockpit-link small{display:block;overflow-wrap:anywhere}.lord-cockpit-link small{color:var(--muted);font-size:10.5px}
+.lord-cockpit-link:hover{border-color:var(--brand);background:var(--surface-2)}
+.lord-cockpit-link>span:first-child{display:grid;place-items:center;width:32px;height:32px;border:1px solid var(--line);border-radius:9px;background:var(--brand-soft);color:var(--brand)}
+.lord-cockpit-link svg{width:17px;height:17px}
+.lord-cockpit-link>span:last-child{color:var(--brand)}
+.executive .card>header h2,.exec-section-head h3{font-size:clamp(15px,1.55vw,20px);font-weight:750}
+.exec-section-head{padding-inline:4px}
+.exec-kpi-grid .kpi{position:relative;background:linear-gradient(145deg,var(--surface),var(--surface-2));padding:16px;min-height:114px}
+.exec-kpi-grid .kpi .v{font-weight:760;letter-spacing:-.04em}.kpi:hover{border-color:var(--brand)}
+.lord-pulse-grid .lord-pulse-item{border-top:2px solid var(--line-strong)}
+.lord-pulse-grid .lord-pulse-item:hover{border-top-color:var(--brand)}
+.workspace-directory{scroll-margin-top:100px}
+.workspace-group>summary{padding-block:12px;border-radius:10px}
+.workspace-group[open]>summary{color:var(--brand)}
+.workspace-grid{gap:10px}
+@media(max-width:1050px){.lord-cockpit-links{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:680px){
+ .exec-hero{grid-template-columns:minmax(0,1fr);min-height:0}
+ .exec-hero-content{padding:22px;position:relative;isolation:isolate}
+ .exec-hero-art{position:absolute;inset:0 0 0 18%;opacity:.30;z-index:-1;max-height:100%}
+ .exec-hero-art img{width:135%;max-height:100%;min-height:0;margin-left:4%;scale:1}
+ .exec-hero h2{text-wrap:initial}.exec-hero p{max-width:33ch}
+ .lord-cockpit-link{grid-template-columns:auto minmax(0,1fr);gap:7px;padding:8px}
+ .lord-cockpit-link>span:last-child{display:none}.lord-cockpit-link>span:first-child{width:28px;height:28px}
+ .nav-search kbd,.lord-command-open kbd{display:none}
+ .topbar-right{justify-content:flex-start;column-gap:8px}.lord-command-open{order:0}.topbar-right .account{order:2}
+}
+@media(max-width:350px){.lord-cockpit-links{grid-template-columns:minmax(0,1fr)}}
+@media(prefers-reduced-motion:reduce){
+ .lord-cockpit-link,.lord-command-open,.exec-hero *{animation:none!important;transition:none!important}
+}
+.exec-hero a.exec-hero-button{text-decoration:none}
+.lord-cockpit-link>span:last-child{font-size:0}
+.lord-cockpit-link>span:last-child::before{content:"→";font-size:15px}
+:root[data-lord-theme=dark] .exec-kpi-grid .exec-metric-icon{background:#1b354b;color:#9adbff}
+:root[data-lord-theme=dark] .exec-kpi-grid .exec-metric-icon.violet{background:#332747;color:#d9b9ff}
+:root[data-lord-theme=dark] .exec-kpi-grid .exec-metric-icon.cyan{background:#173842;color:#8de5ed}
+:root[data-lord-theme=dark] .exec-kpi-grid .exec-metric-icon.green{background:#173830;color:#83e4bf}
+@media(max-width:680px){
+ .topbar{padding-block:8px;gap:5px}
+ .topbar-right{row-gap:5px}
+ .topbar-right .account{gap:2px}
+}
