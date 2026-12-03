@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, existsSync, readFileSync, rmSync, mkdirSync, readdirSync } from 'node:fs';
+import { mkdtempSync, existsSync, readFileSync, rmSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -41,6 +41,12 @@ function uninstall(){
 try{
   run(setup,['/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TASKS=','/DIR='+root,'/LOG='+join(work,'install.log')]);
   assert.ok(existsSync(join(root,'node.exe')));
+  const installedFiles=readdirSync(root,{recursive:true}).map(String);
+  assert.ok(!installedFiles.some(name=>/(?:^|[\\/])(?:lord-qwen|qwen35|runtime-b12024)(?:[\\/]|$)|\.gguf$|llama-.*\.(?:exe|dll|zip)$/i.test(name)), 'Optional Qwen binaries must not be installed by default');
+  assert.ok(!existsSync(join(data,'models','qwen35')));
+  assert.ok(existsSync(join(root,'local-agent','third-party','qwen','LICENSE')));
+  console.log('QWEN_STANDARD_EXE_EVIDENCE '+JSON.stringify({optionalFiles:0,setupBytes:statSync(setup).size,licensePresent:true}));
+
   assert.ok(existsSync(join(root,'start-panel.mjs')));
   assert.equal(JSON.parse(readFileSync(join(root,'extension','manifest.json'),'utf8')).version,version);
   const vision=join(root,'local-agent','vision','lord-ocr','lord-ocr.exe');
