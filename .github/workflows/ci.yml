@@ -4,7 +4,7 @@ on:
   push:
     branches: [master, 'validation/**']
   pull_request:
-    branches: [master, 'validation/**']
+    branches: [master, 'validation/**', 'feature/4.2.3-lord-director']
   workflow_dispatch:
 
 permissions:
@@ -43,6 +43,7 @@ jobs:
           LORD_IPC_EVIDENCE: '1'
         run: npm test
       - uses: actions/upload-artifact@v4
+        if: ${{ !startsWith(github.head_ref, 'pilot/') && !startsWith(github.ref_name, 'pilot/') }}
         with:
           name: MarketplaceIntelligence-extension
           path: dist/extension/
@@ -134,7 +135,7 @@ jobs:
     needs: omni-convert
     name: Windows installer and actual update/rollback smoke
     runs-on: windows-latest
-    timeout-minutes: 35
+    timeout-minutes: 105
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -158,7 +159,52 @@ jobs:
           path: packages/local-agent/vision/
       - name: Build and benchmark bundled Lord Vision worker
         run: python packages/local-agent/vision/build_windows.py
+      - name: Install Inno Setup for unpublished pilot verification
+        if: github.head_ref == 'pilot/director-qwen-selective'
+        run: choco install innosetup --no-progress -y
+      - name: Compile and inspect standard EXE without publishing
+        if: github.head_ref == 'pilot/director-qwen-selective'
+        env:
+          ISCC_PATH: C:\Program Files (x86)\Inno Setup 6\ISCC.exe
+        shell: pwsh
+        run: |
+          npm run package:win
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node installer/scripts/installer-windows-smoke.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Delete unpublished pilot installer
+        if: always() && github.head_ref == 'pilot/director-qwen-selective'
+        shell: pwsh
+        run: Remove-Item -LiteralPath installer/output/MarketplaceIntelligence-Setup.exe -Force -ErrorAction SilentlyContinue
+      - name: Real Windows model download via dashboard
+        if: github.head_ref == 'pilot/director-qwen-selective'
+        shell: pwsh
+        run: |
+          npm install --prefix "$env:RUNNER_TEMP/lord-qwen-browser" --no-save --no-package-lock playwright@1.56.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$env:RUNNER_TEMP/lord-qwen-browser/node_modules/.bin/playwright.cmd" install chromium
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:LORD_PLAYWRIGHT_MODULE = "$env:RUNNER_TEMP/lord-qwen-browser/node_modules/playwright/index.mjs"
+          $env:LORD_QWEN_DATA_DIR = "$env:RUNNER_TEMP/lord-qwen-data"
+          node scripts/qwen-download-browser-e2e.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "LORD_QWEN_DATA_DIR=$env:LORD_QWEN_DATA_DIR" >> $env:GITHUB_ENV
+      - name: Real Director selective Qwen benchmark on synthetic PT-BR screens
+        if: github.head_ref == 'pilot/director-qwen-selective'
+        shell: pwsh
+        run: |
+          python -m pip install psutil==7.0.0
+          npx --no-install esbuild scripts/director-qwen-benchmark.ts --bundle --platform=node --target=node22 --format=cjs --outfile=dist/local-agent/director-qwen-benchmark.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/director-qwen-benchmark.py
+      - uses: actions/upload-artifact@v4
+        if: always() && github.head_ref == 'pilot/director-qwen-selective'
+        with:
+          name: Lord-Director-Qwen-pilot-measured-benchmark
+          path: director-qwen-results.json
+          if-no-files-found: warn
       - name: Prepare complete Windows update payload with OCR runtime
+        if: ${{ !startsWith(github.head_ref, 'pilot/') && !startsWith(github.ref_name, 'pilot/') }}
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path update-payload -Force | Out-Null
@@ -167,19 +213,24 @@ jobs:
           node installer/scripts/update-manager.mjs manifest update-payload $version $env:GITHUB_SHA
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
+        if: ${{ !startsWith(github.head_ref, 'pilot/') && !startsWith(github.ref_name, 'pilot/') }}
         with:
           name: MarketplaceIntelligence-validated-update
           path: update-payload/
           if-no-files-found: error
       - name: Install Inno Setup
+        if: ${{ !startsWith(github.head_ref, 'pilot/') && !startsWith(github.ref_name, 'pilot/') }}
         run: choco install innosetup --no-progress -y
       - name: Package Windows installer
+        if: ${{ !startsWith(github.head_ref, 'pilot/') && !startsWith(github.ref_name, 'pilot/') }}
         env:
           ISCC_PATH: C:\Program Files (x86)\Inno Setup 6\ISCC.exe
         run: npm run package:win
       - name: Smoke do instalador real, registro nativo e desinstalação
+        if: ${{ !startsWith(github.head_ref, 'pilot/') && !startsWith(github.ref_name, 'pilot/') }}
         run: node installer/scripts/installer-windows-smoke.mjs
       - uses: actions/upload-artifact@v4
+        if: ${{ !startsWith(github.head_ref, 'pilot/') && !startsWith(github.ref_name, 'pilot/') }}
         with:
           name: MarketplaceIntelligence-Windows-candidate
           path: installer/output/MarketplaceIntelligence-Setup.exe
