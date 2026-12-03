@@ -88,6 +88,7 @@ async function provisionRuntime(root:string,allowed:()=>boolean){
  const archive=join(root,RUNTIME.name);
  await fetchVerifiedFile(RUNTIME.url,archive,RUNTIME.sha256,100_000_000,allowed,n=>download.bytes+=n);
  const stage=await mkdtemp(join(root,'runtime-stage-'));
+ const ready=await mkdtemp(join(root,'runtime-ready-'));
  try{
   // Windows built-in PowerShell, fixed command; paths only in environment variables.
   await new Promise<void>((resolve,reject)=>{
@@ -98,17 +99,18 @@ async function provisionRuntime(root:string,allowed:()=>boolean){
   });
   const files=await runtimeFiles(stage),exes=files.filter(p=>p.toLowerCase().endsWith('\\llama-mtmd-cli.exe'));
   if(exes.length!==1||!files.some(p=>/license|notice|copying/i.test(p.split(/[\\/]/).pop()??''))||!allowed())throw Error('runtime incompleto');
-  const dest=join(root,'runtime-b12024'),ready=join(stage,'verified-runtime');
+  const dest=join(root,'runtime-b12024');
   await cp(dirname(exes[0]!),ready,{recursive:true});
   const notices=join(ready,'upstream-licenses');await mkdir(notices,{recursive:true});
   let i=0;for(const p of files.filter(p=>/license|notice|copying/i.test(p.split(/[\\/]/).pop()??'')))await cp(p,join(notices,String(i++)+'-'+p.split(/[\\/]/).pop()));
   if(!allowed())throw Error('download revogado');
   await rm(dest,{recursive:true,force:true});await rename(ready,dest);
- }finally{await rm(stage,{recursive:true,force:true}).catch(()=>{});}
+ }finally{await rm(stage,{recursive:true,force:true}).catch(()=>{});await rm(ready,{recursive:true,force:true}).catch(()=>{});}
 }
 export async function downloadQwenModels(dataDir:string,allowed:()=>boolean){
  if(!qwenSupported())return {...download,state:'UNSUPPORTED' as const};
  if(download.state==='DOWNLOADING')return download;
+ if(busy)throw Error('inferência local em execução');
  if(!allowed())throw Error('download não autorizado');
  download={state:'DOWNLOADING',bytes:0,phase:'RUNTIME'};
  const root=qwenModelDirectory(dataDir);
@@ -124,7 +126,7 @@ export async function downloadQwenModels(dataDir:string,allowed:()=>boolean){
 }
 let busy=false;
 export async function runLocalQwen(input:LocalOcrResult,dataDir?:string,diagnostic?:(reason:string)=>void):Promise<Answer|null>{
- if(!qwenSupported()||busy||!dataDir)return null;
+ if(!qwenSupported()||busy||!dataDir||download.state==='DOWNLOADING')return null;
  const layout=qwenGeometry(input);
  if(layout.length<3)return null;
  busy=true;
@@ -137,7 +139,9 @@ export async function runLocalQwen(input:LocalOcrResult,dataDir?:string,diagnost
   const image=join(dir,'geometry.png');
   await writeFile(image,Buffer.from(renderVisionImage(layout),'base64'),{mode:0o600});
   const prompt='Classifique somente a geometria anonimizada em JSON. Campos: screen TABLE/DASHBOARD/FORM/UNKNOWN; elements lista de ROW/PANEL/HEADING; evidence indices de regiões 0 a '+(layout.length-1)+'; uncertain boolean. Sem texto livre, sem comandos. Se não houver evidência suficiente, uncertain true. /no_think';
-  const args=['-m',join(models,QWEN_FILES[0].name),'--mmproj',join(models,QWEN_FILES[1].name),'--image',image,'-p',prompt,'-n','192','-c','2048','--temp','0','-ngl','0','--jinja','--chat-template-kwargs','{"enable_thinking":false}'];
+  const schemaPath=join(dir,'schema.json');
+  await writeFile(schemaPath,JSON.stringify({type:'object',properties:{screen:{enum:['TABLE','DASHBOARD','FORM','UNKNOWN']},elements:{type:'array',items:{enum:['ROW','PANEL','HEADING']},maxItems:3},evidence:{type:'array',items:{type:'integer',minimum:0,maximum:layout.length-1},maxItems:32},uncertain:{type:'boolean'}},required:['screen','elements','evidence','uncertain'],additionalProperties:false}));
+  const args=['-m',join(models,QWEN_FILES[0].name),'--mmproj',join(models,QWEN_FILES[1].name),'--image',image,'-p',prompt,'-n','192','-c','2048','--temp','0','-ngl','0','--jinja','--no-mmproj-offload','--json-schema-file',schemaPath];
   const raw=await new Promise<string>((resolve,reject)=>{
    const child=spawn(join(root,'llama-mtmd-cli.exe'),args,{cwd:root,windowsHide:true,shell:false,stdio:['ignore','pipe','pipe'],env:{SystemRoot:process.env.SystemRoot??'C:\\Windows',PATH:root}});
    let out='',stderr='',done=false;
@@ -149,5 +153,5 @@ export async function runLocalQwen(input:LocalOcrResult,dataDir?:string,diagnost
    child.on('close',code=>{if(code!==0)diagnostic?.('exit '+code+': '+stderr);finish(code===0?undefined:Error('inference failed'));});
   });
   const answer=parseQwenAnswer(raw,layout.length);if(!answer)diagnostic?.('invalid output: '+raw.slice(0,500));return answer;
- }catch{return null;}finally{if(dir)await rm(dir,{recursive:true,force:true}).catch(()=>{});busy=false;}
+ }catch(e){diagnostic?.(e instanceof Error?e.message:'unknown failure');return null;}finally{if(dir)await rm(dir,{recursive:true,force:true}).catch(()=>{});busy=false;}
 }
