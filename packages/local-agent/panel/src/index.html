@@ -5,16 +5,17 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Marketplace Intelligence</title>
 <link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="cockpit.css">
 </head>
 <body>
 <a class="lord-skip" href="#view-title">Ir para o conteúdo principal</a>
 <div class="shell">
   <aside class="sidebar">
     <div class="brand">
-      <div class="logo" aria-hidden="true"><span></span><span></span><span></span></div>
+      <div class="logo" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.4"><path d="m16 2 12 7v14l-12 7-12-7V9z"/><circle cx="16" cy="16" r="9" opacity=".5"/><path d="M11 10v12h10m-6-8 4-4h3l-4 5 4 4h-3z"/></svg></div>
       <div>
         <div class="brand-name">Lord Analytics</div>
-        <div class="brand-sub">Marketplace Intelligence</div>
+        <div class="brand-sub">Cockpit de operação</div>
       </div>
     </div>
     <button type="button" class="nav-toggle" aria-controls="nav" aria-expanded="false">Menu</button>
@@ -22,6 +23,7 @@
       <label class="sr-only" for="nav-search">Buscar funcionalidades</label>
       <span class="nav-search-icon" aria-hidden="true"></span>
       <input id="nav-search" type="search" placeholder="Buscar funcionalidades" title="Buscar funcionalidades (Ctrl + K)" aria-keyshortcuts="Control+k Meta+k" autocomplete="off" aria-controls="nav">
+      <kbd aria-hidden="true">Ctrl K</kbd>
     </div>
     <nav id="nav" class="nav" aria-label="Navegação principal"></nav>
     <div class="sidebar-foot">
@@ -34,6 +36,7 @@
     <header class="topbar">
       <div class="lord-page-heading"><p class="lord-breadcrumb" id="lord-breadcrumb">Lord Analytics / Painel</p><h1 id="view-title" tabindex="-1">Visão executiva</h1></div>
       <div class="topbar-right">
+        <button type="button" class="btn lord-command-open" id="cockpit-search" aria-controls="nav"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></svg>Buscar módulo</button>
         <button type="button" class="btn lord-focus-toggle" id="lord-focus" aria-pressed="false" title="Ocultar navegação para ampliar o painel">Modo foco</button>
         <label class="account">
           <span>Conta ativa</span>
