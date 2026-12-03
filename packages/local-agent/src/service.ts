@@ -39,7 +39,7 @@ import { SecretStore, hashPassword, sha256, verifyPassword } from './security/se
 import { DEFAULT_BUDGET, type GeminiClient } from './ai/gemini-client';
 import {renderVisionImage,visionLayoutSchema,validateVisionScreenshot} from './ai/vision-image';
 import {localOcrAvailable,localOmniAvailable,recognizeLocalPng,classifyLocalOcr} from './ai/local-ocr';
-import {runLocalQwen} from './ai/local-qwen';
+import {runLocalQwen,qwenStatus,downloadQwenModels} from './ai/local-qwen';
 import {validateEvidence,evidencePrompt,compactSnapshots,feedbackSchema,type EvidenceSnapshot} from './ai/evidence-review';
 import {scoringSchema,benchmarkSchema,benchmarkQuality,syntheticCases,evidenceQuality,detailSchema,verifiedCorrection,comparisonAgreement} from './ai/reliability';
 import {adaptiveOpsSchema,evidenceConsensus,commercialLearning} from './ai/adaptive-operations';
@@ -109,6 +109,7 @@ function parseJsonObject(value: string | null | undefined): Record<string, unkno
 
 
 export interface ServiceDeps {
+  dataDir?: string;
   db: LocalDatabase;
   secrets: SecretStore;
   tasks: TaskScheduler;
@@ -205,6 +206,8 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'capture.accountSnapshots': 'view_reports',
   'capture.details':'view_reports',
   'capture.chartPoints':'view_reports',
+  'qwen.model.status': 'manage_accounts',
+  'qwen.model.download': 'manage_accounts',
   'capture.vision.get': 'execute_task',
   'capture.vision.set': 'manage_accounts',
   'capture.vision.lookup': 'execute_task',
@@ -1711,6 +1714,25 @@ export class LocalService {
     const localHints=new Map<string,{revision:string;at:number;diagnosis:'TABLE_LAYOUT_CHANGED'|'LABELS_CHANGED';source?:'LOCAL_QWEN_VALIDATED'}>();
     const localHint=(i:z.infer<typeof visionContext>)=>{const value=localHints.get(visionMemoryKey(i));return value&&Date.now()-value.at<120000&&value.revision===visionPolicy(i.accountId).revision?value:null;};
     const visionPrefix=(accountId:string)=>'lord_control:vision_memory:'+JSON.stringify([accountId]).slice(0,-1)+',';
+    const qwenAdmin=(auth:AuthContext|null):auth is AuthContext=>!!auth&&!auth.technicalExecutor&&auth.role==='super_admin'&&this.permitted(auth,'manage_accounts')&&!!db.row("SELECT id FROM users WHERE id=? AND role='super_admin' AND is_active=1",auth.userId);
+    this.register('qwen.model.status',(payload,auth)=>{
+      z.object({}).strict().parse(payload??{});
+      if(!qwenAdmin(auth))throw Error('administrador necessário');
+      return qwenStatus(this.deps.dataDir);
+    });
+    this.register('qwen.model.download',(payload,auth)=>{
+      z.object({confirmed:z.literal(true)}).strict().parse(payload);
+      if(!qwenAdmin(auth)||this.readEmergency().paused)throw Error('download não autorizado');
+      if(!this.deps.dataDir||process.platform!=='win32')return {ok:false,state:'UNSUPPORTED'};
+      const status=qwenStatus(this.deps.dataDir);
+      if(!status.runtime)return {ok:false,state:'RUNTIME_MISSING'};
+      if(status.state==='DOWNLOADING')return {ok:true,state:'DOWNLOADING'};
+      this.audit(auth,'QWEN_MODEL_DOWNLOAD','installation',null,'STARTED');
+      void downloadQwenModels(this.deps.dataDir,()=>qwenAdmin(auth)&&!this.readEmergency().paused)
+        .then(result=>this.audit(auth,'QWEN_MODEL_DOWNLOAD','installation',null,result.state==='READY'?'OK':'FAILED',result.state))
+        .catch(()=>{try{this.audit(auth,'QWEN_MODEL_DOWNLOAD','installation',null,'FAILED');}catch{/* service closed */}});
+      return {ok:true,state:'DOWNLOADING'};
+    });
     this.register('capture.vision.get',payload=>{const i=navigationContext.strict().parse(payload);navigationAccount(i);return visionPolicy(i.accountId);});
     this.register('capture.vision.set',(payload,auth)=>db.transaction(()=>{
       if(auth?.role!=='super_admin')throw Error('super_admin necessário');
@@ -1768,7 +1790,7 @@ export class LocalService {
       navigationAccount(i);
       if(!allowed())throw Error('autorização revogada durante OCR');
       const summary=classifyLocalOcr(recognized);
-      const qwen=(!summary.candidate&&visionPolicy(i.accountId).localQwen===true&&i.pageKind==='seller_listings')?await runLocalQwen(recognized):null;
+      const qwen=(!summary.candidate&&visionPolicy(i.accountId).localQwen===true&&i.pageKind==='seller_listings')?await runLocalQwen(recognized,this.deps.dataDir):null;
       navigationAccount(i);
       if(!allowed())throw Error('autorização revogada durante diagnóstico local');
       const qwenCandidate=qwen&&!qwen.uncertain&&qwen.screen==='TABLE'&&qwen.evidence.length>=3&&qwen.elements.includes('ROW')&&summary.labels>=2?'LABELS_CHANGED' as const:null;
