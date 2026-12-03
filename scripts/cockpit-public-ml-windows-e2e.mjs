@@ -16,6 +16,8 @@ assert.equal(process.platform,'win32');
 assert.equal(process.env.GITHUB_ACTIONS,'true');
 const output=resolve('live-ml-evidence');mkdirSync(output,{recursive:true});
 const evidence={source:{pr:99,head:'5de62fc3b693488bd330de47115da95159b20225',run:47195750881,exeArtifact:15770843367,extensionArtifact:15769122560},testCommit:process.env.GITHUB_SHA,fixture:false,authenticatedMarketplace:false,externalAi:false,queries:[],navigations:[],variantEvidence:[],blocked:null,status:'INCOMPLETE'};
+let phase='artifact-verification';
+const mark=next=>{phase=next;evidence.phase=next;console.log('COCKPIT_LIVE_STAGE '+next);};
 const persist=()=>writeFileSync(join(output,'evidence.json'),JSON.stringify(evidence,null,2));
 const work=mkdtempSync(join(tmpdir(),'lord-live-ml-')),root=join(work,'installed'),local=join(work,'local'),data=join(local,'MarketplaceIntelligence');
 mkdirSync(local);
@@ -35,7 +37,9 @@ try{
  evidence.archives={exe:await sha(resolve('approved-exe.zip')),extension:await sha(resolve('approved-extension.zip'))};
  assert.equal(evidence.archives.exe,'86f096b3a34fc6ff6358501a45027549c24c57eb257e39fd2bcb6eb31431471f');
  assert.equal(evidence.archives.extension,'173554a18c581247d45f3bfce58032464b4604f2ee4419dbf754ebef516e403c');
+ mark('install-windows');
  run(setup,['/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TASKS=','/DIR='+root]);
+ mark('compare-installed-extension');
  const extension=join(root,'extension'),manifest=JSON.parse(readFileSync(join(extension,'manifest.json'),'utf8'));
  assert.equal(manifest.version,'4.2.3');
  let matched=0;
@@ -48,15 +52,18 @@ try{
  }
  assert.ok(matched>=8);
  evidence.extension={version:manifest.version,filesMatchingApprovedArtifact:matched};
+ mark('boot-installed-service');
  run(join(root,'node.exe'),[join(root,'start-panel.mjs'),'--background']);
  const port=Number(readFileSync(join(data,'port.txt'),'utf8').trim()),origin='http://127.0.0.1:'+port;
  const health=await (await fetch(origin+'/api/health',{signal:AbortSignal.timeout(5000)})).json();assert.equal(health.version,'4.2.3');
+ mark('compare-installed-panel');
  for(const [route,name] of [['/app','index.html'],['/app.js','app.js'],['/app.css','app.css']]){
    const res=await fetch(origin+route,{signal:AbortSignal.timeout(5000)});assert.equal(res.status,200);
    assert.ok(Buffer.from(await res.arrayBuffer()).equals(readFileSync(join('packages/local-agent/panel/src',name))),'Installed panel mismatch: '+name);
  }
  const {chromium}=await import(pathToFileURL(process.env.LORD_PLAYWRIGHT_MODULE).href);
  // Native host and browser must see the same disposable LOCALAPPDATA.
+ mark('launch-installed-extension');
  context=await chromium.launchPersistentContext(join(work,'profile'),{channel:'chromium',headless:true,env,ignoreDefaultArgs:['--disable-extensions'],args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
  // Navigation gate only. Never fulfill/rewrite a marketplace response.
  await context.route('**/*',async route=>{
@@ -94,17 +101,21 @@ try{
    }catch{}
  });
  for(const p of context.pages())observe(p);context.on('page',observe);
+ mark('locate-extension-worker');
  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker',{timeout:30000});
  const id=new URL(worker.url()).host;
  const ext=await context.newPage();await ext.goto('chrome-extension://'+id+'/panel/panel.html');
  assert.equal(await ext.locator('#version').innerText(),'v4.2.3');
+ mark('local-session');
  const token=(await (await fetch(origin+'/api/token',{headers:{'sec-fetch-site':'same-origin'}})).json()).result.token;
+ mark('extension-heartbeat');
  await ext.locator('#manual-port').fill(String(port));await ext.locator('#manual-token').fill(token);await ext.locator('#manual-save').click();
  await ext.waitForFunction(()=>document.querySelector('#manual-out')?.textContent?.includes('sinal de vida confirmado'),{},{timeout:60000});
  const heartbeat=(await (await fetch(origin+'/api/prestart/extension',{headers:{authorization:'Bearer '+token}})).json()).result;
  assert.equal(heartbeat.connected,true);assert.equal(heartbeat.diagnosis.version,'4.2.3');
  evidence.installedHeartbeat=true;
  await ext.locator('#manual-token').fill('');
+ mark('open-cockpit');
  const dashboard=await context.newPage();await dashboard.goto(origin+'/app');
  await dashboard.locator('.workspace-directory').waitFor();
  await dashboard.keyboard.press('Control+k');await dashboard.locator('#nav-search').fill('cockpit');await dashboard.locator('#nav-result-items [data-view=exec]').click();
@@ -152,13 +163,19 @@ try{
    persist();
    return result;
  }
+ mark('public-search-without-reference');
  const first=await search(null);
+ mark('public-search-with-reference');
  await search(first.candidates[0].url);
  evidence.variantStatus='NOT_CERTIFIED: existing cockpit result does not persist explicit size, color and condition; DOM observations are separate and do not authorize price comparisons';
  evidence.status='PUBLIC_COLLECTION_AND_REFERENCE_EXCLUSION_PASS_VARIANT_PENDING';
 }catch(error){
  evidence.status=evidence.blocked?'BLOCKED_PUBLIC_ACCESS':'NOT_VERIFIED';
+ evidence.phase=phase;
  evidence.error=String(error?.message??error).slice(0,500);
+ // Do not emit credentials or browser call logs: only the failure phase, class and sanitized first line.
+ const message=String(error?.message??error).split(/\r?\n/)[0].replace(/[A-Za-z0-9_+/=-]{32,}/g,'[redacted]').slice(0,300);
+ console.error('COCKPIT_LIVE_FAILURE '+JSON.stringify({phase,type:error?.name??'Error',message}));
  process.exitCode=1;
 }finally{
  persist();
