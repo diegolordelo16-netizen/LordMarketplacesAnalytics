@@ -593,6 +593,18 @@ describe('Rastreabilidade IPC — pesquisa competitiva autônoma',()=>{
   });
 });
 
+describe('Cockpit benchmark IPC',()=>{
+  it('aceita fluxo autenticado de lacunas com leitura da última busca e bloqueia sessão anônima',async()=>{
+    const input={action:'request',product:'Capacete Razor preto fosco',brand:'Norisk'};
+    expect((await call('competitor.cockpitBenchmark',input,false)).ok).toBe(false);
+    expect((await call('competitor.cockpitBenchmark',input)).ok).toBe(true);
+    const claim=await call('competitor.cockpitBenchmark',{action:'claim'});
+    expect(claim.ok).toBe(true);
+    const {id,lease}=claim.result as {id:string;lease:string};
+    expect((await call('competitor.cockpitBenchmark',{action:'finish',id,lease,result:{observed:0,brandMismatch:0,brandUnverified:0,candidates:[],own:null}})).ok).toBe(true);
+    expect((await call('competitor.cockpitBenchmark',{action:'latest'})).result).toMatchObject({id,status:'completed',brand:'Norisk'});
+  });
+});
 describe('Lote competitivo da loja',()=>{
   it('consolida por rodada, preserva lacunas, congela escopo e isola o download',async()=>{
     const accountId='store-batch-a',other='store-batch-b',at=new Date().toISOString();

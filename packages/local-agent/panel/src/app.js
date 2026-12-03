@@ -371,6 +371,23 @@ const COCKPIT_ALIASES = {
   tasks:'fila jobs execucoes tarefas', listings:'anuncio produto captura sku', compare:'comparacao lojas periodos',
 };
 
+const cockpitBenchmarkLoads=new WeakMap();
+async function watchCockpitBenchmark(host,expectedId=null){
+ if(!host)return;
+ const mark={};cockpitBenchmarkLoads.set(host,mark);
+ const active=()=>host.isConnected&&state.view==='exec'&&cockpitBenchmarkLoads.get(host)===mark;
+ let shown='',session=state.token;
+ for(let attempt=0;attempt<90&&active();attempt++){
+   const result=await api('competitor.cockpitBenchmark',{action:'latest'});
+   if(!active()||(session&&session!==state.token)||(expectedId&&result?.id!==expectedId))return;
+   session=state.token;
+   const stateKey=(result?.id||'')+'|'+(result?.status||'');
+   if(shown!==stateKey){host.innerHTML=cockpitBenchmarkMarkup(result);shown=stateKey;}
+   if(!['queued','running'].includes(result?.status))return;
+   await new Promise(resolve=>setTimeout(resolve,4000));
+ }
+ if(active())host.insertAdjacentHTML('beforeend','<p class="muted">Aguardando a extensão. Você pode sair desta tela e voltar para consultar a última pesquisa.</p>');
+}
 function readCockpitBenchmarkQuery(raw,selectedBrand=''){
  const normalized=s=>String(s||'').normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
  const split=raw.trim().match(/^(.+?)(?:\s*[|;,]\s*|\s+)marca\s*:\s*([^|;,]+)\s*$/i);
@@ -3068,6 +3085,7 @@ async function renderView() {
     host.innerHTML = content;
     if (selectedView === 'exec') {
       mountDashboardWorkspace(host);
+      void watchCockpitBenchmark(host.querySelector('#cockpit-benchmark-out')).catch(()=>{});
       const executive = host.querySelector('.executive');
       if (executive) {
         const pulse = document.createElement('div'); pulse.innerHTML = executivePulseMarkup();
@@ -4231,17 +4249,12 @@ const ACTIONS = {
     if(!host)return;
     const {product,brand}=readCockpitBenchmarkQuery($('#cockpit-bench-product').value,$('#cockpit-bench-brand').value);
     const ownUrl=$('#cockpit-bench-own').value.trim();
-    await api('competitor.cockpitBenchmark',{action:'request',product,brand,...(ownUrl?{ownUrl}:{})});
+    const r=await api('competitor.cockpitBenchmark',{action:'request',product,brand,...(ownUrl?{ownUrl}:{})});
     if(generation!==viewRenderSequence||host!==$('#cockpit-benchmark-out'))return;
     host.innerHTML=cockpitBenchmarkMarkup({status:'queued',brand});
+    void watchCockpitBenchmark(host,r.id).catch(()=>{if(host.isConnected)host.textContent='Não consegui consultar a pesquisa. Use Ver resultado para tentar de novo.';});
   },
-  'cockpit-benchmark-refresh':async()=>{
-    const host=$('#cockpit-benchmark-out'),generation=viewRenderSequence;
-    if(!host)return;
-    const r=await api('competitor.cockpitBenchmark',{action:'latest'});
-    if(generation!==viewRenderSequence||host!==$('#cockpit-benchmark-out'))return;
-    host.innerHTML=cockpitBenchmarkMarkup(r);
-  },
+  'cockpit-benchmark-refresh':async()=>{await watchCockpitBenchmark($('#cockpit-benchmark-out'));},
   'autocomp-research':async()=>{
     const accountId=state.accountId,title=$('#autocomp-title').value.trim(),brand=$('#autocomp-brand').value.trim(),marketplaces=$$('.autocomp-mp').filter(c=>c.checked).map(c=>c.value);
     const cycles=Number($('#autocomp-cycles').value),intervalMinutes=Number($('#autocomp-interval').value);
