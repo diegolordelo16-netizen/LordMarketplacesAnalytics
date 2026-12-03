@@ -586,7 +586,7 @@ describe('Rastreabilidade IPC — pesquisa competitiva autônoma',()=>{
     expect(next.lease).not.toBe(job.lease);
     expect((await call('competitor.autonomous',finish)).result).toMatchObject({replayed:true,remaining:1});
     expect(db.row('SELECT status FROM competitor_autonomous_jobs WHERE id=?',job.id)).toMatchObject({status:'RUNNING'});
-    expect((await call('competitor.autonomous',{...finish,lease:next.lease})).result).toMatchObject({status:'NOT_VERIFIED',reportId:null,remaining:1});
+    expect((await call('competitor.autonomous',{...finish,lease:next.lease})).result).toMatchObject({status:'NOT_VERIFIED',remaining:1});
   });
 });
 

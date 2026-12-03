@@ -3582,7 +3582,7 @@ export class LocalService {
         const report=verified?saveCompetitorAutosheet(db,{jobId:i.id,accountId:row.account_id,ownProductId:row.own_product_id,
           marketplaces:requested,startedAt:row.updated_at,finishedAt:now,remaining,leaseHash}):null;
         this.audit(auth,'COMPETITOR_AUTONOMOUS_FINISH','competitor_job',i.id,verified?'OK':'FAILED');
-        return {status,remaining,verified,reportId:report?.id??null,reportStatus:report?.status??null};
+        return {status,remaining,verified,...(report?{reportId:report.id,reportStatus:report.status}:{})};
       }
       if(!db.row('SELECT id FROM accounts WHERE id=? AND is_active=1',i.accountId))throw Error('conta ativa necessária');
       if(i.action==='downloadReport'){
