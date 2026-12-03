@@ -1,0 +1,18 @@
+.lord-voice-controls{display:flex;flex-wrap:wrap;align-items:center;gap:5px 10px;min-width:0;max-width:100%}
+.exec-hero .lord-voice-controls .lord-voice-button{background:#123142;color:#cbf2fa;border:1px solid #548a9e}
+.exec-hero .lord-voice-controls .lord-voice-button:hover{background:#21475a}
+.exec-hero .lord-voice-controls .lord-voice-button[data-speaking]{border-color:#92e7f1;box-shadow:0 0 0 2px #87e2f040}
+.lord-voice-status{max-width:100%;color:#b9d1de;overflow-wrap:anywhere}
+.lord-voice-status:empty{display:none}
+.exec-hero .lord-voice-controls .lord-voice-transcript{flex:1 1 100%;margin:2px 0 0;padding:8px 10px;border:1px solid #3a5c6b;border-radius:8px;background:#0b1b29;color:#e3f4fa;font-size:12px}
+.lord-voice-transcript[hidden]{display:none}
+.lord-command-mic{display:grid;place-items:center;padding:0;width:36px;height:36px;flex:none;color:var(--brand)}
+.lord-command-mic svg{width:18px;height:18px}
+.lord-command-dialog{color:var(--text);background:var(--surface);border:1px solid var(--line-strong);border-radius:16px;padding:18px;width:min(94vw,475px);box-shadow:var(--shadow-lg)}
+.lord-command-dialog::backdrop{background:#02101ac9}
+.lord-command-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.lord-command-head h2{margin:0;font-size:21px}
+.lord-command-dialog form{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:end;margin-top:12px}
+.lord-command-dialog p{margin:8px 0}
+.lord-command-dialog [hidden]{display:none!important}
+@media(max-width:400px){.lord-command-dialog form{grid-template-columns:minmax(0,1fr)}}
