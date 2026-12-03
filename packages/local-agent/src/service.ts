@@ -39,7 +39,7 @@ import { SecretStore, hashPassword, sha256, verifyPassword } from './security/se
 import { DEFAULT_BUDGET, type GeminiClient } from './ai/gemini-client';
 import {renderVisionImage,visionLayoutSchema,validateVisionScreenshot} from './ai/vision-image';
 import {localOcrAvailable,localOmniAvailable,recognizeLocalPng,classifyLocalOcr} from './ai/local-ocr';
-import {runLocalQwen,qwenStatus,downloadQwenModels} from './ai/local-qwen';
+import {runLocalQwen,qwenStatus,downloadQwenModels,qwenSupported} from './ai/local-qwen';
 import {validateEvidence,evidencePrompt,compactSnapshots,feedbackSchema,type EvidenceSnapshot} from './ai/evidence-review';
 import {scoringSchema,benchmarkSchema,benchmarkQuality,syntheticCases,evidenceQuality,detailSchema,verifiedCorrection,comparisonAgreement} from './ai/reliability';
 import {adaptiveOpsSchema,evidenceConsensus,commercialLearning} from './ai/adaptive-operations';
@@ -1723,9 +1723,8 @@ export class LocalService {
     this.register('qwen.model.download',(payload,auth)=>{
       z.object({confirmed:z.literal(true)}).strict().parse(payload);
       if(!qwenAdmin(auth)||this.readEmergency().paused)throw Error('download não autorizado');
-      if(!this.deps.dataDir||process.platform!=='win32')return {ok:false,state:'UNSUPPORTED'};
+      if(!this.deps.dataDir||!qwenSupported())return {ok:false,state:'UNSUPPORTED'};
       const status=qwenStatus(this.deps.dataDir);
-      if(!status.runtime)return {ok:false,state:'RUNTIME_MISSING'};
       if(status.state==='DOWNLOADING')return {ok:true,state:'DOWNLOADING'};
       this.audit(auth,'QWEN_MODEL_DOWNLOAD','installation',null,'STARTED');
       void downloadQwenModels(this.deps.dataDir,()=>qwenAdmin(auth)&&!this.readEmergency().paused)
