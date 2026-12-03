@@ -808,3 +808,8 @@ body{font-family:var(--lord-font)}
   #view[data-render-view="competition"] :is(.actions,.tabs,.checks,.rel-head){flex-wrap:wrap}
   #view[data-render-view="competition"] .kpi-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,158px),1fr))}
 }
+
+/* Prioridades da rodada: seleção visível para mouse e teclado, usando os cartões do painel. */
+#autocomp-summary-out .kpi[aria-pressed="true"] { outline: 2px solid #36b8cf; outline-offset: -2px; }
+#autocomp-summary-out .kpi { text-align: start; cursor: pointer; }
+#autocomp-summary-out .kpi strong { display: block; font-size: 1.8rem; }
