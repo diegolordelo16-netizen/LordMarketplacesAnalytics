@@ -9,7 +9,7 @@ describe('Lord Profit',()=>{
   });
   it('uses the Shopee CNPJ reference bands and rejects unsupported low ticket',()=>{
     const s={...base,platform:'shopee'};
-    for(const [price,rate,fixed] of [[900,2000,450],[7999,2000,450],[8000,1400,1600],[10000,1400,2000],[20000,1400,2600]])expect(simulate({...s,price})).toMatchObject({rate,fixed});
+    for(const [price,rate,fixed] of ([[900,2000,450],[7999,2000,450],[8000,1400,1600],[10000,1400,2000],[20000,1400,2600]] as const))expect(simulate({...s,price})).toMatchObject({rate,fixed});
     expect(()=>simulate({...s,price:899})).toThrow(/manual/);
   });
   it('requires real terms for Mercado Livre and SHEIN and does not force freight',()=>{
