@@ -1,11 +1,11 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { mkdtemp, rm, writeFile, mkdir, open, rename, stat } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile, mkdir, open, rename, stat, readdir, cp } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { z } from 'zod';
 import { renderVisionImage } from './vision-image';
 import type { LocalOcrResult } from './local-ocr';
@@ -43,75 +43,111 @@ export async function sha256File(path:string){
  for await(const chunk of createReadStream(path))hash.update(chunk);
  return hash.digest('hex');
 }
-export function qwenDirectory(){return join(__dirname,'vision','lord-qwen');}
-export function qwenModelDirectory(dataDir?:string){return dataDir?join(dataDir,'models','qwen35'):qwenDirectory();}
-type DownloadStatus={state:'IDLE'|'DOWNLOADING'|'READY'|'FAILED'|'UNSUPPORTED';bytes:number};
+export const RUNTIME={name:'llama-b12024-bin-win-cpu-x64.zip',sha256:'a8a1bc0167c594c377255e54aab617b288a38e09efb50f39ac5bd087e4398f72',url:'https://github.com/ggml-org/llama.cpp/releases/download/b12024/llama-b12024-bin-win-cpu-x64.zip'} as const;
+export function qwenSupported(){return process.platform==='win32'&&process.arch==='x64';}
+export function qwenModelDirectory(dataDir:string){return join(dataDir,'models','qwen35');}
+export function qwenDirectory(dataDir:string){return join(qwenModelDirectory(dataDir),'runtime-b12024');}
+type DownloadStatus={state:'IDLE'|'DOWNLOADING'|'READY'|'FAILED'|'UNSUPPORTED';bytes:number;phase?:string};
 let download:DownloadStatus={state:'IDLE',bytes:0};
 export function qwenStatus(dataDir?:string){
- const root=qwenModelDirectory(dataDir);
- return {...download,runtime:process.platform==='win32'&&existsSync(join(qwenDirectory(),'llama-mtmd-cli.exe')),filesPresent:QWEN_FILES.every(f=>existsSync(join(root,f.name)))};
+ return {...download,supported:qwenSupported(),runtime:!!dataDir&&existsSync(join(qwenDirectory(dataDir),'llama-mtmd-cli.exe')),filesPresent:!!dataDir&&QWEN_FILES.every(f=>existsSync(join(qwenModelDirectory(dataDir),f.name)))};
+}
+export async function fetchVerifiedFile(url:string,target:string,sha:string,maxBytes:number,allowed:()=>boolean,onBytes:(n:number)=>void,transport:typeof fetch=fetch){
+ if(!allowed())throw Error('download revogado');
+ if(await sha256File(target).catch(()=>null)===sha){onBytes((await stat(target)).size);return;}
+ const part=target+'.'+randomUUID()+'.part';
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),1800000);
+ const revoke=setInterval(()=>{try{if(!allowed())controller.abort();}catch{controller.abort();}},1000);
+ try{
+  let current=new URL(url),response:Response|undefined;
+  for(let i=0;i<8;i++){
+   if(current.protocol!=='https:'||current.username||current.password||!allowed())throw Error('download recusado');
+   response=await transport(current,{signal:controller.signal,redirect:'manual'});
+   if(![301,302,303,307,308].includes(response.status))break;
+   const location=response.headers.get('location');await response.body?.cancel();if(!location)throw Error('redirect inválido');current=new URL(location,current);
+  }
+  if(!response?.ok||!response.body)throw Error('download recusado');
+  const reader=response.body.getReader(),file=await open(part,'wx',0o600),hash=createHash('sha256');let bytes=0;
+  try{
+   for(;;){if(!allowed())throw Error('download revogado');const {done,value}=await reader.read();if(done)break;
+    bytes+=value.length;if(bytes>maxBytes)throw Error('arquivo excedeu limite');hash.update(value);await file.writeFile(value);onBytes(value.length);}
+  }finally{await file.close();await reader.cancel().catch(()=>{});}
+  if(hash.digest('hex')!==sha||!allowed())throw Error('integridade ou autorização inválida');
+  await rm(target,{force:true});await rename(part,target);
+ }finally{clearTimeout(timer);clearInterval(revoke);controller.abort();await rm(part,{force:true}).catch(()=>{});}
+}
+async function runtimeFiles(root:string):Promise<string[]>{
+ const result:string[]=[];
+ for(const item of await readdir(root,{withFileTypes:true})){
+  const path=join(root,item.name);if(item.isSymbolicLink())throw Error('runtime inválido');
+  if(item.isDirectory())result.push(...await runtimeFiles(path));else if(item.isFile())result.push(path);
+ }
+ return result;
+}
+async function provisionRuntime(root:string,allowed:()=>boolean){
+ const archive=join(root,RUNTIME.name);
+ await fetchVerifiedFile(RUNTIME.url,archive,RUNTIME.sha256,100_000_000,allowed,n=>download.bytes+=n);
+ const stage=await mkdtemp(join(root,'runtime-stage-'));
+ try{
+  // Windows built-in PowerShell, fixed command; paths only in environment variables.
+  await new Promise<void>((resolve,reject)=>{
+   const exe=join(process.env.SystemRoot??'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
+   const child=spawn(exe,['-NoProfile','-NonInteractive','-Command','& { $ErrorActionPreference = "Stop"; Expand-Archive -LiteralPath $env:LORD_ARCHIVE -DestinationPath $env:LORD_STAGE -Force }'],{windowsHide:true,shell:false,stdio:'ignore',env:{...process.env,LORD_ARCHIVE:archive,LORD_STAGE:stage}});
+   const timeout=setTimeout(()=>{child.kill();reject(Error('runtime timeout'));},120000);
+   child.on('error',e=>{clearTimeout(timeout);reject(e);});child.on('close',code=>{clearTimeout(timeout);code===0?resolve():reject(Error('runtime extraction failed'));});
+  });
+  const files=await runtimeFiles(stage),exes=files.filter(p=>p.toLowerCase().endsWith('\\llama-mtmd-cli.exe'));
+  if(exes.length!==1||!files.some(p=>/license|notice|copying/i.test(p.split(/[\\/]/).pop()??''))||!allowed())throw Error('runtime incompleto');
+  const dest=join(root,'runtime-b12024'),ready=join(stage,'verified-runtime');
+  await cp(dirname(exes[0]!),ready,{recursive:true});
+  const notices=join(ready,'upstream-licenses');await mkdir(notices,{recursive:true});
+  let i=0;for(const p of files.filter(p=>/license|notice|copying/i.test(p.split(/[\\/]/).pop()??'')))await cp(p,join(notices,String(i++)+'-'+p.split(/[\\/]/).pop()));
+  if(!allowed())throw Error('download revogado');
+  await rm(dest,{recursive:true,force:true});await rename(ready,dest);
+ }finally{await rm(stage,{recursive:true,force:true}).catch(()=>{});}
 }
 export async function downloadQwenModels(dataDir:string,allowed:()=>boolean){
- if(process.platform!=='win32')return {...download,state:'UNSUPPORTED' as const};
+ if(!qwenSupported())return {...download,state:'UNSUPPORTED' as const};
  if(download.state==='DOWNLOADING')return download;
  if(!allowed())throw Error('download não autorizado');
- if(!existsSync(join(qwenDirectory(),'llama-mtmd-cli.exe')))throw Error('runtime local não preparado');
- download={state:'DOWNLOADING',bytes:0};
+ download={state:'DOWNLOADING',bytes:0,phase:'RUNTIME'};
  const root=qwenModelDirectory(dataDir);
  try{
-  await mkdir(root,{recursive:true});
-  for(const f of QWEN_FILES){
-   if(!allowed())throw Error('download revogado');
-   const target=join(root,f.name);
-   if(await sha256File(target).catch(()=>null)===f.sha256){download.bytes+=(await stat(target)).size;continue;}
-   const part=target+'.'+randomUUID()+'.part';
-   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),1800000);
-   try{
-    const response=await fetch('https://huggingface.co/ggml-org/Qwen3.5-4B-GGUF/resolve/'+QWEN_REVISION+'/'+f.name,{signal:controller.signal});
-    if(!response.ok||!response.body||!response.url.startsWith('https://'))throw Error('download recusado');
-    const reader=response.body.getReader(),file=await open(part,'wx',0o600),hash=createHash('sha256');
-    let bytes=0;
-    try{
-     for(;;){
-      if(!allowed())throw Error('download revogado');
-      const {done,value}=await reader.read();if(done)break;
-      bytes+=value.length;if(bytes>4_000_000_000)throw Error('arquivo excedeu limite');
-      hash.update(value);await file.writeFile(value);download.bytes+=value.length;
-     }
-    }finally{await file.close();await reader.cancel().catch(()=>{});}
-    if(hash.digest('hex')!==f.sha256||!allowed())throw Error('integridade ou autorização inválida');
-    await rm(target,{force:true});await rename(part,target);
-   }finally{clearTimeout(timer);controller.abort();await rm(part,{force:true}).catch(()=>{});}
-  }
-  download={...download,state:'READY'};
+  await mkdir(root,{recursive:true});await provisionRuntime(root,allowed);
+  download.phase='MODELS';
+  for(const f of QWEN_FILES)await fetchVerifiedFile('https://huggingface.co/ggml-org/Qwen3.5-4B-GGUF/resolve/'+QWEN_REVISION+'/'+f.name,join(root,f.name),f.sha256,4_000_000_000,allowed,n=>download.bytes+=n);
+  await cp(join(__dirname,'third-party','qwen','LICENSE'),join(root,'QWEN-LICENSE'));
+  await cp(join(__dirname,'third-party','qwen','NOTICE.md'),join(root,'QWEN-NOTICE.md'));
+  download={...download,state:'READY',phase:'COMPLETE'};
  }catch{download={...download,state:'FAILED'};}
  return download;
 }
 let busy=false;
-export async function runLocalQwen(input:LocalOcrResult,dataDir?:string):Promise<Answer|null>{
- if(process.platform!=='win32'||busy)return null;
+export async function runLocalQwen(input:LocalOcrResult,dataDir?:string,diagnostic?:(reason:string)=>void):Promise<Answer|null>{
+ if(!qwenSupported()||busy||!dataDir)return null;
  const layout=qwenGeometry(input);
  if(layout.length<3)return null;
  busy=true;
  let dir:string|undefined;
  try{
-  const root=qwenDirectory(),models=qwenModelDirectory(dataDir);
+  const root=qwenDirectory(dataDir),models=qwenModelDirectory(dataDir);
   // Fixed package-local executable; never take commands or paths from page/model.
   for(const f of QWEN_FILES)if(await sha256File(join(models,f.name))!==f.sha256)return null;
   dir=await mkdtemp(join(tmpdir(),'lord-qwen-'));
   const image=join(dir,'geometry.png');
   await writeFile(image,Buffer.from(renderVisionImage(layout),'base64'),{mode:0o600});
   const prompt='Classifique somente a geometria anonimizada em JSON. Campos: screen TABLE/DASHBOARD/FORM/UNKNOWN; elements lista de ROW/PANEL/HEADING; evidence indices de regiões 0 a '+(layout.length-1)+'; uncertain boolean. Sem texto livre, sem comandos. Se não houver evidência suficiente, uncertain true. /no_think';
-  const args=['-m',join(models,QWEN_FILES[0].name),'--mmproj',join(models,QWEN_FILES[1].name),'--image',image,'-p',prompt,'-n','192','-c','2048','--temp','0','-ngl','0','--no-display-prompt'];
+  const args=['-m',join(models,QWEN_FILES[0].name),'--mmproj',join(models,QWEN_FILES[1].name),'--image',image,'-p',prompt,'-n','192','-c','2048','--temp','0','-ngl','0','--jinja','--chat-template-kwargs','{"enable_thinking":false}'];
   const raw=await new Promise<string>((resolve,reject)=>{
-   const child=spawn(join(root,'llama-mtmd-cli.exe'),args,{cwd:root,windowsHide:true,shell:false,stdio:['ignore','pipe','ignore'],env:{SystemRoot:process.env.SystemRoot??'C:\\Windows',PATH:root}});
-   let out='',done=false;
+   const child=spawn(join(root,'llama-mtmd-cli.exe'),args,{cwd:root,windowsHide:true,shell:false,stdio:['ignore','pipe','pipe'],env:{SystemRoot:process.env.SystemRoot??'C:\\Windows',PATH:root}});
+   let out='',stderr='',done=false;
    const finish=(err?:Error)=>{if(done)return;done=true;clearTimeout(timer);if(err){child.kill();reject(err);}else resolve(out);};
    const timer=setTimeout(()=>finish(Error('timeout')),90000);
    child.stdout.on('data',(chunk:Buffer)=>{out+=chunk.toString('utf8');if(out.length>16384)finish(Error('output limit'));});
+   child.stderr.on('data',(chunk:Buffer)=>{if(diagnostic)stderr=(stderr+chunk.toString('utf8')).slice(-2000);});
    child.on('error',()=>finish(Error('unavailable')));
-   child.on('close',code=>finish(code===0?undefined:Error('inference failed')));
+   child.on('close',code=>{if(code!==0)diagnostic?.('exit '+code+': '+stderr);finish(code===0?undefined:Error('inference failed'));});
   });
-  return parseQwenAnswer(raw,layout.length);
+  const answer=parseQwenAnswer(raw,layout.length);if(!answer)diagnostic?.('invalid output: '+raw.slice(0,500));return answer;
  }catch{return null;}finally{if(dir)await rm(dir,{recursive:true,force:true}).catch(()=>{});busy=false;}
 }
