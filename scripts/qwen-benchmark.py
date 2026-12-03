@@ -8,6 +8,7 @@ font=ImageFont.truetype("C:/Windows/Fonts/arial.ttf", 25)
 cases=[
  ("listagem_padrao",True,["Produto","Preço","Estoque","Vendas"],True),
  ("listagem_rotulos_alternativos",True,["Produto","Estoque","Valor unitário","Disponibilidade"],True),
+ ("listagem_sem_preco",True,["Produto","Estoque","Código interno","Disponibilidade"],True),
  ("painel_resumo",False,["Resumo","Visitas","Conversão","Receita"],False),
  ("formulario",False,["Nome","Descrição","Categoria","Salvar"],False),
  ("carregando",False,["Carregando"],False),
@@ -27,7 +28,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for j in range(4):
      x,y=30+j*240,160+i*90
      d.rectangle((x,y,x+215,y+65),outline="#64748b",width=2)
-     d.text((x+5,y+12),["Item exemplo","R$ 25,00","15","8"][j],font=font,fill="black")
+     d.text((x+5,y+12),(["Item exemplo","15","A001","Ativo"] if name=="listagem_sem_preco" else ["Item exemplo","R$ 25,00","15","8"])[j],font=font,fill="black")
   path=Path(tmp)/(name+".png");image.save(path)
   started=time.monotonic()
   p=subprocess.Popen(["node",str(ROOT/"dist/local-agent/qwen-benchmark.cjs"),str(path)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
