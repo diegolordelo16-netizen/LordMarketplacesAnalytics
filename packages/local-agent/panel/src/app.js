@@ -5265,6 +5265,26 @@ async function boot() {
   }, 4000);
 }
 
+document.addEventListener('lord-jarvis-priorities',event=>{
+  const dialog=document.querySelector('#lord-command-dialog');
+  const input=event.detail;
+  if(event.target!==dialog||!dialog.open||!input||typeof input.respond!=='function'||!['all','stock','ads','finance','collection'].includes(input.scope))return;
+  const accountId=state.accountId, token=state.token, scope=input.scope;
+  if(!accountId){input.respond(Promise.resolve(null));return;}
+  const accountName=state.activeAccounts?.find(a=>a.id===accountId)?.display_name;
+  const now=Date.now(), read=async work=>{try{return await work();}catch{return null;}};
+  const includes=(...scopes)=>scope==='all'||scopes.includes(scope);
+  input.respond(Promise.all([
+    includes('stock','ads')?read(()=>api('inventory.dashboard',{accountId,days:7})):null,
+    includes('finance')?read(()=>api('finance.realized.summary',{accountId,periodStart:new Date(now-30*86400000).toISOString(),periodEnd:new Date(now).toISOString()})):null,
+    includes('collection')?read(()=>prestartRoute('/api/prestart/extension')):null,
+    scope==='all'?read(()=>api('alerts.list',{accountId,includeGlobal:false,includeAcknowledged:false,limit:50})):null,
+  ]).then(([inventory,finance,extension,alerts])=>{
+    if(state.accountId!==accountId||state.token!==token)throw Error('Contexto alterado');
+    return {accountId,accountName,inventory,finance,extension,alerts,now};
+  }));
+});
+
 boot().catch((err) => {
   $('#view').innerHTML = `<div class="empty bad-text">Falha ao inicializar o painel: ${esc(err.message)}</div>`;
 });
