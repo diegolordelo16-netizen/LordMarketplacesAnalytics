@@ -2,6 +2,8 @@ export interface ProfitScenario {
   platform: string;
   mode: string;
   price: number;
+  itemId?: string;
+  quote?: { source: string; itemId: string; priceCents: number; saleFeeCents: number; fixedFeeCents: number };
   materials: number;
   labor: number;
   overhead: number;
