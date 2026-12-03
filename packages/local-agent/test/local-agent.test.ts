@@ -5253,9 +5253,12 @@ describe('Director collection — real SQLite and capture receipts',()=>{
   await new Promise(resolve=>setTimeout(resolve,5));
   const at=new Date().toISOString();
   expect((await call('capture.ingest',{...base,captureKey,filterSignature:signature,collectedAt:at,referenceAt:at,evidence:{filtersAndPeriod:signature},listings:[{listingId:external,price:100,visits:200,orders:20,gmv:2000,netRevenue:1800}]})).result).toMatchObject({ok:true});
+  const profit=await call('finance.realized.upsert',{accountId,listingId,periodStart:date(-30)+'T00:00:00.000Z',periodEnd:date(-1)+'T23:59:59.999Z',netRevenueCents:180000,productCostCents:200000,packagingCents:1000,shippingCents:1000,marketplaceFeesCents:1000,taxesCents:1000,adSpendCents:1000,refundsCents:0,returnLogisticsCents:0,cancellationLossCents:0,otherCostsCents:0,sourceClass:'F_USER_INPUT',evidence:{fixture:'confirmed negative margin'}});
+  expect(profit.ok,JSON.stringify(profit.error)).toBe(true);
   expect((await call('director.collection.receipt',{jobId:job.id,accountId,origin,url,pageKind:'seller_listings',filterSignature:signature,captureKey,methods:['capture.ingest']})).ok).toBe(true);
   const detail=await call('director.plan.get',{accountId,planId:plan.id});
   const analysis=(detail.result as {collections:{result:{analyses:{recommendationRefs:{id:string}[];contextEvidence:{snapshotId:string}}[]}}[]}).collections[0]!.result.analyses[0]!;
+  expect(analysis.recommendationRefs.length,JSON.stringify(analysis)).toBeGreaterThan(0);
   const recommendationId=analysis.recommendationRefs[0]!.id,beforeSnapshotId=analysis.contextEvidence.snapshotId;
   expect(beforeSnapshotId).toBeTruthy();
   const policy={enabled:true,days:90,minObservations:3,minSampleSize:10,warnBelowPct:40,positiveAtPct:75,sources:['A_PRIMARY_UI']};
