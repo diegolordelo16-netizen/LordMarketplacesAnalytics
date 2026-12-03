@@ -15,6 +15,20 @@ export const QWEN_FILES=[
  {name:'Qwen3.5-4B-Q4_K_M.gguf',sha256:'217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14'},
  {name:'mmproj-Qwen3.5-4B-BF16.gguf',sha256:'aebc8a348f0be53d0eb7efc28fd2a42aa224c800a6c83fc9d42d5b96c7fa47c0'}
 ] as const;
+export const SMOL_REVISION='ccd7aae53bcb1997355c2f094959e72b3642ce17';
+export const SMOL_FILES=[
+ {name:'SmolVLM2-500M-Video-Instruct-Q8_0.gguf',sha256:'6f67b8036b2469fcd71728702720c6b51aebd759b78137a8120733b4d66438bc'},
+ {name:'mmproj-SmolVLM2-500M-Video-Instruct-Q8_0.gguf',sha256:'921dc7e259f308e5b027111fa185efcbf33db13f6e35749ddf7f5cdb60ef520b'}
+] as const;
+export function smolModelDirectory(dataDir:string){return join(dataDir,'models','smolvlm2');}
+/** Explicit pilot-only provisioning; not called by production IPC or normal build. */
+export async function provisionSmolPilot(dataDir:string,allowed:()=>boolean){
+ if(!qwenSupported()||!allowed())throw Error('unsupported or unauthorized');
+ const root=smolModelDirectory(dataDir);await mkdir(root,{recursive:true});
+ let bytes=0;
+ for(const f of SMOL_FILES)await fetchVerifiedFile('https://huggingface.co/ggml-org/SmolVLM2-500M-Video-Instruct-GGUF/resolve/'+SMOL_REVISION+'/'+f.name,join(root,f.name),f.sha256,700_000_000,allowed,n=>bytes+=n);
+ return {bytes,files:SMOL_FILES.length,revision:SMOL_REVISION};
+}
 const resultSchema=z.object({
  screen:z.enum(['TABLE','DASHBOARD','FORM','UNKNOWN']),
  elements:z.array(z.enum(['ROW','PANEL','HEADING'])).max(3),
@@ -135,23 +149,30 @@ export async function downloadQwenModels(dataDir:string,allowed:()=>boolean){
  return download;
 }
 let busy=false;
-export async function runLocalQwen(input:LocalOcrResult,dataDir?:string,diagnostic?:(reason:string)=>void):Promise<Answer|null>{
+export function runLocalQwen(input:LocalOcrResult,dataDir?:string,diagnostic?:(reason:string)=>void):Promise<Answer|null>{
+ return runLocalVisionPilot(input,dataDir,'qwen',diagnostic);
+}
+export function runLocalSmol(input:LocalOcrResult,dataDir?:string,diagnostic?:(reason:string)=>void):Promise<Answer|null>{
+ return runLocalVisionPilot(input,dataDir,'smol',diagnostic);
+}
+async function runLocalVisionPilot(input:LocalOcrResult,dataDir:string|undefined,engine:'qwen'|'smol',diagnostic?:(reason:string)=>void):Promise<Answer|null>{
  if(!qwenSupported()||busy||!dataDir||download.state==='DOWNLOADING')return null;
  const layout=qwenGeometry(input);
  if(layout.length<3)return null;
  busy=true;
  let dir:string|undefined;
  try{
-  const root=qwenDirectory(dataDir),models=qwenModelDirectory(dataDir);
+  const root=qwenDirectory(dataDir),models=engine==='qwen'?qwenModelDirectory(dataDir):smolModelDirectory(dataDir);
+  const files=engine==='qwen'?QWEN_FILES:SMOL_FILES;
   // Fixed package-local executable; never take commands or paths from page/model.
-  for(const f of QWEN_FILES)if(await sha256File(join(models,f.name))!==f.sha256)return null;
+  for(const f of files)if(await sha256File(join(models,f.name))!==f.sha256)return null;
   dir=await mkdtemp(join(tmpdir(),'lord-qwen-'));
   const image=join(dir,'geometry.png');
   await writeFile(image,Buffer.from(renderVisionImage(layout),'base64'),{mode:0o600});
   const prompt='Classifique somente a geometria anonimizada em JSON. Campos: screen TABLE/DASHBOARD/FORM/UNKNOWN; elements lista de ROW/PANEL/HEADING; evidence indices de regiões 0 a '+(layout.length-1)+'; uncertain boolean. Sem texto livre, sem comandos. Se não houver evidência suficiente, uncertain true. /no_think';
   const schemaPath=join(dir,'schema.json');
   await writeFile(schemaPath,JSON.stringify({type:'object',properties:{screen:{enum:['TABLE','DASHBOARD','FORM','UNKNOWN']},elements:{type:'array',items:{enum:['ROW','PANEL','HEADING']},maxItems:3},evidence:{type:'array',items:{type:'integer',minimum:0,maximum:layout.length-1},maxItems:32},uncertain:{type:'boolean'}},required:['screen','elements','evidence','uncertain'],additionalProperties:false}));
-  const args=['-m',join(models,QWEN_FILES[0].name),'--mmproj',join(models,QWEN_FILES[1].name),'--image',image,'-p',prompt,'-n','192','-c','2048','--temp','0','-ngl','0','--jinja','--no-mmproj-offload','--json-schema-file',schemaPath];
+  const args=['-m',join(models,files[0].name),'--mmproj',join(models,files[1].name),'--image',image,'-p',prompt,'-n','192','-c','2048','--temp','0','-ngl','0','--jinja','--no-mmproj-offload','--json-schema-file',schemaPath];
   const raw=await new Promise<string>((resolve,reject)=>{
    const child=spawn(join(root,'llama-mtmd-cli.exe'),args,{cwd:root,windowsHide:true,shell:false,stdio:['ignore','pipe','pipe'],env:{SystemRoot:process.env.SystemRoot??'C:\\Windows',PATH:root}});
    let out='',stderr='',done=false;
