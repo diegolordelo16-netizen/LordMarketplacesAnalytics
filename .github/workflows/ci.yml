@@ -159,10 +159,6 @@ jobs:
           path: packages/local-agent/vision/
       - name: Build and benchmark bundled Lord Vision worker
         run: python packages/local-agent/vision/build_windows.py
-      - name: Provision verified Qwen pilot (no installer)
-        if: github.head_ref == 'pilot/local-qwen35-vision'
-        shell: pwsh
-        run: ./scripts/prepare-local-qwen.ps1
       - name: Real Windows model download via dashboard
         if: github.head_ref == 'pilot/local-qwen35-vision'
         shell: pwsh
