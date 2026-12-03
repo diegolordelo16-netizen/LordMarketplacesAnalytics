@@ -109,8 +109,9 @@
       const video=detail&&isMl&&els(root,'.ui-pdp-gallery [class*="clip-icon"], .ui-pdp-gallery [aria-label^="Vídeo"], .ui-pdp-gallery [aria-label^="Reproduzir vídeo"]').length?'OBSERVED':null;
       // Never save navigation/session parameters. Variation-specific prices stay in the profile's snapshots.
       const offerMayDependOnSelection = variant.length>0 || item.searchParams.has('attributes') || item.searchParams.has('variationId');
-      item.search='';item.hash='';
-      return {...id,market:ctx.market,title,seller,url:item.href,sold,priceCents:price(root,detail),rating,variant,offerMayDependOnSelection,video};
+      const savedUrl=new URL(item.href);
+      savedUrl.search='';savedUrl.hash='';
+      return {...id,market:ctx.market,title,seller,url:savedUrl.href,sold,priceCents:price(root,detail),rating,variant,offerMayDependOnSelection,video};
     }
     const roots=ctx.kind==='DETAIL'?[document]:els(document,isMl?'.poly-card, .ui-search-result':'.shopee-search-item-result__item, [data-sqe="item"]');
     const seen=new Set(),rows=[];

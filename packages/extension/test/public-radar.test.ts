@@ -36,6 +36,21 @@ describe('radar público: evidência dos vendidos, identidade e segurança',()=>
     expect(kind('https://shopee.com.br/product/100/200')?.detail).toEqual({id:'100.200',scope:'LISTING'});
     for(const url of ['https://vendedores.mercadolivre.com.br/resumo','https://mercadolivre.com.br.example.org/x','https://x@y@lista.mercadolivre.com.br/capacete','https://lista.mercadolivre.com.br:8043/capacete','http://lista.mercadolivre.com.br/capacete','https://seller.shopee.com.br/product/100/200','https://shopee.com.br/login'])expect(kind(url)).toBeNull();
   });
+  it('retém a URL da aba para conferir atualidade e remove parâmetros somente do link salvo',()=>{
+    const reader=browserFile('content/public-radar.js',{window:{}});
+    const heading={
+      innerText:'Capacete Volt',
+      getClientRects:()=>[{}],
+      closest:()=>null,
+      getAttribute:()=>null,
+    };
+    const document={querySelectorAll:(selector:string)=>selector==='.ui-pdp-title'?[heading]:[]};
+    const url='https://produto.mercadolivre.com.br/MLB-123456-capacete-_JM?attributes=HELMET_SIZE%3ANTY%3D#galeria';
+    const r=reader.read(document,url,()=>({visibility:'visible',display:'block',opacity:'1'}));
+    expect(r.sourceUrl).toBe(url);
+    expect(r.rows).toHaveLength(1);
+    expect(r.rows[0]).toMatchObject({url:url.split('?')[0],offerMayDependOnSelection:true});
+  });
   it('o leitor só responde ao painel interno no frame principal',()=>{
     let handler:any;
     const window:any={};window.top=window;
