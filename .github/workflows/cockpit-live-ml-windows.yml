@@ -1,0 +1,55 @@
+name: Cockpit live Mercado Livre Windows evidence
+on:
+  push:
+    branches: ['feat/cockpit-live-ml-evidence']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: cockpit-live-ml-windows
+  cancel-in-progress: false
+jobs:
+  installed-public-ml:
+    name: Installed Windows and public Mercado Livre (no fixtures)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
+      - name: Recover exact approved PR 99 push artifacts and check SHA256
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pairs = @(
+            @{ id = '15770843367'; name = 'exe'; sha = '86f096b3a34fc6ff6358501a45027549c24c57eb257e39fd2bcb6eb31431471f' },
+            @{ id = '15769122560'; name = 'extension'; sha = '173554a18c581247d45f3bfce58032464b4604f2ee4419dbf754ebef516e403c' }
+          )
+          foreach ($p in $pairs) {
+            $zip = "approved-$($p.name).zip"
+            curl.exe --fail --silent --show-error --location --max-time 180 -H "Authorization: Bearer $env:GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/artifacts/$($p.id)/zip" -o $zip
+            if ($LASTEXITCODE -ne 0) { throw "Artifact download failed: $($p.id)" }
+            if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $p.sha) { throw "Artifact SHA256 mismatch: $($p.id)" }
+            Expand-Archive -Path $zip -DestinationPath "approved-$($p.name)"
+          }
+      - name: Install isolated Chromium runner
+        shell: pwsh
+        run: |
+          npm install --prefix "$env:RUNNER_TEMP/lord-live-browser" --no-save --no-package-lock playwright@1.56.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PLAYWRIGHT_BROWSERS_PATH = "$env:RUNNER_TEMP/lord-live-browsers"
+          & "$env:RUNNER_TEMP/lord-live-browser/node_modules/.bin/playwright.cmd" install chromium
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "LORD_PLAYWRIGHT_MODULE=$env:RUNNER_TEMP/lord-live-browser/node_modules/playwright/index.mjs" >> $env:GITHUB_ENV
+          "PLAYWRIGHT_BROWSERS_PATH=$env:PLAYWRIGHT_BROWSERS_PATH" >> $env:GITHUB_ENV
+      - name: Exercise installed Cockpit with live public pages only
+        run: node scripts/cockpit-public-ml-windows-e2e.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Lord-Cockpit-public-ML-Windows-evidence
+          path: live-ml-evidence/
+          if-no-files-found: warn
