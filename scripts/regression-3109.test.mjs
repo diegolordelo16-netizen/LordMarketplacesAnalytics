@@ -827,3 +827,11 @@ test('voz de bordo distingue zero, dado ausente e consulta em andamento',async()
   assert.match(buildBoardBrief({tasks:'1'}),/uma tarefa em execução/);
   assert.match(buildBoardBrief({loading:true}),/Ainda estou consultando/);
 });
+
+test('comando de bordo aceita intenções conhecidas, não ações arbitrárias',async()=>{
+  const {resolveVoiceCommand}=await import('../packages/local-agent/panel/src/cockpit-voice.js');
+  assert.deepEqual(resolveVoiceCommand('Jarvis, abra o estoque, por favor.'),{kind:'navigate',view:'inventory'});
+  assert.deepEqual(resolveVoiceCommand('Atualize o painel'),{kind:'refresh'});
+  assert.deepEqual(resolveVoiceCommand('Fale o status'),{kind:'brief'});
+  for(const phrase of ['execute código','mude o preço','abra estoque e publique anúncios','desabilitar segurança','abra constructor','https://example.org','JARVIS'])assert.equal(resolveVoiceCommand(phrase),null);
+});
