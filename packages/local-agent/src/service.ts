@@ -8,7 +8,7 @@ import { parsePdfBase64, parsePdfOcr } from './importers/pdf';
 import { googleAdsTerm } from './connectors/dataforseo';
 import { googleReadTarget } from './connectors/google';
 import { parseTrendsCsv } from './connectors/trends';
-import { supportedId, providers, validateConfig, validateSecrets, boundedRequest, refreshAccess, readReport, verifyMarketplace, ProviderError, windowDays, type Secrets, type RequestFn } from './connectors/sync';
+import { supportedId, providers, validateConfig, validateSecrets, boundedRequest, refreshAccess, readReport, readMercadoFee, verifyMarketplace, ProviderError, windowDays, type Secrets, type RequestFn } from './connectors/sync';
 import { seoResearchInput } from './connectors/openseo';
 import { ExternalSeoWorkspace, correlateSeoListings } from './competitive/external-seo';
 import { customerInsights, compareCatalogText } from './competitive/customer-insights';
@@ -5918,7 +5918,7 @@ export class LocalService {
       return {ok:true,connectorId:i.connectorId,status:'CONFIGURADO_NAO_TESTADO',secretCount:Object.keys(i.secrets).length,secretValuesReturned:false};
     });
 
-    const connectorOperation=async (connectorId:string,mode:'TEST'|'SYNC',accountId?:string,from?:string,to?:string,continueRunId?:string)=>{
+    const connectorOperation=async (connectorId:string,mode:'TEST'|'SYNC'|'FEE_QUOTE',accountId?:string,from?:string,to?:string,continueRunId?:string,feeQuote?:{itemId:string;priceCents:number})=>{
       if(!supportedId(connectorId))return {ok:false,tested:false,status:'DEPENDENCY_NOT_IMPLEMENTED',message:'Provedor sem adaptador oficial neste build; use importação manual.'};
       const id=connectorId;
       if(this.connectorBusy.has(id))throw Error('conector ocupado');
@@ -5928,7 +5928,8 @@ export class LocalService {
         if(!row)throw Error('conector ainda não foi configurado');
         const cfg=validateConfig(id,JSON.parse(row.public_config_json));
         if(cfg.accountId&&!db.row('SELECT id FROM accounts WHERE id=? AND is_active=1',cfg.accountId))throw Error('conta vinculada não está ativa');
-        if(mode==='SYNC'&&(!accountId||cfg.accountId!==accountId||!row.enabled||row.status!=='CONECTADO'))throw Error('sincronização exige conector testado, habilitado e vinculado à conta selecionada');
+        if(mode!=='TEST'&&(!accountId||cfg.accountId!==accountId||!row.enabled||row.status!=='CONECTADO'))throw Error('sincronização exige conector testado, habilitado e vinculado à conta selecionada');
+        if(mode==='FEE_QUOTE'&&(id!=='mercado_livre_official_api'||!feeQuote||!db.row("SELECT id FROM accounts WHERE id=? AND marketplace='mercado_livre' AND is_active=1",accountId!)))throw Error('selecione a loja ativa do Mercado Livre vinculada ao conector');
         const keys=['accessToken','refreshToken','clientId','clientSecret','partnerKey'] as const;
         let secrets:Secrets=Object.fromEntries(keys.flatMap(key=>{const v=this.deps.secrets.get(row.secret_namespace+key);return v?[[key,v]]:[];}));
         validateSecrets(id,secrets);
@@ -5948,10 +5949,10 @@ export class LocalService {
             const cutoff=new Date(Date.now()-86400000).toISOString();
             const count=db.row<{n:number}>('SELECT COUNT(*) n FROM connector_request_log WHERE connector_id=? AND requested_at>=?',id,cutoff)?.n??0;
             if(count>=30||requests>=5)throw new ProviderError('LIMITE_LOCAL');
-            db.db.prepare('INSERT INTO connector_request_log(id,connector_id,requested_at,operation) VALUES(?,?,?,?)').run(randomUUID(),id,nowIso(),mode);
+            db.db.prepare('INSERT INTO connector_request_log(id,connector_id,requested_at,operation) VALUES(?,?,?,?)').run(randomUUID(),id,nowIso(),mode==='FEE_QUOTE'?'SYNC':mode);
           });
           requests++;
-          return boundedRequest(url,init);
+          return boundedRequest(url,init,mode==='FEE_QUOTE'&&new URL(url).pathname==='/sites/MLB/listing_prices');
         };
         const refresh=async()=>{
           const before=secrets;
@@ -5975,9 +5976,11 @@ export class LocalService {
           windowDays(startDay,endDay);
         }
         let status='CONECTADO',message='Leitura oficial verificada',report:Awaited<ReturnType<typeof readReport>>|null=null;
+        let quote:Awaited<ReturnType<typeof readMercadoFee>>|null=null;
         try{
           if(!secrets.accessToken)await refresh();
           const execute=async()=>{
+            if(mode==='FEE_QUOTE'&&feeQuote){quote=await readMercadoFee(cfg,secrets,feeQuote.itemId,feeQuote.priceCents,request);return;}
             if(mode==='SYNC'){report=await readReport(id,cfg,secrets,startDay??'',endDay??'',request,cursor);return;}
             if(isGoogle){
               const target=googleReadTarget(id,cfg)!;
@@ -5986,10 +5989,11 @@ export class LocalService {
             }else await verifyMarketplace(id,cfg,secrets,request);
           };
           try{await execute();}catch(e){if(e instanceof ProviderError&&e.status==='HTTP_401'&&secrets.refreshToken){await refresh();await execute();}else throw e;}
-        }catch(e){status=e instanceof ProviderError?e.status:'FALHA_DE_CONEXAO';message='Leitura não concluída: '+status;report=null;}
+        }catch(e){status=e instanceof ProviderError?e.status:'FALHA_DE_CONEXAO';message='Leitura não concluída: '+status;report=null;quote=null;}
         const ok=status==='CONECTADO';
         db.transaction(()=>{
           if(!db.row('SELECT connector_id FROM connector_runtime_config WHERE connector_id=? AND updated_at=? AND public_config_json=?',id,row.updated_at,row.public_config_json))throw Error('configuração mudou durante leitura');
+          if(mode==='FEE_QUOTE'&&(!db.row('SELECT 1 FROM connector_states WHERE connector_id=? AND enabled=1',id)||!db.row('SELECT id FROM accounts WHERE id=? AND is_active=1',accountId!)))throw Error('conexão ou conta desativada durante a consulta');
           if(mode==='TEST'||(!ok&&['HTTP_401','HTTP_403','CREDENCIAL_EXPIRADA','REFRESH_RECUSADO','IDENTIDADE_DIVERGENTE','HTTP_400'].includes(status))){
             const state=ok?'CONECTADO':'CONFIGURADO_NAO_TESTADO';
             db.db.prepare('UPDATE connector_runtime_config SET status=?,last_test_at=?,last_test_status=?,last_test_message=? WHERE connector_id=?').run(state,nowIso(),status,message,id);
@@ -6004,7 +6008,7 @@ export class LocalService {
             for(const item of result?.rows??[])insert.run(runId,item.key,item.date??null,JSON.stringify(item.values));
           }
         });
-        return {ok,tested:mode==='TEST',status,message,provider:row.provider,runId:mode==='SYNC'?runId:null,requests,periodStart:startDay,periodEnd:endDay,rowCount:(report as Awaited<ReturnType<typeof readReport>>|null)?.rows.length??0,partial:(report as Awaited<ReturnType<typeof readReport>>|null)?.partial??false};
+        return {ok,tested:mode==='TEST',status,message,...(mode==='FEE_QUOTE'?{quote,accountId}:{}),provider:row.provider,runId:mode==='SYNC'?runId:null,requests,periodStart:startDay,periodEnd:endDay,rowCount:(report as Awaited<ReturnType<typeof readReport>>|null)?.rows.length??0,partial:(report as Awaited<ReturnType<typeof readReport>>|null)?.partial??false};
       }finally{this.connectorBusy.delete(id);}
     };
     this.register('connector.test',async(payload,auth)=>{
@@ -6014,9 +6018,10 @@ export class LocalService {
       return result;
     });
     this.register('connector.sync',async(payload,auth)=>{
-      const i=z.object({connectorId:z.string().min(1).max(160),accountId:z.string().min(1),from:z.string().optional(),to:z.string().optional(),confirmedExternal:z.literal(true),continueRunId:z.string().optional()}).strict().parse(payload);
-      const result=await connectorOperation(i.connectorId,'SYNC',i.accountId,i.from,i.to,i.continueRunId);
-      this.audit(auth,'CONNECTOR_SYNC','connector',i.connectorId,result.ok?'OK':'FAILED',result.message);
+      const i=z.object({connectorId:z.string().min(1).max(160),accountId:z.string().min(1),from:z.string().optional(),to:z.string().optional(),confirmedExternal:z.literal(true),continueRunId:z.string().optional(),feeQuote:z.object({itemId:z.string().regex(/^MLB\d{5,17}$/),priceCents:z.number().int().min(1).max(10_000_000)}).strict().optional()}).strict().parse(payload);
+      if(i.feeQuote&&(i.connectorId!=='mercado_livre_official_api'||i.from||i.to||i.continueRunId))throw Error('cotação exclusiva do Mercado Livre sem período ou paginação');
+      const result=await connectorOperation(i.connectorId,i.feeQuote?'FEE_QUOTE':'SYNC',i.accountId,i.from,i.to,i.continueRunId,i.feeQuote);
+      this.audit(auth,i.feeQuote?'CONNECTOR_FEE_QUOTE':'CONNECTOR_SYNC','connector',i.connectorId,result.ok?'OK':'FAILED',result.message);
       return result;
     });
     this.register('connector.sync.history',payload=>{
