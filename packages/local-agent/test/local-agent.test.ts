@@ -10,6 +10,7 @@ import {chatProviderTransport,retryAfterDelay,type Credential} from '../src/ai/p
 import {parseModelCatalog,discoverModels} from '../src/ai/model-catalog';
 import {renderVisionImage,validateVisionScreenshot} from '../src/ai/vision-image';
 import * as localOcr from '../src/ai/local-ocr';
+import * as localQwen from '../src/ai/local-qwen';
 import vm from 'node:vm';
 import { KnowledgeBase } from '../src/ai/knowledge-base';
 import { AutoUpgradeEngine, applyUnifiedDiff, extractTargetPaths, validatePatchSyntax } from '../src/ai/auto-upgrade';
@@ -26,7 +27,7 @@ let db: LocalDatabase;
 let service: LocalService;
 let token = '';
 
-function build(fixtureAnswer = 'ok'): LocalService {
+function build(fixtureAnswer = 'ok',dataDir?:string): LocalService {
   const secrets = new SecretStore(db, join(dir, 'secrets'));
   const gemini = new GeminiClient(db, secrets, async () => ({
     ok: true,
@@ -34,6 +35,7 @@ function build(fixtureAnswer = 'ok'): LocalService {
     json: { candidates: [{ content: { parts: [{ text: fixtureAnswer }] } }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 } },
   }));
   return new LocalService({
+    ...(dataDir?{dataDir}:{}),
     db,
     secrets,
     tasks: new TaskScheduler(db),
@@ -4164,6 +4166,25 @@ describe('Growth — importação de pedidos',()=>{
 });
 
 describe('Qwen pilot — authenticated provisioning and per-store policy',()=>{
+ it('accepts an authorized confirmed provisioning request and audits its outcome with isolated mocked transport',async()=>{
+  service=build('ok',dir);
+  const supported=vi.spyOn(localQwen,'qwenSupported').mockReturnValue(true);
+  const provision=vi.spyOn(localQwen,'downloadQwenModels').mockImplementation(async(path,allowed)=>{
+   expect(path).toBe(dir);expect(allowed()).toBe(true);
+   return {state:'READY',bytes:42};
+  });
+  try{
+   expect((await call('qwen.model.download',{confirmed:false})).ok).toBe(false);
+   expect((await call('qwen.model.download',{confirmed:true},false)).ok).toBe(false);
+   expect(provision).not.toHaveBeenCalled();
+   const accepted=await call('qwen.model.download',{confirmed:true});
+   expect(accepted.ok,JSON.stringify(accepted.error)).toBe(true);
+   expect(accepted.result).toMatchObject({ok:true,state:'DOWNLOADING'});
+   expect(provision).toHaveBeenCalledTimes(1);
+   await vi.waitFor(()=>expect(db.row("SELECT result,actor_user_id FROM audit_log WHERE action='QWEN_MODEL_DOWNLOAD' AND result='OK'")).toMatchObject({result:'OK',actor_user_id:expect.any(String)}));
+  }finally{supported.mockRestore();provision.mockRestore();}
+ });
+
  it('requires confirmation and authentication; does not download without a packaged runtime',async()=>{
   expect((await call('qwen.model.status',{},false)).ok).toBe(false);
   expect((await call('qwen.model.status',{})).result).toMatchObject({state:'IDLE',bytes:0});
