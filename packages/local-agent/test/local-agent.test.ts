@@ -5392,6 +5392,37 @@ describe('Director collection — real SQLite and capture receipts',()=>{
   expect((await call('director.learning.observe',{...input,metric:'gmv'})).ok).toBe(false);
   expect(db.row<{n:number}>('SELECT COUNT(*) n FROM director_verified_outcomes WHERE recommendation_id=?',recommendationId)?.n).toBe(1);
  });
+ it('persists a confirmed local reader and revalidates a different capture after SQLite restart',async()=>{
+  const {base,job,revision}=await setup();
+  const cfg=await call('capture.vision.set',{accountId,origin,expectedRevision:null,enabled:true,confirmed:true});expect(cfg.ok).toBe(true);
+  const signature=period(),layoutHash='d'.repeat(64);
+  const key=async(id:string)=>(await import('node:crypto')).createHash('sha256').update(JSON.stringify([id,accountId,url,'seller_listings',signature])).digest('hex');
+  const lookup=(id:string)=>call('capture.vision.lookup',{accountId,origin,pageKind:'seller_listings',layoutHash,director:{jobId:id,url,filterSignature:signature}});
+  expect((await lookup(job.id)).result).toMatchObject({directorRule:null,automatic:false,apiFallback:false});
+  const capture=async(id:string,price:number,usedLearnedRule:boolean)=>{
+   await new Promise(resolve=>setTimeout(resolve,5));const at=new Date().toISOString(),captureKey=await key(id);
+   const result=await call('capture.ingest',{...base,captureKey,filterSignature:signature,collectedAt:at,referenceAt:at,evidence:{filtersAndPeriod:signature},directorEvidence:{...proof(id,signature,at,{price,stockAvailable:15}),readerProfile:'SEMANTIC_TABLE',layoutHash,usedLearnedRule},listings:[{listingId:external,price,stockAvailable:15}]});
+   expect(result.ok,JSON.stringify(result.error)).toBe(true);expect(result.result).toMatchObject({listingsIngested:1,directorStatus:'CONFIRMED'});
+   expect((await call('director.collection.receipt',{jobId:id,accountId,origin,url,pageKind:'seller_listings',filterSignature:signature,captureKey,methods:['capture.ingest']})).result).toMatchObject({status:'RECONCILED'});
+   return captureKey;
+  };
+  const first=await capture(job.id,100,false);
+  db.close();db=new LocalDatabase({file:join(dir,'test.db')});db.migrate();service=build('ok',dir);
+  const p=await call('director.plan.create',{accountId,expectedRevision:revision,requestId:'123e4567-e89b-42d3-a456-426614174098',listingIds:[listingId],days:30,automatic:true,confirmed:true});
+  expect(p.ok,JSON.stringify(p.error)).toBe(true);
+  const next=p.result as {id:string;steps:{id:string}[]};
+  const owner=db.row<{user_id:string}>('SELECT user_id FROM director_collections WHERE id=?',job.id)!;
+  const freshId='123e4567-e89b-42d3-a456-426614174097',at=new Date().toISOString();
+  // Explicit synthetic second collection, not a replay of the first receipt.
+  db.db.prepare("INSERT INTO director_collections(id,plan_id,step_id,user_id,account_id,url,policy_revision,status,created_at,claimed_at) VALUES(?,?,?,?,?,?,?,'CLAIMED',?,?)").run(freshId,next.id,next.steps[0]!.id,owner.user_id,accountId,url,revision,at,at);
+  const remembered=await lookup(freshId);expect(remembered.ok,JSON.stringify(remembered.error)).toBe(true);
+  expect(remembered.result).toMatchObject({directorRule:{profile:'SEMANTIC_TABLE',captureKey:first,fields:['price','stockAvailable']}});
+  const second=await capture(freshId,101,true);expect(second).not.toBe(first);
+  expect(db.row<{n:number}>("SELECT COUNT(*) n FROM audit_log WHERE action='DIRECTOR_READER_VERIFIED' AND entity_id IN (?,?)",job.id,freshId)?.n).toBe(2);
+  const snapshot=db.row<{metrics_json:string;evidence_json:string}>("SELECT s.metrics_json,s.evidence_json FROM listing_snapshots s JOIN director_collections c ON c.snapshot_id=s.id WHERE c.id=?",freshId)!;
+  expect(JSON.parse(snapshot.metrics_json).price).toBe(101);
+  expect(JSON.parse(JSON.parse(snapshot.evidence_json).directorCrossCheck)).toMatchObject({usedLearnedRule:true,confirmed:['price','stockAvailable']});
+ });
  it('blocks further navigation after policy revocation and does not re-dispatch an uncertain job',async()=>{
   const {job,revision,policy}=await setup();
   expect((await call('director.policy.set',{accountId,expectedRevision:revision,policy:{...policy,collectEvidence:false},confirmed:true})).ok).toBe(true);

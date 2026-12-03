@@ -1,4 +1,6 @@
 import type {CaptureIngest} from '@mi/shared';
+import type {LocalDatabase} from '../db/database';
+import {z} from 'zod';
 type Unit='BRL'|'COUNT'|'PERCENT'|'DAYS'|'BRL_CENTS'|'RATING';
 const units:Record<string,Unit>={
  price:'BRL',originalPrice:'BRL',stockAvailable:'COUNT',visits:'COUNT',orders:'COUNT',units:'COUNT',gmv:'BRL',netRevenue:'BRL',commission:'BRL',fixedFee:'BRL',shippingFee:'BRL',shippingCents:'BRL_CENTS',tax:'BRL',marketplaceFee:'BRL',promotionDiscountPct:'PERCENT',conversionRatePct:'PERCENT',adConversionRatePct:'PERCENT',organicClicks:'COUNT',totalImpressions:'COUNT',checkoutStarts:'COUNT',organicImpressions:'COUNT',paidImpressions:'COUNT',adSpend:'BRL',adClicks:'COUNT',adAttributedRevenue:'BRL',adAttributedOrders:'COUNT',addToCart:'COUNT',favorites:'COUNT',questionsAnswered:'COUNT',discounts:'BRL',cancellations:'COUNT',cancellationValue:'BRL',newCustomers:'COUNT',returningCustomers:'COUNT',returnsCount:'COUNT',returnsValue:'BRL',questionsPending:'COUNT',reviewRating:'RATING',reviewCount:'COUNT',deliveryDaysMin:'DAYS',deliveryDaysMax:'DAYS'
@@ -12,11 +14,11 @@ const valid=(value:unknown,unit:Unit):value is number=>{
  return value<=5;
 };
 export function crossCheckDirectorCapture(data:CaptureIngest,target:Target,now=Date.now()){
- const result={version:1,listingId:target.listingId,sku:target.sku,confirmed:[] as string[],inconclusive:{} as Record<string,string>,reason:''};
+ const result={version:1,source:'STRUCTURED_DOM' as const,listingId:target.listingId,sku:target.sku,confirmed:[] as string[],inconclusive:{} as Record<string,string>,reason:'',readerProfile:data.directorEvidence?.readerProfile??'BASELINE_DOM',layoutHash:data.directorEvidence?.layoutHash??null,observedAt:data.directorEvidence?.observedAt??null,usedLearnedRule:data.directorEvidence?.usedLearnedRule===true};
  const deny=(reason:string)=>({listing:null,report:{...result,reason}});
  const p=data.directorEvidence;
  if(!p)return deny('MISSING_INDEPENDENT_EVIDENCE');
- if(p.jobId!==target.jobId||p.accountId!==target.accountId||data.accountId!==target.accountId||p.url!==data.url||data.pageKind!=='seller_listings')return deny('SCOPE_MISMATCH');
+ if(data.sourceClass!=='A_PRIMARY_UI'||p.jobId!==target.jobId||p.accountId!==target.accountId||data.accountId!==target.accountId||p.url!==data.url||data.pageKind!=='seller_listings')return deny('SCOPE_MISMATCH');
  if(p.filterSignature!==data.filterSignature||data.evidence?.filtersAndPeriod!==data.filterSignature||!target.windowValid)return deny('PERIOD_MISMATCH');
  const at=Date.parse(data.collectedAt),seen=Date.parse(p.observedAt),claim=Date.parse(target.claimedAt);
  if(!Number.isFinite(at)||!Number.isFinite(seen)||!Number.isFinite(claim)||at<claim||seen<claim||at>now+1000||seen>now+1000||Math.abs(at-seen)>10000||Date.parse(data.referenceAt)!==at||now-at>30*60000)return deny('CAPTURE_TIME_MISMATCH');
@@ -41,4 +43,29 @@ export function crossCheckDirectorCapture(data:CaptureIngest,target:Target,now=D
  for(const field of Object.keys(b.fields))if(!result.confirmed.includes(field)&&!Object.hasOwn(result.inconclusive,field))result.inconclusive[field]='NO_PRIMARY_CONFIRMATION';
  result.reason=result.confirmed.length?'CONFIRMED_FIELDS_ONLY':'NO_CONFIRMED_FIELDS';
  return {listing:result.confirmed.length?listing:null,report:result};
+}
+
+const memorySchema=z.object({profile:z.enum(['SEMANTIC_TABLE','SEMANTIC_GRID']),fields:z.array(z.string().max(64)).min(1).max(50),captureKey:z.string().regex(/^[a-f0-9]{64}$/),listingId:z.string().min(1).max(200),observedAt:z.string().datetime()}).strict();
+export type DirectorReaderMemory=z.infer<typeof memorySchema>;
+type ReaderScope={userId:string;accountId:string;origin:string;layoutHash:string};
+const readerKey=(s:ReaderScope)=>'lord_control:director_reader:'+JSON.stringify([s.userId,s.accountId,s.origin,s.layoutHash]);
+export function readDirectorReader(db:LocalDatabase,scope:ReaderScope,now=Date.now()){
+ const row=db.row<{value_json:string;updated_at:string}>('SELECT value_json,updated_at FROM settings WHERE key=?',readerKey(scope));
+ if(!row||!Number.isFinite(Date.parse(row.updated_at))||now-Date.parse(row.updated_at)>30*86400000||Date.parse(row.updated_at)>now)return null;
+ try{
+  const value=memorySchema.parse(JSON.parse(row.value_json));
+  // A setting alone is not proof. Require the committed Director receipt and
+  // reconciled snapshot whose field check supported the rule.
+  const receipt=db.row<{evidence_json:string}>(`SELECT s.evidence_json FROM director_collections c JOIN capture_receipts r ON r.account_id=c.account_id AND r.capture_key=c.capture_key AND r.method='capture.ingest' JOIN listing_snapshots s ON s.id=c.snapshot_id AND s.account_id=c.account_id WHERE c.account_id=? AND c.user_id=? AND c.status='RECONCILED' AND c.capture_key=?`,scope.accountId,scope.userId,value.captureKey);
+  if(!receipt)return null;
+  const proof=JSON.parse(JSON.parse(receipt.evidence_json).directorCrossCheck??'null');
+  return proof?.reason==='CONFIRMED_FIELDS_ONLY'&&proof.layoutHash===scope.layoutHash&&proof.readerProfile===value.profile&&proof.listingId===value.listingId&&Array.isArray(proof.confirmed)&&value.fields.every(field=>proof.confirmed.includes(field))?value:null;
+ }catch{return null;}
+}
+export function saveDirectorReader(db:LocalDatabase,scope:ReaderScope,value:DirectorReaderMemory){
+ const verified=memorySchema.parse(value);
+ db.db.prepare('INSERT INTO settings(key,value_json,updated_at,updated_by) VALUES(?,?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at,updated_by=excluded.updated_by').run(readerKey(scope),JSON.stringify(verified),new Date().toISOString(),scope.userId);
+}
+export function invalidateDirectorReader(db:LocalDatabase,scope:ReaderScope){
+ db.db.prepare('DELETE FROM settings WHERE key=?').run(readerKey(scope));
 }

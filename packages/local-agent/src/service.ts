@@ -59,7 +59,7 @@ import { growthOpportunity } from './growth/growth-opportunity';
 import { financialOpportunity } from './growth/financial-opportunity';
 import {directorPriority} from './ai/director-priority';
 import {directorObservationSchema,compareDirectorObservations} from './ai/director-learning';
-import {crossCheckDirectorCapture} from './ai/director-evidence';
+import {crossCheckDirectorCapture,readDirectorReader,saveDirectorReader,invalidateDirectorReader} from './ai/director-evidence';
 import {collectionById,collectionAllowed,queueCollection,claimCollection,reviewCollection,captureKeyFor,collectionAnalysisInput,reconcileCollection,collectionFinishSchema,type CollectionRow} from './ai/director-collections';
 import { adsPolicySchema,adsPolicyKey,readAdsPolicy,hourlyBucketsSchema,hourlyStudy,adsIntelligence } from './growth/ads-intelligence';
 import { contentPolicySchema,contentPolicyKey,readContentPolicy,contentIntelligence } from './growth/content-intelligence';
@@ -1688,8 +1688,15 @@ export class LocalService {
           if(!target)throw Error('anúncio Director inexistente');
           const result=crossCheckDirectorCapture(data,{jobId:director.id,accountId:director.account_id,listingId:target.external_id,sku:target.sku_code,claimedAt:director.claimed_at,windowValid:observedWindow(data.evidence??{})?.days===request.days});
           this.audit(auth,'DIRECTOR_FIELD_CROSSCHECK','director_collection',director.id,result.listing?'OK':'INCONCLUSIVE',result.report.reason,{accountId:data.accountId,...result.report});
+          const p=data.directorEvidence,scope=p?.layoutHash?{userId:auth.userId,accountId:data.accountId,origin:new URL(data.url).origin,layoutHash:p.layoutHash}:null;
+          // A failed fresh check cannot strengthen a remembered rule.
+          if(scope&&p?.usedLearnedRule&&(!result.listing||Object.keys(result.report.inconclusive).length))invalidateDirectorReader(db,scope);
           if(!result.listing)return {ok:true,listingsIngested:0,accountSnapshotsIngested:0,detailRowsIngested:0,chartPointsIngested:0,errors:[],directorStatus:'INCONCLUSIVE',directorReason:result.report.reason};
           const verified=capture.ingest({...data,method:'director_structured_crosscheck',listings:[result.listing],details:[],chartPoints:[],accountMetrics:undefined,evidence:{...data.evidence,directorCrossCheck:JSON.stringify(result.report)}});
+          if(verified.ok&&verified.listingsIngested>0&&scope&&p&&p.readerProfile!=='BASELINE_DOM'&&visionPolicy(data.accountId).enabled&&Object.keys(result.report.inconclusive).length===0){
+            saveDirectorReader(db,scope,{profile:p.readerProfile,fields:result.report.confirmed,captureKey:data.captureKey,listingId:target.external_id,observedAt:p.observedAt});
+            this.audit(auth,'DIRECTOR_READER_VERIFIED','director_collection',director.id,'OK',undefined,{accountId:data.accountId,profile:p.readerProfile,layoutHash:p.layoutHash,fields:result.report.confirmed,usedLearnedRule:p.usedLearnedRule,captureKey:data.captureKey});
+          }
           return {...verified,directorStatus:verified.ok?'CONFIRMED':'INCONCLUSIVE'};
         }
       }
@@ -1800,8 +1807,15 @@ export class LocalService {
       }
       controlRevision(auth,'CAPTURE_VISION_POLICY','account',i.accountId,before,after,i.accountId);return after;
     }));
-    this.register('capture.vision.lookup',payload=>{
-      const i=visionContext.strict().parse(payload);navigationAccount(i);
+    this.register('capture.vision.lookup',(payload,auth)=>{
+      const i=visionContext.extend({director:z.object({jobId:z.string().uuid(),url:z.string().url().max(2048),filterSignature:z.string().max(512)}).strict().optional()}).strict().parse(payload);navigationAccount(i);
+      if(i.director){
+        const row=collectionById(db,i.director.jobId);
+        if(!auth||auth.sessionActive?.()!==true||auth.technicalExecutor||!row||row.status!=='CLAIMED'||row.account_id!==i.accountId||row.url!==i.director.url||new URL(row.url).origin!==i.origin||i.pageKind!=='seller_listings'||!directorCollectionAllowed(row,auth))throw Error('consulta de memória Director não autorizada');
+        const policy=visionPolicy(i.accountId);
+        if(!policy.enabled||this.readEmergency().paused)return {enabled:false,diagnosis:null};
+        return {enabled:true,revision:policy.revision,localOcr:localOcrAvailable(),localOmni:localOmniAvailable(),localQwen:policy.localQwen===true,automatic:false,apiFallback:false,screenshotAutomatic:false,diagnosis:null,rule:null,directorRule:readDirectorReader(db,{userId:auth.userId,accountId:i.accountId,origin:i.origin,layoutHash:i.layoutHash})};
+      }
       if(!visionPolicy(i.accountId).enabled||this.readEmergency().paused)return {enabled:false,diagnosis:null};
       const row=db.row<{value_json:string;updated_at:string}>('SELECT value_json,updated_at FROM settings WHERE key=?',visionMemoryKey(i));
       const policy=visionPolicy(i.accountId),allowed=effectiveAiLimits(db,i.accountId).enabled;

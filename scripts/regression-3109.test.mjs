@@ -853,5 +853,17 @@ test('Director visual hypothesis cannot enter commercial capture without indepen
  const ctx=vm.createContext({chrome:{tabs:{sendMessage:async()=>{attempts++;return {ok:true,snapshot:{...info,listings:[]}};}}},prepareVisualFallback:async()=>({...info}),automaticVisualDiagnosis:async()=>({diagnosis:'LABELS_CHANGED',rule:'SEMANTIC_GRID',directorAdvice:{state:'CONSULTED'}}),info});
  vm.runInContext(visionPreview,ctx);
  const result=await vm.runInContext("readCaptureWithVision(1,info,false,'job')",ctx);
- assert.equal(result.snapshot.listings.length,0);assert.equal(result.visionRecovery,undefined);assert.equal(attempts,1);assert.equal(result.visual.directorAdvice.state,'CONSULTED');
+ assert.equal(result.snapshot.listings.length,0);assert.equal(result.visionRecovery,undefined);assert.equal(attempts,3);assert.equal(result.visual.directorAdvice.state,'CONSULTED');
+});
+
+test('Director prefers a persisted reader after ordinary DOM fails, but returns only a candidate for field reconciliation',async()=>{
+ const info={accountId:'store-a',url:root,filterSignature:'period-a',pageKind:'seller_listings',marketplace:'shopee'};
+ const calls=[];
+ const ctx=vm.createContext({info,chrome:{tabs:{sendMessage:async(_,m)=>{calls.push(m.visionProfile??'BASELINE');return {ok:true,snapshot:{...info,listings:m.visionProfile?[{listingId:'123456',sku:'sku',price:42}]:[],...(m.visionProfile?{visionProfile:m.visionProfile}:{})}};}}},prepareVisualFallback:async()=>({...info,layoutHash:'h',directorRule:{profile:'SEMANTIC_TABLE'}}),visualContext:async()=>({...info,layoutHash:'h'}),automaticVisualDiagnosis:async()=>{throw Error('model should not be called');}});
+ vm.runInContext(visionPreview,ctx);
+ const result=await vm.runInContext("readCaptureWithVision(1,info,false,'job')",ctx);
+ assert.deepEqual(calls,['BASELINE','SEMANTIC_TABLE','SEMANTIC_TABLE']);
+ assert.equal(result.directorRecovery.usedLearnedRule,true);
+ assert.equal(result.directorRecovery.readerProfile,'SEMANTIC_TABLE');
+ assert.equal(result.visionRecovery,undefined);
 });
