@@ -821,7 +821,7 @@ async function viewCompetition() {
     api('competitor.autonomous',{action:'listBatches',accountId}).catch(()=>[])
   ]):[[],[]];
   const batchRows=(Array.isArray(batches)?batches:[]).flatMap(b=>[
-    ...b.reports.map(r=>'<tr><td>'+dt(b.created_at)+'</td><td>'+num(r.round)+' de '+num(b.cycles)+'</td><td>'+num(r.snapshots)+' de '+num(b.members)+'</td><td>'+esc(({generated:'Completa',partial:'Parcial',blocked:'Sem planilhas individuais'})[r.status]||r.status)+(b.truncated?' · seleção limitada':'')+'</td><td><button class="btn tiny" data-act="autocomp-report-download" data-batch="true" data-id="'+esc(r.id)+'" data-account="'+esc(accountId)+'">Baixar planilha da loja</button></td></tr>'),
+    ...b.reports.map(r=>'<tr><td>'+dt(b.created_at)+'</td><td>'+num(r.round)+' de '+num(b.cycles)+'</td><td>'+num(r.snapshots)+' de '+num(b.members)+'</td><td>'+esc(({generated:'Completa',partial:'Parcial',blocked:'Sem planilhas individuais'})[r.status]||r.status)+(b.truncated?' · seleção limitada':'')+'</td><td><button class="btn tiny" data-act="autocomp-report-download" data-batch="true" data-id="'+esc(r.id)+'" data-account="'+esc(accountId)+'">Baixar planilha da loja</button> <button class="btn tiny primary" data-act="autocomp-summary" data-id="'+esc(r.id)+'" data-account="'+esc(accountId)+'">Ver prioridades</button></td></tr>'),
     ...(b.reports.length<b.cycles?['<tr><td>'+dt(b.created_at)+'</td><td colspan="3">Aguardando encerramento de '+num(b.cycles-b.reports.length)+' rodada(s).'+(b.truncated?' Seleção limitada.':'')+'</td><td></td></tr>']:[])
   ]);
   const autonomousCard=card('Pesquisa e monitoramento autônomos', `
@@ -842,7 +842,8 @@ async function viewCompetition() {
   const batchCard=card('Planilhas automáticas da loja',
     '<p class="muted small">Cada rodada do catálogo capturado consolida somente as planilhas individuais desta loja e deste lote. Se faltarem dados, o arquivo mostra por quê. Tarefas pausadas ficam pendentes até a retomada.</p>'+
     table(['Lote criado','Rodada','Anúncios com planilha','Cobertura','Ações'],batchRows,'Nenhum lote registrado.'));
-  return autonomousCard + batchCard + rankingCard + card('Meu produto', `
+  const diagnosis=card('Diagnóstico da concorrência','<div id="autocomp-summary-out" aria-live="polite"><p class="muted">Abra as prioridades de uma rodada concluída para ver a ação recomendada e sua fonte.</p></div>');
+  return autonomousCard + batchCard + diagnosis + rankingCard + card('Meu produto', `
     <div class="form-grid">
       <label>Título <input id="op-title" placeholder="Capacete Norisk FF302 Fechado Fosco Preto"></label>
       <label>Marca <input id="op-brand" placeholder="Norisk"></label>
@@ -4160,6 +4161,36 @@ const ACTIONS = {
   'autocomp-pause':async(d)=>{await api('competitor.autonomous',{action:'pause',accountId:state.accountId,id:d.id});await renderView();},
   'autocomp-resume':async(d)=>{await api('competitor.autonomous',{action:'resume',accountId:state.accountId,id:d.id});await renderView();},
   'autocomp-refresh':renderView,
+  'autocomp-summary':async(d)=>{
+    const generation=viewRenderSequence,accountId=state.accountId,host=$('#autocomp-summary-out');
+    if(!host||!accountId||accountId!==d.account)return;
+    const r=await api('competitor.autonomous',{action:'summaryBatch',accountId,reportId:d.id});
+    if(generation!==viewRenderSequence||state.accountId!==accountId||host!==$('#autocomp-summary-out'))return;
+    const source=(raw)=>{
+      try {
+        const u=new URL(raw);
+        if(u.protocol==='https:'&&!u.username&&!u.password)return '<a href="'+esc(u.href)+'" target="_blank" rel="noopener noreferrer">Abrir fonte</a>';
+      } catch {}
+      return '<span class="muted">Sem fonte pública vinculada</span>';
+    };
+    const priorities=[['all','Todas',r.total],['agir','Agir',r.actionable],['confirmar','Confirmar',r.needsConfirmation]];
+    host.innerHTML='<p class="muted">Rodada '+num(r.round)+' · '+dt(r.finishedAt)+' · Prioridade por evidência, não por receita estimada.</p>'+
+      '<div class="kpi-grid" role="group" aria-label="Filtrar prioridades">'+priorities.map(([key,label,count])=>
+        '<button type="button" class="kpi kpi-drill" data-priority="'+key+'" aria-pressed="'+String(key==='all')+'"><span>'+label+'</span><strong>'+num(count)+'</strong><small>Ver itens</small></button>').join('')+
+      '</div><div class="autocomp-priority-results"></div>';
+    const results=host.querySelector('.autocomp-priority-results');
+    const renderPriorities=(key)=>{
+      const rows=r.items.filter(x=>key==='all'||key===x.priority);
+      results.innerHTML=table(['Prioridade','Anúncio','Evidência e ação sugerida','Fonte'],rows.map(x=>'<tr><td><strong>'+esc(x.priority==='agir'?'Agir':'Confirmar')+'</strong></td><td>'+esc(x.title)+'</td><td><strong>'+esc(x.label)+'</strong><div>'+esc(x.next)+'</div></td><td>'+source(x.url)+(x.at?'<div class="muted small">'+dt(x.at)+'</div>':'')+'</td></tr>'),r.total?'Nenhuma prioridade disponível neste filtro.':'Sem prioridades registradas nesta rodada. Gere uma nova rodada para aplicar a análise atual.')+
+        (r.total>r.items.length?'<p class="muted">Exibindo até 50 prioridades no painel. Baixe a planilha para ver todas.</p>':'');
+      initializeTables(results);
+    };
+    host.querySelectorAll('[data-priority]').forEach(button=>button.addEventListener('click',()=>{
+      host.querySelectorAll('[data-priority]').forEach(o=>o.setAttribute('aria-pressed',String(o===button)));
+      renderPriorities(button.dataset.priority);
+    }));
+    renderPriorities('all');host.scrollIntoView({block:'nearest'});
+  },
   'autocomp-report-download':async(d)=>{
     const generation=viewRenderSequence,accountId=state.accountId;
     if(!accountId||accountId!==d.account)return;

@@ -34,7 +34,7 @@ type ObservedRow={marketplace:string; external_id:string|null; url:string|null; 
   observed_order:number; sponsored:number|null; sold_lower_bound:number|null; sold_evidence:string|null; rating:number|null; reviews:number|null; price_cents:number|null};
 
 export function saveCompetitorAutosheet(db:LocalDatabase,i:{jobId:string;accountId:string;ownProductId:string;marketplaces:string[];
-  startedAt:string;finishedAt:string;remaining:number;leaseHash:string}):{id:string;status:string}|null{
+  observationWatermark:number;startedAt:string;finishedAt:string;remaining:number;leaseHash:string}):{id:string;status:string}|null{
   const own=db.row<OwnRow>(`SELECT p.marketplace,COALESCE(l.external_id,p.external_id) AS external_id,COALESCE(l.url,p.url) AS url,
     p.title,p.updated_at FROM own_products p LEFT JOIN listings l ON l.id=p.listing_id AND l.account_id=p.account_id AND l.marketplace=p.marketplace
     WHERE p.id=? AND p.account_id=? AND (p.listing_id IS NULL OR l.id IS NOT NULL) AND p.research_only=0`,i.ownProductId,i.accountId);
@@ -50,8 +50,8 @@ export function saveCompetitorAutosheet(db:LocalDatabase,i:{jobId:string;account
       o.sponsored,o.sold_lower_bound,o.sold_evidence,o.rating,o.reviews,o.price_cents
       FROM competitor_public_search_observations o JOIN competitor_candidates c ON c.id=o.candidate_id
       AND c.own_product_id=o.own_product_id AND c.marketplace=o.marketplace
-      WHERE o.account_id=? AND o.own_product_id=? AND o.marketplace=? AND o.observed_at>=? AND o.observed_at<=?
-      ORDER BY o.observed_at DESC,o.observed_order,o.id LIMIT 60`,i.accountId,i.ownProductId,mp,i.startedAt,i.finishedAt);
+      WHERE o.account_id=? AND o.own_product_id=? AND o.marketplace=? AND o.rowid>? AND o.observed_at>=? AND o.observed_at<=?
+      ORDER BY o.observed_at DESC,o.observed_order,o.id LIMIT 60`,i.accountId,i.ownProductId,mp,i.observationWatermark,i.startedAt,i.finishedAt);
     let retained=0;
     const seen=new Set<string>();
     for(const row of rows){

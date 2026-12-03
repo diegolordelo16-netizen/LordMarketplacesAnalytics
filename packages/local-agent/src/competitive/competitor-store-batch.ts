@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { parseCsvText } from '../importers/tabular';
 import type { LocalDatabase } from '../db/database';
 import { competitiveAuditCsvHeader, csvCell, withoutUnverifiedAuditRows } from './competitive-audit-report';
 
@@ -105,4 +106,24 @@ export function readStoreBatchReport(db:LocalDatabase,id:string,accountId:string
   return db.row<{id:string;round:number;finished_at:string;status:string;csv:string}>(`SELECT r.id,r.round,r.finished_at,r.status,r.csv
     FROM competitor_store_batch_reports r JOIN competitor_store_batches b ON b.id=r.batch_id
     JOIN accounts a ON a.id=b.account_id AND a.is_active=1 WHERE r.id=? AND b.account_id=? AND b.requested_by=?`,id,accountId,userId);
+}
+
+/** Read the frozen report through the same authorization/barrier as download.
+ *  Do not parse all metrics through the importer: a round can exceed 10,000 metric cells.
+ */
+export function summarizeStoreBatch(csv:string){
+  const summary=withoutUnverifiedAuditRows(csv,new Set(['lacuna_acao','cobertura_anuncio']));
+  if(summary===null)throw Error('formato da planilha do lote não reconhecido');
+  const text=(value:unknown)=>typeof value==='string'?value:'';
+  const rows=parseCsvText(summary);
+  const items=rows.flatMap(r=>{
+    if(r.tipo_registro==='cobertura_anuncio'&&r.situacao!=='saved')return [{
+      priority:'confirmar',title:text(r.titulo),label:text(r.fundamento),next:'Confira o estado da tarefa antes de repetir a coleta.',url:'',at:text(r.observado_em)
+    }];
+    if(r.tipo_registro!=='lacuna_acao')return [];
+    return [{priority:text(r.situacao),title:text(r.titulo),label:text(r.valor),next:text(r.observacao),url:text(r.fonte_url),at:text(r.fonte_observada_em)}];
+  });
+  items.sort((a,b)=>Number(b.priority==='agir')-Number(a.priority==='agir'));
+  const actionable=items.filter(x=>x.priority==='agir').length;
+  return {items:items.slice(0,50),total:items.length,actionable,needsConfirmation:items.length-actionable};
 }

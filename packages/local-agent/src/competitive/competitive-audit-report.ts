@@ -80,7 +80,8 @@ export type AuditListingInput = { own: AuditSnapshot; candidates: AuditSnapshot[
 export type AuditReportInput = { listings: AuditListingInput[]; coverage: AuditCoverage[] };
 type MatchReason = 'gtin' | 'attributes' | 'missing_identity' | 'conflicting_variant' | 'catalog_only' | 'seller_unverified';
 type Rival = { snapshot: AuditSnapshot; match: 'verified' | 'candidate' | 'different'; reason: MatchReason; priceDeltaCents?: number; freightDeltaCents?: number };
-type AuditListing = { own: AuditSnapshot; rivals: Rival[]; otherCandidates: Rival[]; omittedVerified: number; recommendations: string[] };
+type AuditAction={code:string; market:AuditMarketplace; priority:'agir'|'confirmar'; label:string; next:string; url:string; at:string};
+type AuditListing = { actions:AuditAction[]; own: AuditSnapshot; rivals: Rival[]; otherCandidates: Rival[]; omittedVerified: number; recommendations: string[] };
 export type CompetitiveAuditReport = {
   schemaVersion: 1;
   status: 'generated' | 'partial' | 'blocked';
@@ -249,6 +250,23 @@ function recommend(own:AuditSnapshot,rivals:Rival[]):string[] {
   if(!text.length)text.push('Revisar a cobertura e repetir o levantamento com a mesma variante antes de mudar o anúncio.');
   return text;
 }
+function opportunities(own:AuditSnapshot,rivals:Rival[],references:Rival[]):AuditAction[]{
+  const result:AuditAction[]=[];
+  const add=(code:string,priority:AuditAction['priority'],label:string,next:string,source:{url:string;observedAt:string}=own,market=own.marketplace)=>
+    result.push({code,market,priority,label,next,url:source.url,at:source.observedAt});
+  const lower=rivals.filter(r=>(r.priceDeltaCents??0)<0).sort((a,b)=>a.priceDeltaCents!-b.priceDeltaCents!)[0];
+  if(lower) add('preco_equivalente','agir','Rival '+(lower.snapshot.sellerName||'verificado')+' cobra '+mny(-lower.priceDeltaCents!)+' a menos ('+(lower.snapshot.price!.value.payment==='pix'?'Pix':'outro pagamento')+').','Confira frete e margem total antes de alterar o preço.',lower.snapshot.price!.source,lower.snapshot.marketplace);
+  if(own.listingStatus?.value==='paused') add('anuncio_pausado','agir','O anúncio apareceu pausado no recorte.','Verifique estoque e condições antes de reativar.',own.listingStatus.source);
+  if(own.sizeGuide?.value==='not_seen_in_checked_section') add('guia_medidas','agir','Guia de medidas não visto no trecho conferido.','Conferir a galeria e explicitar medidas e como medir.',own.sizeGuide.source);
+  const photo=rivals.find(r=>r.snapshot.photos?.value.includes('worn_by_person'));
+  if(photo && own.photos && !own.photos.value.includes('worn_by_person'))
+    add('foto_escala','agir','Um rival equivalente mostra o produto em uso; a amostra própria não.','Teste uma foto em pessoa para explicar escala e encaixe.',photo.snapshot.photos!.source,photo.snapshot.marketplace);
+  const clip=rivals.find(r=>r.snapshot.clip?.value==='observed');
+  if(clip && !own.clip) add('verificar_video','confirmar','Um rival equivalente tem sinal de clipe. O anúncio próprio não teve clipe confirmado.','Conferir a galeria e, se faltar, testar vídeo demonstrativo.',clip.snapshot.clip!.source,clip.snapshot.marketplace);
+  if(!rivals.length && references.length) add('confirmar_variante','confirmar','Há referências públicas, mas nenhum equivalente confirmado.','Abra as referências e confira loja, cor/grafismo, tamanho e conteúdo do kit antes de comparar.',references.find(r=>r.match==='candidate')?.snapshot??references[0]!.snapshot,(references.find(r=>r.match==='candidate')??references[0]!).snapshot.marketplace);
+  if(!rivals.length && !references.length) add('ampliar_coleta','confirmar','Nenhum concorrente válido foi observado neste recorte.','Amplie a busca; não interprete o recorte como ausência de concorrentes.');
+  return result;
+}
 export function buildCompetitiveAuditReport(input:AuditReportInput):CompetitiveAuditReport {
   const coverage:AuditCoverage[]=markets.map(marketplace=>{
     const entries=input.coverage.filter(x=>x.marketplace===marketplace);
@@ -278,7 +296,8 @@ export function buildCompetitiveAuditReport(input:AuditReportInput):CompetitiveA
     pairs.sort((a,b)=>Date.parse(b.snapshot.observedAt)-Date.parse(a.snapshot.observedAt)||key(a.snapshot).localeCompare(key(b.snapshot)));
     const verified=pairs.filter(p=>p.match==='verified').filter((p,i,all)=>!all.slice(0,i).some(prior=>sameSeller(p.snapshot,prior.snapshot)||key(p.snapshot)===key(prior.snapshot)));
     const rivals=verified.slice(0,5);
-    listings.push({own,rivals,otherCandidates:pairs.filter(p=>p.match!=='verified'),omittedVerified:Math.max(0,verified.length-5),recommendations:recommend(own,rivals)});
+    const otherCandidates=pairs.filter(p=>p.match!=='verified');
+    listings.push({own,rivals,otherCandidates,actions:opportunities(own,rivals,otherCandidates),omittedVerified:Math.max(0,verified.length-5),recommendations:recommend(own,rivals)});
   }
   const status=!listings.length && coverage.some(c=>c.status==='blocked')?'blocked':
     !listings.length||omittedInvalidListings>0||listings.some(l=>!l.rivals.length)||coverage.some(c=>c.status!=='complete')?'partial':'generated';
@@ -333,7 +352,7 @@ function htmlSnapshot(s:AuditSnapshot, label:string):string {
 export function renderCompetitiveAuditReportHtml(report:CompetitiveAuditReport):string {
   const cover=report.coverage.map(c=>'<li>'+esc(marketLabel[c.marketplace])+': <b>'+esc(coverLabel[c.status])+'</b>'+
     (c.observed===undefined?'':' ('+esc(c.observed)+' observações)')+(c.note?' · '+esc(c.note):'')+'</li>').join('');
-  const listings=report.listings.map(({own,rivals,otherCandidates,omittedVerified,recommendations})=>{
+  const listings=report.listings.map(({own,rivals,otherCandidates,omittedVerified,recommendations,actions})=>{
     const matches=rivals.map(r=>'<li><p><b>'+esc(matchLabel[r.reason])+'</b>'+
       (r.priceDeltaCents===undefined?' · Preço não comparado em condições equivalentes.':' · Diferença de preço (rival menos próprio): '+esc(mny(r.priceDeltaCents)))+
       (r.freightDeltaCents===undefined?'':' · Diferença de frete, mesmo CEP: '+esc(mny(r.freightDeltaCents)))+'</p>'+
@@ -344,6 +363,8 @@ export function renderCompetitiveAuditReportHtml(report:CompetitiveAuditReport):
       '<h3>Concorrentes equivalentes</h3>'+(matches?'<ul class="rivals">'+matches+'</ul>':'<p>Nenhum concorrente equivalente verificado no recorte.</p>')+
       (omittedVerified?'<p>Mais '+omittedVerified+' concorrentes verificados não exibidos (limite de cinco).</p>':'')+
       '<p>'+esc(sameProductCaveat)+(different||unconfirmed?' '+different+' referência(s) incompatível(is); '+unconfirmed+' ainda sem equivalência comprovada.':'')+'</p>'+
+      (actions.length?'<h3>Onde agir primeiro</h3><ol>'+actions.map(a=>'<li><b>'+esc(a.label)+'</b> '+esc(a.next)+' '+urlHtml(a.url,'Fonte',a.market,true)+'</li>').join('')+'</ol>':'')+
+      (otherCandidates.length?'<h3>Referências não comparadas</h3><ul>'+otherCandidates.map(r=>'<li>'+urlHtml(r.snapshot.url,r.snapshot.title,r.snapshot.marketplace,true)+' · '+esc(r.snapshot.sellerName||'Loja não confirmada')+' · '+esc(matchLabel[r.reason])+'</li>').join('')+'</ul>':'')+
       '<h3>Recomendações</h3><ul>'+recommendations.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul></article>';
   }).join('');
   return '<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'+
@@ -420,6 +441,13 @@ export function renderCompetitiveAuditReportCsv(report:CompetitiveAuditReport):s
       listing.own.url,listing.own.observedAt,listing.rivals.length?'equivalencia_confirmada':'sem_equivalente_verificado',''];
     for(const [metric,count] of [['diferentes_excluidos',different],['sem_equivalencia_comprovada',unconfirmed]] as const)
       lines.push([...coverPrefix,metric,count,'referencias_no_recorte','','','','','',sameProductCaveat]);
+    for(const r of listing.otherCandidates){
+      const s=r.snapshot,f=s.displayedPriceCents;
+      lines.push(['referencia',listing.own.id,'referencia_nao_comparada',marketLabel[s.marketplace],s.scope,s.id,s.sellerName??'',s.title,s.url,s.observedAt,r.match,r.reason,
+        'preco_vitrine_centavos',f?.value??'',f?'condicoes_nao_verificadas':'nao_verificado','','','',f?.source.url??'',f?.source.observedAt??'',matchLabel[r.reason]]);
+    }
+    for(const a of listing.actions) lines.push(['lacuna_acao',listing.own.id,'proprio',marketLabel[listing.own.marketplace],listing.own.scope,listing.own.id,'',listing.own.title,listing.own.url,listing.own.observedAt,
+      a.priority,a.code,'acao',a.label,'','','', '',a.url,a.at,a.next]);
     for(const recommendation of listing.recommendations) lines.push(['recomendacao',listing.own.id,'proprio',marketLabel[listing.own.marketplace],'',listing.own.id,'',listing.own.title,listing.own.url,listing.own.observedAt,'','','orientacao','','','','','','','',recommendation]);
   }
   return '\uFEFF'+lines.map(line=>line.map(csvCell).join(';')).join('\r\n')+'\r\n';
@@ -429,7 +457,7 @@ export function renderCompetitiveAuditReportCsv(report:CompetitiveAuditReport):s
  * User-facing barrier for previously saved exports, whose raw candidate rows are
  * retained in SQLite but not released as product comparisons.
  */
-export function withoutUnverifiedAuditRows(csv:string):string|null {
+export function withoutUnverifiedAuditRows(csv:string, kinds?:ReadonlySet<string>):string|null {
   const ownHeader='\uFEFF'+competitiveAuditCsvHeader.map(csvCell).join(';')+'\r\n';
   const batchHeader='\uFEFF'+['lote','rodada','chave_produto',...competitiveAuditCsvHeader].map(csvCell).join(';')+'\r\n';
   const header=csv.startsWith(ownHeader)?ownHeader:csv.startsWith(batchHeader)?batchHeader:null;
@@ -450,7 +478,7 @@ export function withoutUnverifiedAuditRows(csv:string):string|null {
       // Old renderer omitted a blank source-observed column only on coverage.
       const oldCoverage=(kind==='"cobertura"'||kind==='"cobertura_lote"')&&field===expected-1;
       if(field!==expected&&!oldCoverage)return null;
-      if(role!=='"candidato_nao_comparado"')kept.push(oldCoverage?csv.slice(start,lastSep)+';""'+csv.slice(lastSep,pos+2):csv.slice(start,pos+2));
+      if(role!=='"candidato_nao_comparado"'&&(!kinds||kinds.has(kind.slice(1,-1))))kept.push(oldCoverage?csv.slice(start,lastSep)+';""'+csv.slice(lastSep,pos+2):csv.slice(start,pos+2));
       start=pos+2;fieldStart=start;field=0;role='';kind='';lastSep=-1;pos++;
     }
   }

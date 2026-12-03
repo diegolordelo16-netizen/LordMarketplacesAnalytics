@@ -91,7 +91,7 @@ describe('cross-market competitive audit report',()=>{
     expect(r.listings[0]?.otherCandidates[0]?.match).toBe('different');
   });
 
-  test('strict output excludes mismatched color, graphics and kits even with shared valid GTIN',()=>{
+  test('mismatched variants appear only as references and never drive a delta',()=>{
     const fully:AuditVariant={...volt,gtin:'4006381333931',graphics:'Tech volt',kitContents:[{item:'viseira clara',quantity:1},{item:'adesivo',quantity:2}]};
     const own=withVariant(listing('8211100'),fully);
     own.price=price(own,52000);
@@ -109,14 +109,17 @@ describe('cross-market competitive audit report',()=>{
     expect(report.listings[0]!.otherCandidates).toHaveLength(5);
     const csv=renderCompetitiveAuditReportCsv(report),html=renderCompetitiveAuditReportHtml(report);
     for(const unverified of peers.slice(0,-1)){
-      expect(csv).not.toContain(unverified.title);
-      expect(html).not.toContain(unverified.title);
-      expect(csv).not.toContain(String(unverified.displayedPriceCents?.value));
+      expect(csv.split('\r\n').filter(x=>x.includes(unverified.title)).every(x=>x.includes('"referencia_nao_comparada"')&&!x.includes('diferenca_preco_centavos'))).toBe(true);
+      expect(html.split('Referências não comparadas')[0]).not.toContain(unverified.title);
+      expect(html).toContain(unverified.title);
+      expect(csv).toContain(String(unverified.displayedPriceCents?.value));
+      expect(csv).not.toContain(String(unverified.price?.value.amountCents));
     }
     expect(csv).toContain('"diferentes_excluidos";"3"');
     expect(csv).toContain('"sem_equivalencia_comprovada";"2"');
     expect(html).toContain('2 ainda sem equivalência comprovada');
     expect(csv).toContain('KR equivalente');
+    expect(report.listings[0]!.actions).toEqual([expect.objectContaining({code:'preco_equivalente',url:peers[5]!.url,priority:'agir'})]);
     expect(html).toContain('KR equivalente');
   });
 

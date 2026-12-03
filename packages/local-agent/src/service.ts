@@ -54,7 +54,7 @@ import type { CaptureService } from './capture/capture-service';
 import { CompetitorService } from './competitive/competitor-service';
 import { withoutUnverifiedAuditRows } from './competitive/competitive-audit-report';
 import { readCompetitorAutosheet, replayCompetitorAutosheet, saveCompetitorAutosheet } from './competitive/competitor-autosheet';
-import { addStoreBatchMember, createStoreBatch, listStoreBatches, readStoreBatchReport, recordStoreBatchOutcome, sealStoreBatchRound } from './competitive/competitor-store-batch';
+import { summarizeStoreBatch, addStoreBatchMember, createStoreBatch, listStoreBatches, readStoreBatchReport, recordStoreBatchOutcome, sealStoreBatchRound } from './competitive/competitor-store-batch';
 import { MercadoLivreVariations, legacyVariationOption, legacyStockOption, upOfferOption } from './adapters/mercado-livre-variations';
 import { IMPLEMENTED_ADAPTERS, PLANNED_ADAPTERS } from './adapters';
 import { evaluateGuard, type GuardContext } from './guard/automation-guard';
@@ -3556,6 +3556,7 @@ export class LocalService {
         z.object({action:z.literal('enqueue'),accountId:z.string().min(1),ownProductId:z.string().min(1).optional(),maxProducts:z.number().int().min(1).max(500).default(50),...schedule}).strict(),
         z.object({action:z.literal('enqueueBatch'),accountId:z.string().min(1),maxProducts:z.number().int().min(1).max(500).default(50),...schedule}).strict(),
         z.object({action:z.literal('listBatches'),accountId:z.string().min(1)}).strict(),
+        z.object({action:z.literal('summaryBatch'),accountId:z.string().min(1),reportId:z.string().uuid()}).strict(),
         z.object({action:z.literal('downloadBatch'),accountId:z.string().min(1),reportId:z.string().uuid()}).strict(),
         z.object({action:z.literal('list'),accountId:z.string().min(1)}).strict(),
         z.object({action:z.literal('downloadReport'),accountId:z.string().min(1),reportId:z.string().uuid()}).strict(),
@@ -3569,32 +3570,38 @@ export class LocalService {
         const row=db.row<{id:string;account_id:string;own_product_id:string;marketplaces_json:string}>(`SELECT j.id,j.account_id,j.own_product_id,j.marketplaces_json FROM competitor_autonomous_jobs j JOIN accounts a ON a.id=j.account_id AND a.is_active=1 WHERE j.requested_by=? AND j.cycles_remaining>0 AND ((j.status='QUEUED' AND j.due_at<=?) OR (j.status='RUNNING' AND j.lease_until<=?)) ORDER BY j.due_at,j.id LIMIT 1`,auth.userId,now,now);
         if(!row)return {claimed:false};
         const lease=randomUUID();
-        db.db.prepare("UPDATE competitor_autonomous_jobs SET status='RUNNING',lease_hash=?,lease_until=?,updated_at=? WHERE id=?").run(createHash('sha256').update(lease).digest('hex'),new Date(Date.now()+10*60000).toISOString(),now,row.id);
+        // An observation can have the same millisecond as the next claim. The watermark excludes all rows already present.
+        const watermark=db.row<{latest:number}>('SELECT COALESCE(MAX(rowid),0) AS latest FROM competitor_public_search_observations')!.latest;
+        db.db.prepare("UPDATE competitor_autonomous_jobs SET status='RUNNING',lease_hash=?,lease_until=?,updated_at=?,result_json=? WHERE id=?").run(createHash('sha256').update(lease).digest('hex'),new Date(Date.now()+10*60000).toISOString(),now,JSON.stringify({observationWatermark:watermark}),row.id);
         return {claimed:true,id:row.id,accountId:row.account_id,ownProductId:row.own_product_id,marketplaces:JSON.parse(row.marketplaces_json),lease};
       }
       if(i.action==='finish'){
         const leaseHash=createHash('sha256').update(i.lease).digest('hex');
         const prior=replayCompetitorAutosheet(db,i.id,auth.userId,leaseHash);
         if(prior)return {status:prior.cycle_remaining>0?'QUEUED':'OBSERVED',remaining:prior.cycle_remaining,verified:true,replayed:true,reportId:prior.id,reportStatus:prior.report_status};
-        const row=db.row<{lease_hash:string;lease_until:string;cycles_remaining:number;interval_minutes:number;marketplaces_json:string;own_product_id:string;account_id:string;updated_at:string}>( "SELECT j.* FROM competitor_autonomous_jobs j JOIN accounts a ON a.id=j.account_id AND a.is_active=1 WHERE j.id=? AND j.requested_by=? AND j.status='RUNNING'",i.id,auth.userId);
+        const row=db.row<{lease_hash:string;lease_until:string;cycles_remaining:number;interval_minutes:number;marketplaces_json:string;own_product_id:string;account_id:string;updated_at:string;result_json:string|null}>( "SELECT j.* FROM competitor_autonomous_jobs j JOIN accounts a ON a.id=j.account_id AND a.is_active=1 WHERE j.id=? AND j.requested_by=? AND j.status='RUNNING'",i.id,auth.userId);
         if(!row||row.lease_until<now||row.lease_hash!==leaseHash)throw Error('reserva inválida');
         const requested=JSON.parse(row.marketplaces_json) as string[];
         if(new Set(i.outcomes.map(o=>o.marketplace)).size!==i.outcomes.length||i.outcomes.some(o=>!requested.includes(o.marketplace)))throw Error('resultado fora do escopo');
-        const verified=requested.every(m=>i.outcomes.some(o=>o.marketplace===m&&o.status==='OBSERVED'&&(o.observedCards??0)>0)&&Boolean(db.row('SELECT id FROM competitor_public_search_observations WHERE account_id=? AND own_product_id=? AND marketplace=? AND observed_at>=? AND observed_at<=? LIMIT 1',row.account_id,row.own_product_id,m,row.updated_at,now)));
+        let watermark:unknown;
+        try{watermark=JSON.parse(row.result_json??'null')?.observationWatermark;}catch{}
+        const hasWatermark=typeof watermark==='number'&&Number.isSafeInteger(watermark)&&watermark>=0;
+        const verified=hasWatermark&&requested.every(m=>i.outcomes.some(o=>o.marketplace===m&&o.status==='OBSERVED'&&(o.observedCards??0)>0)&&Boolean(db.row('SELECT id FROM competitor_public_search_observations WHERE account_id=? AND own_product_id=? AND marketplace=? AND rowid>? AND observed_at>=? AND observed_at<=? LIMIT 1',row.account_id,row.own_product_id,m,watermark as number,row.updated_at,now)));
         const remaining=verified?row.cycles_remaining-1:row.cycles_remaining;
         const status=verified?(remaining>0?'QUEUED':'OBSERVED'):'NOT_VERIFIED';
         db.db.prepare('UPDATE competitor_autonomous_jobs SET status=?,cycles_remaining=?,due_at=?,lease_hash=NULL,lease_until=NULL,result_json=?,updated_at=? WHERE id=?').run(status,remaining,new Date(Date.now()+row.interval_minutes*60000).toISOString(),JSON.stringify(i.outcomes),now,i.id);
         const report=verified?saveCompetitorAutosheet(db,{jobId:i.id,accountId:row.account_id,ownProductId:row.own_product_id,
-          marketplaces:requested,startedAt:row.updated_at,finishedAt:now,remaining,leaseHash}):null;
+          marketplaces:requested,observationWatermark:watermark as number,startedAt:row.updated_at,finishedAt:now,remaining,leaseHash}):null;
         recordStoreBatchOutcome(db,{jobId:i.id,accountId:row.account_id,userId:auth.userId,priorRemaining:row.cycles_remaining,verified,reportId:report?.id,now});
         this.audit(auth,'COMPETITOR_AUTONOMOUS_FINISH','competitor_job',i.id,verified?'OK':'FAILED');
         return {status,remaining,verified,...(report?{reportId:report.id,reportStatus:report.status}:{})};
       }
       if(!db.row('SELECT id FROM accounts WHERE id=? AND is_active=1',i.accountId))throw Error('conta ativa necessária');
       if(i.action==='listBatches')return listStoreBatches(db,i.accountId,auth.userId);
-      if(i.action==='downloadBatch'){
+      if(i.action==='downloadBatch'||i.action==='summaryBatch'){
         const report=readStoreBatchReport(db,i.reportId,i.accountId,auth.userId);
         if(!report)throw Error('planilha do lote não encontrada nesta conta para o usuário');
+        if(i.action==='summaryBatch')return {round:report.round,status:report.status,finishedAt:report.finished_at,...summarizeStoreBatch(report.csv)};
         const csv=withoutUnverifiedAuditRows(report.csv);
         if(csv===null)throw Error('formato da planilha do lote não reconhecido');
         return {...report,csv,filename:'concorrencia-loja-'+report.finished_at.slice(0,10)+'-rodada-'+report.round+'-'+report.id+'.csv'};

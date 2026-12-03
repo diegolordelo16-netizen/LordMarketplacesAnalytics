@@ -570,8 +570,9 @@ describe('Rastreabilidade IPC — pesquisa competitiva autônoma',()=>{
     expect(sheet.report_status).toBe('partial');
     expect(sheet.csv.charCodeAt(0)).toBe(0xfeff);
     expect(sheet.csv).not.toContain('"candidato_nao_comparado"');
-    expect(sheet.csv).not.toContain('Candidato CI');
-    expect(sheet.csv).not.toContain('"22000"');
+    expect(sheet.csv).toContain('Candidato CI');
+    expect(sheet.csv).toContain('referencia_nao_comparada');
+    expect(sheet.csv).toContain('"22000"');
     expect(sheet.csv).toContain('"sem_equivalencia_comprovada";"1"');
     expect(db.row('SELECT title,sold_lower_bound,price_cents FROM competitor_public_search_observations WHERE own_product_id=?',ownProductId))
       .toMatchObject({title:'=Candidato CI',sold_lower_bound:100,price_cents:22000});
@@ -615,9 +616,13 @@ describe('Lote competitivo da loja',()=>{
     expect((await invoke({action:'listBatches',accountId})).result).toMatchObject([{id:batch.batchId,reports:[]}]);
     expect((await invoke({action:'listBatches',accountId:other})).result).toEqual([]);
     let sequence=0;
-    const run=async(useCapture:(id:string)=>boolean,secondRound=false)=>{
+    const run=async(useCapture:(id:string)=>boolean,secondRound=false,overlap=false)=>{
       const job=(await invoke({action:'claim'})).result as {id:string;lease:string;ownProductId:string};
       expect(job).toMatchObject({id:expect.any(String),ownProductId:expect.any(String)});
+      if(overlap){
+        const from=db.row<{updated_at:string}>('SELECT updated_at FROM competitor_autonomous_jobs WHERE id=?',job.id)!.updated_at;
+        db.db.prepare("UPDATE competitor_public_search_observations SET observed_at=? WHERE candidate_id=(SELECT id FROM competitor_candidates WHERE external_id='MLB4100002')").run(from);
+      }
       if(useCapture(job.ownProductId)){
         const id='MLB410000'+(++sequence),title=secondRound?'Rival da rodada seguinte':'=Rival "de teste"\r\nsegunda linha';
         expect((await call('competitor.capturePublicSearch',{accountId,ownProductId:job.ownProductId,marketplace:'mercado_livre',
@@ -648,6 +653,11 @@ describe('Lote competitivo da loja',()=>{
     const login=await call('auth.login',{email:'store-batch-other@local.test',password:'senha-lote-123'},false);
     const token=(login.result as {token:string}).token;
     expect((await service.handle({id:'other-owner',method:'competitor.autonomous',protocolVersion:1,token,payload:req})).ok).toBe(false);
+    const view={...req,action:'summaryBatch'};
+    expect((await invoke({...view,accountId:other})).ok).toBe(false);
+    expect((await call('competitor.autonomous',view,false)).ok).toBe(false);
+    expect((await invoke(view)).result).toMatchObject({round:1,status:'partial',actionable:0,needsConfirmation:3,
+      items:expect.arrayContaining([expect.objectContaining({priority:'confirmar',url:expect.stringContaining('mercadolivre.com.br'),label:expect.stringContaining('nenhum equivalente')})])});
     const csv=(await invoke(req)).result as {csv:string;filename:string};
     expect(csv.filename).toContain('rodada-1');
     expect(csv.csv).toContain('\uFEFF"lote";"rodada";"chave_produto"');
@@ -661,14 +671,16 @@ describe('Lote competitivo da loja',()=>{
     await run(()=>true,true);
     expect((await invoke(req)).result).toMatchObject({csv:csv.csv});
     db.db.prepare("UPDATE competitor_autonomous_jobs SET due_at='2001-01-01T00:00:00.000Z' WHERE id IN (?,?)").run(successful.job.id,failed.job.id);
-    await run(()=>true,true);
-    await run(()=>true,true);
+    await run(()=>true,true,true);
+    await run(()=>true,true,true);
     const laterReports=(await invoke({action:'listBatches',accountId})).result as typeof batches;
     expect(laterReports[0]?.reports).toEqual([expect.objectContaining({round:2,snapshots:2}),expect.objectContaining({round:1,snapshots:1})]);
     const later=(await invoke({...req,reportId:laterReports[0]!.reports[0]!.id})).result as {csv:string};
     expect(later.csv).not.toContain('MLB4100001');
-    expect(later.csv).not.toContain('MLB4100003');
-    expect(later.csv).not.toContain('Rival da rodada seguinte');
+    expect(later.csv).not.toContain('MLB4100002');
+    expect(later.csv).toContain('MLB4100003');
+    expect(later.csv).toContain('MLB4100004');
+    expect(later.csv).toContain('Rival da rodada seguinte');
     expect(later.csv).toContain('"sem_equivalencia_comprovada";"1"');
     db.close();db=new LocalDatabase({file:join(dir,'test.db')});db.migrate();service=build();
     expect((await invoke(req)).result).toMatchObject({csv:csv.csv});
