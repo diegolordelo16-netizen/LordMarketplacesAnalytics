@@ -5276,7 +5276,7 @@ describe('Director collection — real SQLite and capture receipts',()=>{
   const filterSignature=period(),captureKey=(await import('node:crypto')).createHash('sha256').update(JSON.stringify([job.id,accountId,url,'seller_listings',filterSignature])).digest('hex');
   const png=renderVisionImage([{kind:'TABLE',x:10,y:10,w:80,h:80}]);
   const box:[[number,number],[number,number],[number,number],[number,number]]=[[.1,.1],[.2,.1],[.2,.2],[.1,.2]];
-  const worker=vi.spyOn(localOcr,'recognizeLocalPng').mockResolvedValue({engine:'rapidocr-paddle-v5-latin',width:128,height:128,elapsedMs:1,lines:['Produto','Estoque','Código interno'].map(text=>({text,confidence:.99,box})),detectorStatus:'OK',regions:[[.1,.1,.2,.2],[.3,.1,.4,.2],[.5,.1,.6,.2]].map(b=>({box:b as [number,number,number,number],confidence:.99,kind:'PANEL'})) as localOcr.LocalOcrResult['regions']});
+  const worker=vi.spyOn(localOcr,'recognizeLocalPng').mockResolvedValue({engine:'rapidocr-paddle-v5-latin',width:128,height:128,elapsedMs:1,lines:['Produto','Estoque','Código interno'].map(text=>({text,confidence:.99,box})),detectorStatus:'OK',regions:[[.1,.1,.2,.2],[.3,.1,.4,.2],[.5,.1,.6,.2]].map(b=>({box:b as [number,number,number,number],confidence:.99,textMatches:1}))});
   const available=vi.spyOn(localOcr,'localOcrAvailable').mockReturnValue(true),omni=vi.spyOn(localOcr,'localOmniAvailable').mockReturnValue(true);
   const packageState=vi.spyOn(localQwen,'qwenStatus').mockReturnValue({state:'READY',bytes:42,supported:true,runtime:true,filesPresent:true});
   const infer=vi.spyOn(localQwen,'runLocalQwen').mockResolvedValue({screen:'TABLE',elements:['ROW'],evidence:[0,1,2],uncertain:false});
@@ -5315,7 +5315,7 @@ describe('Director collection — real SQLite and capture receipts',()=>{
   const p=await call('capture.vision.set',{accountId,origin,expectedRevision:null,enabled:true,confirmed:true});
   const png=renderVisionImage([{kind:'TABLE',x:10,y:10,w:80,h:80}]);
   const box:[[number,number],[number,number],[number,number],[number,number]]=[[.1,.1],[.2,.1],[.2,.2],[.1,.2]];
-  const worker=vi.spyOn(localOcr,'recognizeLocalPng').mockResolvedValue({engine:'rapidocr-paddle-v5-latin',width:128,height:128,elapsedMs:1,lines:['Produto','Estoque'].map(text=>({text,confidence:.99,box})),detectorStatus:'OK',regions:[[.1,.1,.2,.2],[.3,.1,.4,.2],[.5,.1,.6,.2]].map(b=>({box:b as [number,number,number,number],confidence:.99,kind:'PANEL'})) as localOcr.LocalOcrResult['regions']});
+  const worker=vi.spyOn(localOcr,'recognizeLocalPng').mockResolvedValue({engine:'rapidocr-paddle-v5-latin',width:128,height:128,elapsedMs:1,lines:['Produto','Estoque'].map(text=>({text,confidence:.99,box})),detectorStatus:'OK',regions:[[.1,.1,.2,.2],[.3,.1,.4,.2],[.5,.1,.6,.2]].map(b=>({box:b as [number,number,number,number],confidence:.99,textMatches:1}))});
   const available=vi.spyOn(localOcr,'localOcrAvailable').mockReturnValue(true);
   const state=vi.spyOn(localQwen,'qwenStatus').mockReturnValue({state:'READY',bytes:42,supported:true,runtime:true,filesPresent:true});
   const infer=vi.spyOn(localQwen,'runLocalQwen').mockImplementation(async()=>{db.db.prepare('UPDATE auth_sessions SET expires_at=?').run('2000-01-01T00:00:00.000Z');return {screen:'TABLE',elements:['ROW'],evidence:[0,1,2],uncertain:false};});
@@ -5328,7 +5328,7 @@ describe('Director collection — real SQLite and capture receipts',()=>{
    expect((await call('capture.vision.local',{...input,expectedRevision:(enabled.result as {revision:string}).revision})).ok).toBe(false);
    expect(infer).toHaveBeenCalledTimes(1);
    expect((await call('director.collection.claim',{})).ok).toBe(false);
-   expect(db.row("SELECT 1 FROM audit_log WHERE action='DIRECTOR_QWEN_ADVICE' AND entity_id=? AND after_json LIKE '%CONSULTED%'",job.id)).toBeUndefined();
+   expect(db.row("SELECT 1 FROM audit_log WHERE action='DIRECTOR_QWEN_ADVICE' AND entity_id=? AND after_json LIKE '%CONSULTED%'",job.id)).toBeNull();
    expect(db.row('SELECT status FROM director_collections WHERE id=?',job.id)).toMatchObject({status:'CLAIMED'});
   }finally{worker.mockRestore();available.mockRestore();state.mockRestore();infer.mockRestore();}
  });
