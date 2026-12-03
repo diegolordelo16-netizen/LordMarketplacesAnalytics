@@ -1,3 +1,5 @@
+import { priorityCommand, prioritizeStore, spokenPriorities } from './jarvis-priorities.js';
+
 /** Lord Voz de Bordo: síntese de voz local e sob demanda; não usa o microfone. */
 export function chooseBrazilianVoice(voices){
   const local=voices.filter(v=>v?.localService===true&&/^pt-br$/i.test(v.lang?.replace('_','-')??''));
@@ -109,6 +111,8 @@ export function resolveVoiceCommand(raw){
   const command=raw.toLocaleLowerCase('pt-BR').normalize('NFD').replace(/\p{M}/gu,'')
     .replace(/[^a-z0-9\s]/g,' ').replace(/\s+/g,' ').trim()
     .replace(/^(?:jarvis|lord analytics|lord)\s+/,'').replace(/\s+por favor$/,'');
+  const priority=priorityCommand(command);
+  if(priority)return {kind:'priorities',scope:priority};
   if(/^(?:atualiz(?:e|ar|a) (?:o )?(?:painel|cockpit)|atualizar central)$/.test(command))return {kind:'refresh'};
   if(/^(?:fale (?:o )?status|(?:ouvir|ler|diga o) briefing|(?:qual (?:e )?o )?status(?: do sistema)?)$/.test(command))return {kind:'brief'};
   const match=/^(?:abrir|abra|abre|mostrar|mostre|me mostra|ir para)\s+(?:(?:o|a|os|as)\s+)?(.+)$/.exec(command);
@@ -127,26 +131,86 @@ function connectCommands(root){
   const Recognition=globalThis.SpeechRecognition||globalThis.webkitSpeechRecognition;
   const supported=typeof Recognition==='function'&&'processLocally' in Recognition.prototype&&typeof Recognition.available==='function';
   let active=null,timer=0,session=0,busy=false,spokenReply=null;
+  const priorityPanel=document.createElement('section');
+  priorityPanel.className='lord-priority-results';priorityPanel.hidden=true;
+  priorityPanel.setAttribute('aria-label','Prioridades da loja');
+  status.after(priorityPanel);
+  const clearPriorities=()=>{priorityPanel.hidden=true;priorityPanel.replaceChildren();};
+  const stopReply=()=>{if(spokenReply){spokenReply=null;globalThis.speechSynthesis?.cancel();}};
+  document.querySelector('#account')?.addEventListener('change',()=>{
+    reset();stopReply();clearPriorities();
+    if(dialog.open)status.textContent='Loja alterada. Solicite um novo briefing.';
+  });
+  const renderPriorities=result=>{
+    clearPriorities();priorityPanel.hidden=false;
+    const heading=document.createElement('h3');heading.textContent=result.title+' · '+result.accountName;
+    const summary=document.createElement('p');summary.textContent=result.summary;priorityPanel.append(heading,summary);
+    const list=document.createElement('ol');
+    for(const item of result.priorities){
+      const li=document.createElement('li'),title=document.createElement('strong'),note=document.createElement('p'),link=document.createElement('button');
+      title.textContent=item.title;note.textContent=item.evidence;
+      link.type='button';link.className='btn';link.textContent=({inventory:'Ver estoque',profitability:'Ver rentabilidade',browserSync:'Ver coletas',exec:'Ver alertas'})[item.view]||'Ver detalhe';
+      link.addEventListener('click',()=>{
+        const target=document.querySelector('#nav-groups [data-view="'+item.view+'"]');
+        if(!target||target.disabled)return;
+        dialog.close();target.click();
+        if(item.view==='exec'){
+          const find=()=>root.querySelector('#exec-alerts');
+          if(find())find().scrollIntoView({block:'start'});
+          else {
+            const watch=new MutationObserver(()=>{const el=find();if(el){watch.disconnect();el.scrollIntoView({block:'start'});}});
+            watch.observe(root,{childList:true,subtree:true});setTimeout(()=>watch.disconnect(),1500);
+          }
+        }
+      });
+      li.append(title,note,link);list.append(li);
+    }
+    if(list.childElementCount)priorityPanel.append(list);
+    if(result.gaps.length){
+      const gaps=document.createElement('ul');gaps.className='muted';
+      for(const gap of result.gaps){const li=document.createElement('li');li.textContent=gap;gaps.append(li);}
+      priorityPanel.append(gaps);
+    }
+    const listen=document.createElement('button');listen.type='button';listen.className='btn';listen.textContent='Ouvir prioridades';
+    listen.addEventListener('click',()=>{if(spokenReply){stopReply();status.textContent='Narração interrompida.';}else if(!tell(spokenPriorities(result),false))status.textContent='Voz local indisponível. As prioridades estão em texto.';});
+    priorityPanel.append(listen);
+  };
+  async function showPriorities(scope, readAloud){
+    const captured=session;clearPriorities();status.textContent='Conferindo as fontes da loja ativa…';
+    let result;
+    const detail={scope,respond:promise=>{result=promise;}};
+    dialog.dispatchEvent(new CustomEvent('lord-jarvis-priorities',{bubbles:true,detail}));
+    try{
+      const data=result?await result:null;
+      if(captured!==session||!dialog.open||document.hidden)return;
+      const view=data?prioritizeStore({...data,scope}):null;
+      if(!view){status.textContent='Selecione uma loja ativa para consultar prioridades.';return;}
+      renderPriorities(view);status.textContent='Briefing pronto. Dados consultados no serviço local.';
+      if(readAloud) tell(spokenPriorities(view),false);
+    }catch{if(captured===session&&dialog.open)status.textContent='Não consegui consultar as prioridades. Confira a sessão e a loja ativa.';}
+  }
   const reset=()=>{
     const prior=active;active=null;clearTimeout(timer);session++;
     if(prior)try{prior.abort();}catch{/* Recognition already ended. */}
     speak.textContent='Falar agora';
   };
-  const tell=text=>{
-    pageStatus.textContent=text;
+  const tell=(text,announce=true)=>{
+    if(announce)pageStatus.textContent=text;
     const synth=globalThis.speechSynthesis;
-    if(!synth||synth.speaking||synth.pending||typeof SpeechSynthesisUtterance!=='function')return;
+    if(!synth||synth.speaking||synth.pending||typeof SpeechSynthesisUtterance!=='function')return false;
     const voice=chooseBrazilianVoice(synth.getVoices());
-    if(!voice)return;
+    if(!voice)return false;
     const reply=new SpeechSynthesisUtterance(text);
     reply.voice=voice;reply.lang='pt-BR';reply.rate=.91;reply.pitch=.85;reply.volume=.85;
     spokenReply=reply;
     reply.onend=reply.onerror=()=>{if(spokenReply===reply)spokenReply=null;};
-    try{synth.speak(reply);}catch{spokenReply=null;}
+    try{synth.speak(reply);return true;}catch{spokenReply=null;return false;}
   };
-  function execute(raw){
+  function execute(raw,readAloud=false){
+    clearPriorities();
     const command=resolveVoiceCommand(raw);
     if(!command){status.textContent='Não reconheci um comando disponível. Experimente “abrir estoque” ou “atualizar o painel”.';return;}
+    if(command.kind==='priorities'){void showPriorities(command.scope,readAloud);return;}
     if(command.kind==='brief'){
       const listen=root.querySelector('.lord-voice-button');
       if(root.dataset.renderState==='ready'&&listen){
@@ -166,11 +230,12 @@ function connectCommands(root){
   }
   opener.addEventListener('click',()=>{
     status.textContent=supported?'Escolha “Falar agora” ou digite um comando.':'Reconhecimento local não disponível neste navegador. Use o campo de texto.';
-    speak.disabled=!supported;install.hidden=true;input.value='';
+    speak.disabled=!supported;install.hidden=true;input.value='';clearPriorities();
     dialog.showModal();
   });
+  dialog.querySelector('[data-command-priorities]')?.addEventListener('click',()=>{reset();stopReply();void showPriorities('all',false);});
   dialog.querySelector('[data-command-close]').addEventListener('click',()=>dialog.close());
-  dialog.addEventListener('close',reset);
+  dialog.addEventListener('close',()=>{reset();if(!priorityPanel.hidden)stopReply();clearPriorities();});
   const stopWhenHidden=()=>{if(!document.hidden)return;reset();if(dialog.open)status.textContent='Captação interrompida.';};
   document.addEventListener('visibilitychange',stopWhenHidden);
   addEventListener('pagehide',()=>{reset();if(spokenReply){spokenReply=null;globalThis.speechSynthesis?.cancel();}});
@@ -210,7 +275,7 @@ function connectCommands(root){
         const speech=row[0]?.transcript??'';
         reset();
         // Do not retain the audio or transcript. Only the allowlisted intent leaves this handler.
-        execute(speech);
+        execute(speech,true);
       };
       rec.onerror=event=>{
         if(active!==rec)return;

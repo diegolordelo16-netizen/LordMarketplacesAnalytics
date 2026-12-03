@@ -16,3 +16,9 @@
 .lord-command-dialog p{margin:8px 0}
 .lord-command-dialog [hidden]{display:none!important}
 @media(max-width:400px){.lord-command-dialog form{grid-template-columns:minmax(0,1fr)}}
+.lord-command-dialog{max-height:calc(100dvh - 2rem);overflow:auto}
+.lord-priority-results{border-top:1px solid var(--line);padding-top:8px;margin-top:10px;overflow-wrap:anywhere}
+.lord-priority-results h3{margin:0}
+.lord-priority-results li{margin-block:8px}
+.lord-priority-results ol,.lord-priority-results ul{padding-inline-start:20px}
+.lord-priority-results button{min-height:32px}

@@ -183,10 +183,22 @@ try{
     fixture.exec('PRAGMA busy_timeout=5000;');
     const at=new Date().toISOString();
     fixture.prepare('INSERT INTO accounts (id,marketplace,external_ref,display_name,handle,detection_confidence,verified_by_user,is_active,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)').run('premium-e2e','mercado_livre','seller-premium','Loja CI','ci',1,1,1,at,at);
+    fixture.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run('jarvis-fixture','premium-e2e','mercado_livre','MLB123456789','Vestido de teste','ACTIVE',at,at);
+    fixture.prepare('INSERT INTO listing_snapshots(id,listing_id,account_id,captured_at,reference_at,metrics_json,source_class,evidence_json) VALUES(?,?,?,?,?,?,?,?)').run('jarvis-snap','jarvis-fixture','premium-e2e',at,at,JSON.stringify({stockAvailable:0,adSpend:25}),'A_PRIMARY_UI','{}');
     fixture.prepare('INSERT INTO agent_runs(id,agent_key,account_id,started_at,status) VALUES(?,?,?,?,?)').run('premium-run','seo_demand','premium-e2e',at,'OK');
     fixture.prepare('INSERT INTO agent_recommendations(id,agent_run_id,account_id,diagnosis,evidence_json,confidence,status,created_at) VALUES(?,?,?,?,?,?,?,?)').run('premium-opp','premium-run','premium-e2e','Oportunidade sintética CI','[]',.8,'PROPOSTA',at);
   }finally{fixture.close();}
   await page.reload();
+  await page.locator('#view[data-render-view=exec][data-render-state=ready]').waitFor();
+  await page.locator('.lord-pulse-grid[aria-busy=false]').waitFor();
+  await page.getByRole('button',{name:'Dar comando',exact:true}).click();
+  await page.locator('#lord-command-dialog input').fill('Jarvis, como está o estoque?');
+  await page.getByRole('button',{name:'Executar comando',exact:true}).click();
+  await page.getByText('Vestido de teste apareceu sem estoque',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'Ver estoque',exact:true}).click();
+  await page.locator('#view[data-render-view=inventory][data-render-state=ready]').waitFor();
+  await page.getByText('Vestido de teste',{exact:true}).waitFor();
+  await page.locator('#nav-groups [data-view=exec]').click();
   await page.locator('#view[data-render-view=exec][data-render-state=ready]').waitFor();
   await page.locator('.lord-pulse-grid[aria-busy=false]').waitFor();
   const opportunity=page.locator('.lord-opportunity').filter({hasText:'Oportunidade sintética CI'});
