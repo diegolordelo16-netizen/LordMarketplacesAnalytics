@@ -10,6 +10,7 @@ import {chatProviderTransport,retryAfterDelay,type Credential} from '../src/ai/p
 import {parseModelCatalog,discoverModels} from '../src/ai/model-catalog';
 import {renderVisionImage,validateVisionScreenshot} from '../src/ai/vision-image';
 import * as localOcr from '../src/ai/local-ocr';
+import * as localQwen from '../src/ai/local-qwen';
 import vm from 'node:vm';
 import { KnowledgeBase } from '../src/ai/knowledge-base';
 import { AutoUpgradeEngine, applyUnifiedDiff, extractTargetPaths, validatePatchSyntax } from '../src/ai/auto-upgrade';
@@ -26,7 +27,7 @@ let db: LocalDatabase;
 let service: LocalService;
 let token = '';
 
-function build(fixtureAnswer = 'ok'): LocalService {
+function build(fixtureAnswer = 'ok',dataDir?:string): LocalService {
   const secrets = new SecretStore(db, join(dir, 'secrets'));
   const gemini = new GeminiClient(db, secrets, async () => ({
     ok: true,
@@ -34,6 +35,7 @@ function build(fixtureAnswer = 'ok'): LocalService {
     json: { candidates: [{ content: { parts: [{ text: fixtureAnswer }] } }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 } },
   }));
   return new LocalService({
+    ...(dataDir?{dataDir}:{}),
     db,
     secrets,
     tasks: new TaskScheduler(db),
@@ -4163,6 +4165,47 @@ describe('Growth — importação de pedidos',()=>{
  });
 });
 
+describe('Qwen pilot — authenticated provisioning and per-store policy',()=>{
+ it('accepts an authorized confirmed provisioning request and audits its outcome with isolated mocked transport',async()=>{
+  service=build('ok',dir);
+  const supported=vi.spyOn(localQwen,'qwenSupported').mockReturnValue(true);
+  const provision=vi.spyOn(localQwen,'downloadQwenModels').mockImplementation(async(path,allowed)=>{
+   expect(path).toBe(dir);expect(allowed()).toBe(true);
+   return {state:'READY',bytes:42};
+  });
+  try{
+   expect((await call('qwen.model.download',{confirmed:false})).ok).toBe(false);
+   expect((await call('qwen.model.download',{confirmed:true},false)).ok).toBe(false);
+   expect(provision).not.toHaveBeenCalled();
+   const accepted=await call('qwen.model.download',{confirmed:true});
+   expect(accepted.ok,JSON.stringify(accepted.error)).toBe(true);
+   expect(accepted.result).toMatchObject({ok:true,state:'DOWNLOADING'});
+   expect(provision).toHaveBeenCalledTimes(1);
+   await vi.waitFor(()=>expect(db.row("SELECT result,actor_user_id FROM audit_log WHERE action='QWEN_MODEL_DOWNLOAD' AND result='OK'")).toMatchObject({result:'OK',actor_user_id:expect.any(String)}));
+  }finally{supported.mockRestore();provision.mockRestore();}
+ });
+
+ it('requires confirmation and authentication; does not download without a packaged runtime',async()=>{
+  expect((await call('qwen.model.status',{},false)).ok).toBe(false);
+  expect((await call('qwen.model.status',{})).result).toMatchObject({state:'IDLE',bytes:0});
+  expect((await call('qwen.model.download',{confirmed:false})).ok).toBe(false);
+  expect((await call('qwen.model.download',{confirmed:true},false)).ok).toBe(false);
+  expect((await call('qwen.model.download',{confirmed:true})).result).toMatchObject({ok:false,state:'UNSUPPORTED'});
+ });
+ it('is off by default, isolated per account, and leaves Gemini consent unchanged',async()=>{
+  const accountId='qwen-policy-a',other='qwen-policy-b',origin='https://vendedores.mercadolivre.com.br';seedImportAccount(accountId);seedImportAccount(other);
+  const scope={accountId,origin},before=await call('capture.vision.get',scope);
+  expect(before.result).toMatchObject({enabled:false,automatic:false,apiFallback:false});
+  expect((before.result as {localQwen?:boolean}).localQwen).toBeUndefined();
+  const set=await call('capture.vision.set',{...scope,expectedRevision:null,enabled:true,localQwen:true,confirmed:true});
+  expect(set.result).toMatchObject({localQwen:true,automatic:false,apiFallback:false,screenshotAutomatic:false});
+  expect((await call('capture.vision.get',{accountId:other,origin})).result).toMatchObject({enabled:false});
+  expect((await call('capture.vision.set',{...scope,expectedRevision:null,enabled:true,localQwen:false,confirmed:true})).ok).toBe(false);
+  const off=await call('capture.vision.set',{...scope,expectedRevision:(set.result as {revision:string}).revision,enabled:true,localQwen:false,confirmed:true});
+  expect(off.ok).toBe(true);expect((off.result as {localQwen?:boolean}).localQwen).toBeUndefined();
+ });
+});
+
 describe('Capture vision — memória de diagnóstico',()=>{
  it('exige conta confirmada, opt-in, autenticação e isola padrões por conta',async()=>{
  const accountId='vision-test-a',other='vision-test-b',origin='https://www.mercadolivre.com.br';seedImportAccount(accountId);seedImportAccount(other);
@@ -5225,6 +5268,70 @@ describe('Director collection — real SQLite and capture receipts',()=>{
   expect(job).toMatchObject({accountId,url});
   return {base,plan,job,revision,policy};
  }
+ it('consults only as advisor in a claimed simulated listing job; actual SQLite capture and replay remain independent',async()=>{
+  const {base,plan,job}=await setup();service=build('ok',dir);
+  const policy=await call('capture.vision.set',{accountId,origin,expectedRevision:null,enabled:true,localQwen:true,confirmed:true});
+  expect(policy.ok).toBe(true);
+  const revision=(policy.result as {revision:string}).revision;
+  const filterSignature=period(),captureKey=(await import('node:crypto')).createHash('sha256').update(JSON.stringify([job.id,accountId,url,'seller_listings',filterSignature])).digest('hex');
+  const png=renderVisionImage([{kind:'TABLE',x:10,y:10,w:80,h:80}]);
+  const box:[[number,number],[number,number],[number,number],[number,number]]=[[.1,.1],[.2,.1],[.2,.2],[.1,.2]];
+  const worker=vi.spyOn(localOcr,'recognizeLocalPng').mockResolvedValue({engine:'rapidocr-paddle-v5-latin',width:128,height:128,elapsedMs:1,lines:['Produto','Estoque','Código interno'].map(text=>({text,confidence:.99,box})),detectorStatus:'OK',regions:[[.1,.1,.2,.2],[.3,.1,.4,.2],[.5,.1,.6,.2]].map(b=>({box:b as [number,number,number,number],confidence:.99,kind:'PANEL'})) as localOcr.LocalOcrResult['regions']});
+  const available=vi.spyOn(localOcr,'localOcrAvailable').mockReturnValue(true),omni=vi.spyOn(localOcr,'localOmniAvailable').mockReturnValue(true);
+  const packageState=vi.spyOn(localQwen,'qwenStatus').mockReturnValue({state:'READY',bytes:42,supported:true,runtime:true,filesPresent:true});
+  const infer=vi.spyOn(localQwen,'runLocalQwen').mockResolvedValue({screen:'TABLE',elements:['ROW'],evidence:[0,1,2],uncertain:false});
+  const input={accountId,origin,layoutHash:'a'.repeat(64),pageKind:'seller_listings',expectedRevision:revision,screenshotPng:png,director:{jobId:job.id,url,filterSignature}};
+  try{
+   seedImportAccount('director-other');
+   expect((await call('capture.vision.local',{...input,accountId:'director-other'})).ok).toBe(false);
+   expect((await call('capture.vision.local',{...input,director:{...input.director,url:origin+'/estoque'}})).ok).toBe(false);
+   expect((await call('capture.vision.local',input,false)).ok).toBe(false);
+   expect((await call('capture.vision.local',{...input,pageKind:'seller_dashboard'})).result).toMatchObject({diagnosis:null,directorAdvice:{state:'NOT_LISTINGS',attempted:false}});
+   expect(infer).not.toHaveBeenCalled();
+   const advice=await call('capture.vision.local',input);expect(advice.ok,JSON.stringify(advice.error)).toBe(true);
+   expect(advice.result).toMatchObject({diagnosis:null,directorAdvice:{state:'CONSULTED',hint:'LABELS_CHANGED',valid:true,advisoryOnly:true}});
+   expect(infer).toHaveBeenCalledTimes(1);
+   expect((await call('capture.vision.lookup',{accountId,origin,pageKind:'seller_listings',layoutHash:input.layoutHash})).result).toMatchObject({diagnosis:null});
+   const receipt={jobId:job.id,accountId,origin,url,pageKind:'seller_listings',filterSignature,captureKey,methods:['capture.ingest']};
+   expect((await call('director.collection.receipt',receipt)).ok).toBe(false);
+   expect((await call('capture.vision.local',input)).result).toMatchObject({directorAdvice:{state:'ALREADY_ATTEMPTED',attempted:false}});
+   await new Promise(resolve=>setTimeout(resolve,5));const at=new Date().toISOString();
+   const payload={...base,captureKey,filterSignature,collectedAt:at,referenceAt:at,evidence:{filtersAndPeriod:filterSignature},listings:[{listingId:external,stockAvailable:15,price:100,visits:200,orders:10,gmv:1000,netRevenue:900}]};
+   expect((await call('capture.ingest',payload)).result).toMatchObject({ok:true,listingsIngested:1});
+   db.close();db=new LocalDatabase({file:join(dir,'test.db')});db.migrate();service=build('ok',dir);
+   expect((await call('capture.vision.local',input)).result).toMatchObject({directorAdvice:{state:'ALREADY_ATTEMPTED'}});
+   expect((await call('director.collection.claim',{})).result).toEqual({job:null});
+   expect((await call('director.collection.receipt',receipt)).result).toMatchObject({status:'RECONCILED',replayed:false});
+   expect((await call('director.collection.receipt',receipt)).result).toMatchObject({status:'RECONCILED',replayed:true});
+   expect(db.row<{n:number}>("SELECT COUNT(*) n FROM audit_log WHERE action='DIRECTOR_QWEN_ATTEMPT' AND entity_id=?",job.id)?.n).toBe(1);
+   expect(db.row<{n:number}>('SELECT COUNT(*) n FROM agent_runs WHERE account_id=?',accountId)?.n).toBe(2);
+   expect(db.row<{n:number}>('SELECT COUNT(*) n FROM listing_snapshots WHERE account_id=?',accountId)?.n).toBe(2);
+   const detail=await call('director.plan.get',{accountId,planId:plan.id});expect(detail.result).toMatchObject({collections:[{status:'RECONCILED',snapshot_id:expect.any(String)}]});
+   expect(infer).toHaveBeenCalledTimes(1);
+  }finally{worker.mockRestore();available.mockRestore();omni.mockRestore();packageState.mockRestore();infer.mockRestore();}
+ });
+ it('keeps disabled Qwen independent of DOM collection and rejects expired session during consultation',async()=>{
+  const {job}=await setup();service=build('ok',dir);
+  const p=await call('capture.vision.set',{accountId,origin,expectedRevision:null,enabled:true,confirmed:true});
+  const png=renderVisionImage([{kind:'TABLE',x:10,y:10,w:80,h:80}]);
+  const box:[[number,number],[number,number],[number,number],[number,number]]=[[.1,.1],[.2,.1],[.2,.2],[.1,.2]];
+  const worker=vi.spyOn(localOcr,'recognizeLocalPng').mockResolvedValue({engine:'rapidocr-paddle-v5-latin',width:128,height:128,elapsedMs:1,lines:['Produto','Estoque'].map(text=>({text,confidence:.99,box})),detectorStatus:'OK',regions:[[.1,.1,.2,.2],[.3,.1,.4,.2],[.5,.1,.6,.2]].map(b=>({box:b as [number,number,number,number],confidence:.99,kind:'PANEL'})) as localOcr.LocalOcrResult['regions']});
+  const available=vi.spyOn(localOcr,'localOcrAvailable').mockReturnValue(true);
+  const state=vi.spyOn(localQwen,'qwenStatus').mockReturnValue({state:'READY',bytes:42,supported:true,runtime:true,filesPresent:true});
+  const infer=vi.spyOn(localQwen,'runLocalQwen').mockImplementation(async()=>{db.db.prepare('UPDATE auth_sessions SET expires_at=?').run('2000-01-01T00:00:00.000Z');return {screen:'TABLE',elements:['ROW'],evidence:[0,1,2],uncertain:false};});
+  const input={accountId,origin,layoutHash:'a'.repeat(64),pageKind:'seller_listings',expectedRevision:(p.result as {revision:string}).revision,screenshotPng:png,director:{jobId:job.id,url,filterSignature:period()}};
+  try{
+   expect((await call('capture.vision.local',input)).result).toMatchObject({directorAdvice:{state:'DISABLED',attempted:false}});
+   expect(infer).not.toHaveBeenCalled();
+   const enabled=await call('capture.vision.set',{accountId,origin,expectedRevision:input.expectedRevision,enabled:true,localQwen:true,confirmed:true});
+   expect(enabled.ok).toBe(true);
+   expect((await call('capture.vision.local',{...input,expectedRevision:(enabled.result as {revision:string}).revision})).ok).toBe(false);
+   expect(infer).toHaveBeenCalledTimes(1);
+   expect((await call('director.collection.claim',{})).ok).toBe(false);
+   expect(db.row("SELECT 1 FROM audit_log WHERE action='DIRECTOR_QWEN_ADVICE' AND entity_id=? AND after_json LIKE '%CONSULTED%'",job.id)).toBeUndefined();
+   expect(db.row('SELECT status FROM director_collections WHERE id=?',job.id)).toMatchObject({status:'CLAIMED'});
+  }finally{worker.mockRestore();available.mockRestore();state.mockRestore();infer.mockRestore();}
+ });
  it('claims once, matches the new capture and reanalyzes only once across SQLite reopen',async()=>{
   const {base,plan,job}=await setup();
   expect((await call('director.collection.claim',{})).result).toEqual({job:null});
