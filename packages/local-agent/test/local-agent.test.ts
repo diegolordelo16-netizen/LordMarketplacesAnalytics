@@ -5246,6 +5246,7 @@ describe('Director collection scope and receipt boundary',()=>{
 
 describe('Director collection — real SQLite and capture receipts',()=>{
  const accountId='director-capture',listingId='director-capture-list',external='MLB123456789',origin='https://vendedores.mercadolivre.com.br',url=origin+'/anuncios';
+ const proof=(jobId:string,filterSignature:string,at:string,metrics:Record<string,number>)=>({jobId,source:'STRUCTURED_DOM',accountId,url,filterSignature,observedAt:at,rows:[{listingId:external,sku:null,fields:Object.fromEntries(Object.entries(metrics).map(([key,value])=>[key,{value,unit:['price','gmv','netRevenue'].includes(key)?'BRL':'COUNT'}]))}]});
  const period=()=>{const day=86400000;return 'start_date='+new Date(Date.now()-30*day).toISOString().slice(0,10)+'|end_date='+new Date(Date.now()-day).toISOString().slice(0,10);};
  async function setup(){
   seedImportAccount(accountId);
@@ -5296,7 +5297,7 @@ describe('Director collection — real SQLite and capture receipts',()=>{
    expect((await call('director.collection.receipt',receipt)).ok).toBe(false);
    expect((await call('capture.vision.local',input)).result).toMatchObject({directorAdvice:{state:'ALREADY_ATTEMPTED',attempted:false}});
    await new Promise(resolve=>setTimeout(resolve,5));const at=new Date().toISOString();
-   const payload={...base,captureKey,filterSignature,collectedAt:at,referenceAt:at,evidence:{filtersAndPeriod:filterSignature},listings:[{listingId:external,stockAvailable:15,price:100,visits:200,orders:10,gmv:1000,netRevenue:900}]};
+   const payload={...base,captureKey,filterSignature,collectedAt:at,referenceAt:at,evidence:{filtersAndPeriod:filterSignature},directorEvidence:proof(job.id,filterSignature,at,{stockAvailable:15,price:100,visits:200,orders:10,gmv:1000,netRevenue:900}),listings:[{listingId:external,stockAvailable:15,price:100,visits:200,orders:10,gmv:1000,netRevenue:900}]};
    expect((await call('capture.ingest',payload)).result).toMatchObject({ok:true,listingsIngested:1});
    db.close();db=new LocalDatabase({file:join(dir,'test.db')});db.migrate();service=build('ok',dir);
    expect((await call('capture.vision.local',input)).result).toMatchObject({directorAdvice:{state:'ALREADY_ATTEMPTED'}});
@@ -5340,7 +5341,7 @@ describe('Director collection — real SQLite and capture receipts',()=>{
   expect((await call('director.collection.receipt',input)).ok).toBe(false);
   await new Promise(resolve=>setTimeout(resolve,5));
   const at=new Date().toISOString();
-  const capture=await call('capture.ingest',{...base,captureKey,filterSignature,collectedAt:at,referenceAt:at,evidence:{filtersAndPeriod:filterSignature},listings:[{listingId:external,price:100,visits:200,orders:10,gmv:1000,netRevenue:900}]});
+  const capture=await call('capture.ingest',{...base,captureKey,filterSignature,collectedAt:at,referenceAt:at,evidence:{filtersAndPeriod:filterSignature},directorEvidence:proof(job.id,filterSignature,at,{price:100,visits:200,orders:10,gmv:1000,netRevenue:900}),listings:[{listingId:external,price:100,visits:200,orders:10,gmv:1000,netRevenue:900}]});
   expect(capture.result).toMatchObject({ok:true,listingsIngested:1});
   db.close();db=new LocalDatabase({file:join(dir,'test.db')});db.migrate();service=build();
   const result=await call('director.collection.receipt',input);expect(result.ok,JSON.stringify(result.error)).toBe(true);
@@ -5359,7 +5360,7 @@ describe('Director collection — real SQLite and capture receipts',()=>{
   const captureKey=(await import('node:crypto')).createHash('sha256').update(JSON.stringify([job.id,accountId,url,'seller_listings',signature])).digest('hex');
   await new Promise(resolve=>setTimeout(resolve,5));
   const at=new Date().toISOString();
-  expect((await call('capture.ingest',{...base,captureKey,filterSignature:signature,collectedAt:at,referenceAt:at,evidence:{filtersAndPeriod:signature},listings:[{listingId:external,price:100,visits:200,orders:20,gmv:2000,netRevenue:1800}]})).result).toMatchObject({ok:true});
+  expect((await call('capture.ingest',{...base,captureKey,filterSignature:signature,collectedAt:at,referenceAt:at,evidence:{filtersAndPeriod:signature},directorEvidence:proof(job.id,signature,at,{price:100,visits:200,orders:20,gmv:2000,netRevenue:1800}),listings:[{listingId:external,price:100,visits:200,orders:20,gmv:2000,netRevenue:1800}]})).result).toMatchObject({ok:true});
   const profit=await call('finance.realized.upsert',{accountId,listingId,periodStart:date(-30)+'T00:00:00.000Z',periodEnd:date(-1)+'T23:59:59.999Z',netRevenueCents:180000,productCostCents:200000,packagingCents:1000,shippingCents:1000,marketplaceFeesCents:1000,taxesCents:1000,adSpendCents:1000,refundsCents:0,returnLogisticsCents:0,cancellationLossCents:0,otherCostsCents:0,sourceClass:'F_USER_INPUT',evidence:{fixture:'confirmed negative margin'}});
   expect(profit.ok,JSON.stringify(profit.error)).toBe(true);
   expect((await call('director.collection.receipt',{jobId:job.id,accountId,origin,url,pageKind:'seller_listings',filterSignature:signature,captureKey,methods:['capture.ingest']})).ok).toBe(true);

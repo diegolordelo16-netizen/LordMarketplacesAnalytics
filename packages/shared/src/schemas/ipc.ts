@@ -176,7 +176,18 @@ const capturedDetailSchema=z.object({
   if(Object.keys(row.metrics).some(key=>!allowed.includes(key)||!row.evidence[key]))ctx.addIssue({code:'custom',message:'indicador fora do escopo ou sem evidência'});
 });
 
+// Director evidence is a second structured read, not a model response.
+export const directorEvidenceSchema=z.object({
+  jobId:z.string().uuid(),source:z.literal('STRUCTURED_DOM'),
+  accountId:z.string().min(1).max(128),url:z.string().url().max(2048),
+  filterSignature:z.string().max(512),observedAt:z.string().datetime(),
+  rows:z.array(z.object({
+    listingId:z.string().min(1).max(200),sku:z.string().min(1).max(200).nullable(),
+    fields:z.record(z.string().max(64),z.object({value:z.number().finite().nonnegative(),unit:z.enum(['BRL','COUNT','PERCENT','DAYS','BRL_CENTS','RATING'])}).strict()).refine(v=>Object.keys(v).length<=50,'excesso de campos')
+  }).strict()).max(500)
+}).strict();
 export const captureIngestSchema = z.object({
+  directorEvidence:directorEvidenceSchema.optional(),
   chartPoints:z.array(z.object({chartId:z.string().regex(/^[A-Za-z0-9_.:-]{1,120}$/),chartTitle:z.string().trim().min(1).max(150),series:z.string().trim().min(1).max(120),dimension:z.string().trim().min(1).max(100),value:z.number().finite(),unit:z.enum(['PERCENT','BRL','UNSPECIFIED']),raw:z.string().trim().min(1).max(80)})).max(200).default([]),
   details:z.array(capturedDetailSchema).max(100).default([]),
   captureKey: z.string().regex(/^[a-f0-9]{64}$/).optional(),

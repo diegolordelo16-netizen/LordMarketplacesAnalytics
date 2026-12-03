@@ -544,6 +544,81 @@ async function readCaptureWithVision(tabId,info,virtualized=false,directorJobId=
   return {...recovered,visual,visionRecovery:{ctx,rule:profile}};
  }catch{return ordinary;}
 }
+// Independent header/cell reader: does not call the normal content extractor or
+// consume Qwen/OCR output. Unknown labels and ambiguous identifiers stay absent.
+function directorStructuredRows(expectedUrl,marketplace){
+ if(location.href!==expectedUrl||document.querySelector('input[type="password"],iframe[src*="captcha" i],iframe[src*="challenge" i]'))return [];
+ const visible=e=>!!e&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none';
+ const normalize=v=>String(v??'').normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().trim().replace(/\s+/g,' ');
+ const labels={
+  'preco':['price','BRL'],'price':['price','BRL'],'preco original':['originalPrice','BRL'],
+  'estoque':['stockAvailable','COUNT'],'estoque disponivel':['stockAvailable','COUNT'],'stock':['stockAvailable','COUNT'],
+  'visitas':['visits','COUNT'],'visits':['visits','COUNT'],'pedidos':['orders','COUNT'],'orders':['orders','COUNT'],
+  'unidades vendidas':['units','COUNT'],'gmv':['gmv','BRL'],'receita liquida':['netRevenue','BRL'],
+  'impressoes':['totalImpressions','COUNT'],'cliques organicos':['organicClicks','COUNT'],
+  'taxa de conversao':['conversionRatePct','PERCENT'],'investimento em publicidade':['adSpend','BRL'],
+  'cancelamentos':['cancellations','COUNT'],'devolucoes':['returnsCount','COUNT']
+ };
+ const value=(raw,unit)=>{
+  const text=String(raw).trim();
+  const number=unit==='BRL'?(/^R\$\s*(?:[0-9]{1,3}(?:\.[0-9]{3})+|[0-9]+),[0-9]{2}$/.test(text)?Number(text.replace(/^R\$\s*/,'').replace(/\./g,'').replace(',','.')):null):
+   unit==='PERCENT'?(/^\d+(?:,\d+)?\s*%$/.test(text)?Number(text.replace(/\s*%$/,'').replace(',','.')):null):
+   /^(?:\d+|\d{1,3}(?:\.\d{3})+)$/.test(text)?Number(text.replace(/\./g,'')):null;
+  return number!==null&&Number.isFinite(number)&&number>=0&&(unit!=='COUNT'||Number.isSafeInteger(number))&&(unit!=='PERCENT'||number<=100)?number:null;
+ };
+ const id=raw=>{
+  const v=String(raw??'').trim();
+  if(marketplace==='mercado_livre')return /^MLB-?\d{5,14}$/i.test(v)?v.toUpperCase().replace('-',''):null;
+  if(marketplace==='shopee')return /^\d{5,20}$/.test(v)?v:null;
+  if(marketplace==='amazon')return /^[A-Za-z0-9_.-]{1,100}$/.test(v)?'SKU:'+v:null;
+  return null;
+ };
+ const rows=[];
+ for(const table of [...document.querySelectorAll('table,[role="table"],[role="grid"]')].filter(visible).slice(0,20)){
+  const header=table.querySelector('thead tr,[role="row"]:has([role="columnheader"])');
+  if(!visible(header))continue;
+  const headers=[...header.querySelectorAll('th,[role="columnheader"]')];
+  if(!headers.length||headers.some(e=>!visible(e)||(e.colSpan??1)!==1))continue;
+  const names=headers.map(e=>normalize(e.innerText));
+  const idCols=names.map((v,i)=>/^(id do anuncio|id da publicacao|listing id|id do produto|product id|item id)$/.test(v)||marketplace==='amazon'&&/^(sku|seller sku)$/.test(v)?i:-1).filter(i=>i>=0);
+  const skuCols=names.map((v,i)=>/^(sku|seller sku|codigo sku)$/.test(v)?i:-1).filter(i=>i>=0);
+  if(idCols.length>1||skuCols.length>1)continue;
+  const defs=names.map(n=>Object.hasOwn(labels,n)?labels[n]:null);
+  const unique=defs.filter(Boolean).map(d=>d[0]);
+  for(const row of [...table.querySelectorAll('tbody tr,[role="row"]')].filter(e=>e!==header&&visible(e)).slice(0,500)){
+   const cells=[...row.querySelectorAll(':scope > td,:scope > [role="cell"],:scope > [role="gridcell"]')];
+   if(cells.length!==headers.length||cells.some(e=>!visible(e)||(e.colSpan??1)!==1||(e.rowSpan??1)!==1))continue;
+   const attr=id(row.getAttribute('data-item-id')||row.getAttribute('data-listing-id')||row.getAttribute('data-product-id'));
+   const explicit=idCols.length===1?id(cells[idCols[0]].innerText):null;
+   if(attr&&explicit&&attr!==explicit)continue;
+   const listingId=attr||explicit;if(!listingId)continue;
+   const skuAttr=row.getAttribute('data-sku')?.trim()||null,skuCell=skuCols.length===1?cells[skuCols[0]].innerText.trim()||null:null;
+   if(skuAttr&&skuCell&&skuAttr!==skuCell)continue;
+   const sku=skuCell||skuAttr||(marketplace==='amazon'?listingId.slice(4):null);
+   if(sku&&sku.length>200)continue;
+   const fields={};
+   for(let i=0;i<defs.length;i++){
+    const d=defs[i];if(!d||unique.filter(k=>k===d[0]).length!==1)continue;
+    const parsed=value(cells[i].innerText,d[1]);if(parsed!==null)fields[d[0]]={value:parsed,unit:d[1]};
+   }
+   rows.push({listingId,sku,fields});
+  }
+ }
+ return rows.length<=500?rows:[];
+}
+async function directorIndependentEvidence(tabId,snapshot,jobId){
+ const same=info=>info?.ok&&info.accountId===snapshot.accountId&&info.url===snapshot.url&&info.pageKind===snapshot.pageKind&&info.filterSignature===snapshot.filterSignature&&!info.loginRequired&&!info.challenge&&!info.coverageWarnings?.includes('FILTRO_NAO_RECONHECIDO');
+ const before=await readCapturePageInfo(tabId).catch(()=>null);
+ let rows=[];
+ if(same(before)){
+  const read=async()=> (await chrome.scripting.executeScript({target:{tabId},func:directorStructuredRows,args:[snapshot.url,snapshot.marketplace]}))[0]?.result;
+  try{
+   const first=await read(),second=await read(),after=await readCapturePageInfo(tabId);
+   if(same(after)&&Array.isArray(first)&&JSON.stringify(first)===JSON.stringify(second))rows=first;
+  }catch{/* no independent evidence */}
+ }
+ return {jobId,source:'STRUCTURED_DOM',accountId:snapshot.accountId,url:snapshot.url,filterSignature:snapshot.filterSignature??'',observedAt:new Date().toISOString(),rows};
+}
 async function captureTabCore(tabId, expected = {}, recovery=null) {
   let response;
   if(expected.directorJobId&&(expected.visionRecovery||recovery))return {ok:false,error:'Director: recuperação visual sem confirmação independente'};
@@ -604,6 +679,7 @@ async function captureTabCore(tabId, expected = {}, recovery=null) {
       (expected.url && snapshot.url !== expected.url) || (expected.pageKind && snapshot.pageKind !== expected.pageKind) || (expected.filterSignature!==undefined && snapshot.filterSignature!==expected.filterSignature)) {
     return { ok: false, error: 'a conta, página ou filtros mudaram antes da captura' };
   }
+  const directorEvidence=expected.directorJobId?await directorIndependentEvidence(tabId,snapshot,expected.directorJobId):null;
   const now = new Date().toISOString();
   // Stable per-capture receipt, including retries of a persisted queue item.
   const captureKey=expected.captureKey??Array.from(crypto.getRandomValues(new Uint8Array(32)),v=>v.toString(16).padStart(2,'0')).join('');
@@ -617,6 +693,7 @@ async function captureTabCore(tabId, expected = {}, recovery=null) {
     collectedAt: now,
     method: recovery?['vision',recovery.rule,recovery.ctx.layoutHash].join(':'):'content_script_dom',
     captureKey,
+    ...(directorEvidence?{directorEvidence}:{}),
     ...(expected.spaFingerprint?{capturePageIdentity:expected.spaFingerprint}:{}),
     ...(expected.bindPageIdentity?{capturePageIdentity:[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([snapshot.spaPage??null,(snapshot.listings??[]).map(row=>String(row.listingId)).sort()]))))].map(v=>v.toString(16).padStart(2,'0')).join('')}:{}),
     ...(typeof snapshot.filterSignature==='string'?{filterSignature:snapshot.filterSignature}:{}),
@@ -627,7 +704,8 @@ async function captureTabCore(tabId, expected = {}, recovery=null) {
     evidence: { ...(snapshot.evidence ?? {}), missing: (snapshot.missing ?? []).join(','), ...(snapshot.coverageWarnings?.length?{coverageWarnings:snapshot.coverageWarnings.join(',')}: {}) },
   };
 
-  const customerVoice = Array.isArray(snapshot.customerVoice) ? snapshot.customerVoice.slice(0, 200) : [];
+  if(directorEvidence){payload.details=[];payload.chartPoints=[];delete payload.accountMetrics;}
+  const customerVoice = !directorEvidence&&Array.isArray(snapshot.customerVoice) ? snapshot.customerVoice.slice(0, 200) : [];
   if (payload.listings.length === 0 && !payload.accountMetrics && payload.details.length===0 && payload.chartPoints.length===0 && customerVoice.length === 0) {
     return { ok: false, error: 'nenhum dado visível para capturar nesta página', snapshot,visual:response.visual };
   }
@@ -2501,6 +2579,7 @@ async function browserAgentRemember(s,j,p){
   if(p.pageKind!=='seller_listings')throw Error('página de coleta Director divergente');
   const outcome=await callService('director.collection.receipt',{jobId:j.id,accountId:j.accountId,origin:new URL(p.url).origin,url:p.url,pageKind:p.pageKind,filterSignature:p.filterSignature,captureKey:p.captureKey,methods:p.methods});
   if(!outcome?.ok||outcome.result?.ok!==true)throw Error('reconciliação Director pendente');
+  if(outcome.result.status!=='RECONCILED')return; // inconclusive evidence never becomes navigation learning
  }
  if(typeof p.hash!=='string'||!(/^[a-f0-9]{64}$/).test(p.hash))return;
  const previous=browserAgentMemory(s,j).find(m=>m.url===p.url&&m.filterSignature===p.filterSignature);

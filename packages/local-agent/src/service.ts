@@ -59,6 +59,7 @@ import { growthOpportunity } from './growth/growth-opportunity';
 import { financialOpportunity } from './growth/financial-opportunity';
 import {directorPriority} from './ai/director-priority';
 import {directorObservationSchema,compareDirectorObservations} from './ai/director-learning';
+import {crossCheckDirectorCapture} from './ai/director-evidence';
 import {collectionById,collectionAllowed,queueCollection,claimCollection,reviewCollection,captureKeyFor,collectionAnalysisInput,reconcileCollection,collectionFinishSchema,type CollectionRow} from './ai/director-collections';
 import { adsPolicySchema,adsPolicyKey,readAdsPolicy,hourlyBucketsSchema,hourlyStudy,adsIntelligence } from './growth/ads-intelligence';
 import { contentPolicySchema,contentPolicyKey,readContentPolicy,contentIntelligence } from './growth/content-intelligence';
@@ -1675,6 +1676,23 @@ export class LocalService {
     this.register('capture.ingest', (payload, auth) => {
       if ((payload as { captureKey?: unknown } | null)?.captureKey !== undefined) captureIngestSchema.parse(payload);
       return captureOnce('capture.ingest', payload, () => {
+      const input=captureIngestSchema.safeParse(payload);
+      if(input.success){
+        const data=input.data;
+        const claimed=data.captureKey?db.rows<CollectionRow>("SELECT * FROM director_collections WHERE account_id=? AND url=? AND status='CLAIMED'",data.accountId,data.url).find(row=>captureKeyFor(row,data.pageKind,data.filterSignature??'')===data.captureKey):undefined;
+        const director=data.directorEvidence?collectionById(db,data.directorEvidence.jobId):claimed;
+        if(data.directorEvidence||claimed){
+          if(!auth||auth.sessionActive?.()!==true||auth.technicalExecutor||!director||director.status!=='CLAIMED'||!directorCollectionAllowed(director,auth)||director.account_id!==data.accountId||director.url!==data.url||!director.claimed_at||!data.captureKey||captureKeyFor(director,data.pageKind,data.filterSignature??'')!==data.captureKey)throw Error('captura Director fora da sessão e do trabalho autorizado');
+          const request=collectionAnalysisInput(db,director);
+          const target=db.row<{external_id:string;sku_code:string|null}>('SELECT l.external_id,s.sku_code FROM listings l LEFT JOIN skus s ON s.id=l.sku_id AND s.account_id=l.account_id WHERE l.account_id=? AND l.id=?',data.accountId,request.listingId);
+          if(!target)throw Error('anúncio Director inexistente');
+          const result=crossCheckDirectorCapture(data,{jobId:director.id,accountId:director.account_id,listingId:target.external_id,sku:target.sku_code,claimedAt:director.claimed_at,windowValid:observedWindow(data.evidence??{})?.days===request.days});
+          this.audit(auth,'DIRECTOR_FIELD_CROSSCHECK','director_collection',director.id,result.listing?'OK':'INCONCLUSIVE',result.report.reason,{accountId:data.accountId,...result.report});
+          if(!result.listing)return {ok:true,listingsIngested:0,accountSnapshotsIngested:0,detailRowsIngested:0,chartPointsIngested:0,errors:[],directorStatus:'INCONCLUSIVE',directorReason:result.report.reason};
+          const verified=capture.ingest({...data,method:'director_structured_crosscheck',listings:[result.listing],details:[],chartPoints:[],accountMetrics:undefined,evidence:{...data.evidence,directorCrossCheck:JSON.stringify(result.report)}});
+          return {...verified,directorStatus:verified.ok?'CONFIRMED':'INCONCLUSIVE'};
+        }
+      }
       const result = capture.ingest(payload);
       this.audit(auth, 'CAPTURE_INGEST', 'listing_snapshot', null, result.ok ? 'OK' : 'PARTIAL', result.errors.join('; '));
       return result;

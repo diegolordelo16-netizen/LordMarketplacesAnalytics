@@ -1250,7 +1250,7 @@ it('não confunde identificadores de produtos ou números sem rótulo com ID da 
 
 it('fallback API não repete uma submissão web incerta e recuperação está no caminho central',()=>{
  const worker=readFileSync(join(ext,'service-worker.js'),'utf8');
- expect(worker).toContain("if(!sent&&ctx.apiFallback)");expect(worker).toContain("callHttp('capture.vision.api'");expect(worker).toContain("async function captureTab(tabId,expected={})");expect(worker).toContain("capture.vision.learn");
+ expect(worker).toContain("if(!ctx.directorJobId&&!sent&&ctx.apiFallback)");expect(worker).toContain("callHttp('capture.vision.api'");expect(worker).toContain("async function captureTab(tabId,expected={})");expect(worker).toContain("capture.vision.learn");
  expect(()=>new vm.Script(worker)).not.toThrow();
 });
 it('regra de tabela exige ID e preço explícitos e rejeita ambiguidades',()=>{
