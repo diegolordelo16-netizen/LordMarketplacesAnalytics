@@ -2287,14 +2287,33 @@ function chooseCockpitBenchmarkCandidates(cards,product,brand,ownUrl){
  const brands=words(brand), stop=new Set(['para','com','sem','por','das','dos','uma','modelo','original','tamanho']);
  const terms=[...new Set(words(product).filter(w=>w.length>2&&!brands.includes(w)&&!stop.has(w)))];
  const head=terms[0];
+ const entryKey=raw=>{
+   try{
+     const u=new URL(raw);
+     if(u.protocol!=='https:'||u.username||u.password||u.port)return null;
+     if(u.hostname==='produto.mercadolivre.com.br'){
+       const m=u.pathname.match(/^\/MLB-(\d{5,17})-[^/]+_JM\/?$/i);
+       return m?'ad:'+m[1]:null;
+     }
+     if(u.hostname==='www.mercadolivre.com.br'){
+       const m=u.pathname.match(/\/(p\/MLB|up\/MLBU)(\d{5,17})\/?$/i);
+       return m?m[1].toLowerCase()+':'+m[2]:null;
+     }
+   }catch{}
+   return null;
+ };
+ const ownKey=entryKey(ownUrl),seen=new Set();
  const all=cards.filter(c=>{
-   if(!/^https:\/\/(www|produto)\.mercadolivre\.com\.br\//.test(c.url)||c.url.split('?')[0]===ownUrl?.split('?')[0])return false;
+   const key=entryKey(c.url);
+   if(!key||key===ownKey||seen.has(key))return false;
    const tokens=words(c.title), title=tokens.join(' ');
    const accessor=/^(viseira|forracao|pelicula|kit\s+(de\s+)?adesivo|bochecheira|peca)\b/.test(title);
    // Do not require the brand in the title: the product-detail attribute is the gate.
    // Search is sent with the entire reference title; the card check admits typical wording differences.
-   return brands.length&&(!head||tokens.includes(head)||tokens.includes(head.replace(/s$/,''))||tokens.includes(head+'s'))&&
+   const relevant=brands.length&&(!head||tokens.includes(head)||tokens.includes(head.replace(/s$/,''))||tokens.includes(head+'s'))&&
      (terms.length<3||terms.filter(w=>tokens.includes(w)).length>=2)&&!(accessor&&terms.includes('capacete'));
+   if(relevant)seen.add(key);
+   return relevant;
  }).slice(0,20);
  const group=c=>[c.url.includes('produto.mercadolivre')?'anúncio':'catálogo',/no mês passado$/i.test(c.soldEvidence??'')?'mês passado':'sem período'].join('|');
  const groups=new Map();
@@ -2343,8 +2362,9 @@ async function cockpitBenchmarkTick(){
      candidates.push({url:c.url,title:c.title,position:c.observedOrder,sponsored:c.sponsored,soldLabel:c.soldEvidence,detail:{url:c.url,...d}});
    }
    const own=job.ownUrl?await visit(job.ownUrl,collectCockpitBenchmarkDetail).catch(()=>null):null;
-   await callService('competitor.cockpitBenchmark',{action:'finish',id:job.id,lease:job.lease,
+   const saved=await callService('competitor.cockpitBenchmark',{action:'finish',id:job.id,lease:job.lease,
      result:{observed:scan.candidates.length,brandMismatch,brandUnverified,candidates,own:own?{url:job.ownUrl,...own}:null}});
+   if(!saved?.ok)throw Error('O painel não conseguiu salvar o resultado da busca. Tente novamente.');
  }catch(e){
    if(job)await callService('competitor.cockpitBenchmark',{action:'finish',id:job.id,lease:job.lease,error:String(e?.message||e).slice(0,300)}).catch(()=>{});
  }finally{cockpitBenchmarkBusy=false;}

@@ -27,6 +27,12 @@ describe('Busca de mercado no Cockpit',()=>{
     const candidate={url:rival,title:'Capacete Razor',position:2,soldLabel:null,sponsored:null,detail:{url:rival,title:'Capacete Razor',brand:'Norisk',description:null,words:null,photos:null,clip:null,fields:[],photoHints:[],seller:null,soldBadge:null}};
     const completed={action:'finish',id:j.id,lease:j.lease,result:{observed:4,brandMismatch:1,brandUnverified:0,candidates:[candidate],own:null}};
     expect(()=>call(completed,'b')).toThrow('Reserva');
+    const alias=(item: typeof candidate, url:string, position=2)=>({...item,url,position,detail:{...item.detail,url}});
+    const ownAlias=own.replace('capacete-norisk','titulo-alterado')+'?attributes=HELMET_SIZE%3ANTY%3D';
+    const aliasRival=rival.replace('capacete-norisk','novo-titulo');
+    expect(()=>call({...completed,result:{...completed.result,candidates:[alias(candidate,ownAlias)]}})).toThrow('Vínculo');
+    expect(()=>call({...completed,result:{...completed.result,candidates:[candidate,alias(candidate,aliasRival,3)]}})).toThrow('Vínculo');
+
     expect(()=>call({...completed,result:{...completed.result,candidates:[candidate,candidate]}})).toThrow('Vínculo');
     expect(()=>call({...completed,result:{...completed.result,candidates:[{...candidate,title:'Capacete Norisk',detail:{...candidate.detail,brand:'LS2'}}]}})).toThrow('marca solicitada');
     expect(()=>call({...completed,result:{...completed.result,candidates:[{...candidate,detail:{...candidate.detail,brand:null}}]}})).toThrow('marca solicitada');

@@ -14,6 +14,15 @@ export function mlBenchmarkUrl(raw:string){
     return u.href;
   }catch{return;}
 }
+// Mercado Livre can show different slugs and variant URLs for the same listing.
+function listingKey(raw:string){
+  const u=new URL(raw);
+  const match=u.hostname==='produto.mercadolivre.com.br'
+    ? u.pathname.match(/^\/MLB-(\d{5,17})-/i)
+    : u.pathname.match(/\/(p\/MLB|up\/MLBU)(\d{5,17})\/?$/i);
+  if(!match?.[1])throw Error('Vínculo do anúncio não confirmado.');
+  return u.hostname==='produto.mercadolivre.com.br'?'ad:'+match[1]:match[1].toLowerCase()+':'+match[2];
+}
 const brandKey=(x:string)=>x.normalize('NFD').replace(/\p{M}+/gu,'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 const url=z.string().max(2048).transform(mlBenchmarkUrl).pipe(z.string());
 const detail=z.object({
@@ -79,8 +88,9 @@ export function runCockpitBenchmark(db:LocalDatabase,userId:string,input:unknown
     if(candidates.length+brandMismatch+brandUnverified>Math.min(10,observed)||
       candidates.some(c=>!c.detail?.brand||brandKey(c.detail.brand)!==brandKey(j.brand)))throw Error('A marca solicitada precisa estar confirmada na ficha.');
 
+    const keys=candidates.map(c=>listingKey(c.url)), ownKey=j.own_url?listingKey(j.own_url):null;
     if((own&&own.url!==j.own_url)||candidates.some(c=>c.detail&&c.detail.url!==c.url)||
-      new Set(candidates.map(c=>c.url)).size!==candidates.length||
+      new Set(keys).size!==candidates.length||(ownKey&&keys.includes(ownKey))||
       new Set(candidates.map(c=>c.position)).size!==candidates.length)throw Error('Vínculo do anúncio não confirmado.');
   }
   const state=i.result?'completed':'failed';
