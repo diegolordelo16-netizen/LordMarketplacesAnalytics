@@ -808,3 +808,11 @@ body{font-family:var(--lord-font)}
   #view[data-render-view="competition"] :is(.actions,.tabs,.checks,.rel-head){flex-wrap:wrap}
   #view[data-render-view="competition"] .kpi-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,158px),1fr))}
 }
+
+/* Lord Profit shares the Finance layout and never overrides the panel theme. */
+lord-profit{display:block}
+lord-profit [hidden]{display:none!important}
+lord-profit details{margin:.75rem 0}
+lord-profit details>summary{cursor:pointer;margin-bottom:.75rem}
+lord-profit dl{display:grid;grid-template-columns:minmax(0,2fr) minmax(6rem,1fr);gap:.45rem 1rem}
+lord-profit dd{margin:0;font-weight:650;overflow-wrap:anywhere}
