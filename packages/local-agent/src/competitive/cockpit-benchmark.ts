@@ -14,9 +14,10 @@ export function mlBenchmarkUrl(raw:string){
     return u.href;
   }catch{return;}
 }
+const brandKey=(x:string)=>x.normalize('NFD').replace(/\p{M}+/gu,'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 const url=z.string().max(2048).transform(mlBenchmarkUrl).pipe(z.string());
 const detail=z.object({
-  url, title:z.string().max(500),
+  url, title:z.string().max(500), brand:z.string().trim().min(1).max(100).nullable(),
   description:z.string().max(4500).nullable(),
   words:z.number().int().nonnegative().max(100000).nullable(),
   photos:z.number().int().min(1).max(100).nullable(), clip:z.literal('observed').nullable(),
@@ -26,6 +27,7 @@ const detail=z.object({
 }).strict();
 const result=z.object({
   observed:z.number().int().min(0).max(20),
+  brandMismatch:z.number().int().min(0).max(10), brandUnverified:z.number().int().min(0).max(10),
   candidates:z.array(z.object({
     url,title:z.string().min(2).max(500),position:z.number().int().min(1).max(20),
     soldLabel:z.string().max(100).nullable(), sponsored:z.boolean().nullable(),
@@ -61,7 +63,8 @@ export function runCockpitBenchmark(db:LocalDatabase,userId:string,input:unknown
     db.db.prepare("UPDATE cockpit_benchmark_jobs SET status='failed',error='A extensão interrompeu a busca. Tente novamente.' WHERE requested_by=? AND status='running' AND lease_until<=?").run(userId,now);
     const j=db.row<Job>("SELECT * FROM cockpit_benchmark_jobs WHERE requested_by=? AND status='queued' ORDER BY rowid LIMIT 1",userId);
     if(!j)return {claimed:false};
-    const lease=randomUUID(),term=(j.product+' '+j.brand).normalize('NFC').replace(/[^\p{L}\p{N} ]+/gu,' ').trim().replace(/\s+/g,'-');
+    const addBrand=!(' '+brandKey(j.product)+' ').includes(' '+brandKey(j.brand)+' ');
+    const lease=randomUUID(),term=(j.product+(addBrand?' '+j.brand:'')).normalize('NFC').replace(/[^\p{L}\p{N} ]+/gu,' ').trim().replace(/\s+/g,'-');
     if(!term)throw Error('Informe palavras para a pesquisa.');
     db.db.prepare("UPDATE cockpit_benchmark_jobs SET status='running',lease_hash=?,lease_until=? WHERE id=?")
       .run(hash(lease),new Date(Date.parse(now)+180000).toISOString(),j.id);
@@ -72,7 +75,10 @@ export function runCockpitBenchmark(db:LocalDatabase,userId:string,input:unknown
   if(!j||!j.lease_until||j.lease_until<now||j.lease_hash!==hash(i.lease))throw Error('Reserva de pesquisa inválida.');
   if(Boolean(i.result)===Boolean(i.error))throw Error('Informe um resultado ou um erro.');
   if(i.result){
-    const {candidates,own}=i.result;
+    const {candidates,own,brandMismatch,brandUnverified,observed}=i.result;
+    if(candidates.length+brandMismatch+brandUnverified>Math.min(10,observed)||
+      candidates.some(c=>!c.detail?.brand||brandKey(c.detail.brand)!==brandKey(j.brand)))throw Error('A marca solicitada precisa estar confirmada na ficha.');
+
     if((own&&own.url!==j.own_url)||candidates.some(c=>c.detail&&c.detail.url!==c.url)||
       new Set(candidates.map(c=>c.url)).size!==candidates.length||
       new Set(candidates.map(c=>c.position)).size!==candidates.length)throw Error('Vínculo do anúncio não confirmado.');

@@ -24,10 +24,12 @@ describe('Busca de mercado no Cockpit',()=>{
     const j=call({action:'claim'}) as {id:string;lease:string;searchUrl:string};
     expect(j).toMatchObject({id:request.id,searchUrl:'https://lista.mercadolivre.com.br/capacete-norisk'});
     const rival=own.replace('5500001234','5500001235');
-    const candidate={url:rival,title:'Capacete Norisk Razor',position:2,soldLabel:null,sponsored:null,detail:null};
-    const completed={action:'finish',id:j.id,lease:j.lease,result:{observed:4,candidates:[candidate],own:null}};
+    const candidate={url:rival,title:'Capacete Razor',position:2,soldLabel:null,sponsored:null,detail:{url:rival,title:'Capacete Razor',brand:'Norisk',description:null,words:null,photos:null,clip:null,fields:[],photoHints:[],seller:null,soldBadge:null}};
+    const completed={action:'finish',id:j.id,lease:j.lease,result:{observed:4,brandMismatch:1,brandUnverified:0,candidates:[candidate],own:null}};
     expect(()=>call(completed,'b')).toThrow('Reserva');
     expect(()=>call({...completed,result:{...completed.result,candidates:[candidate,candidate]}})).toThrow('Vínculo');
+    expect(()=>call({...completed,result:{...completed.result,candidates:[{...candidate,title:'Capacete Norisk',detail:{...candidate.detail,brand:'LS2'}}]}})).toThrow('marca solicitada');
+    expect(()=>call({...completed,result:{...completed.result,candidates:[{...candidate,detail:{...candidate.detail,brand:null}}]}})).toThrow('marca solicitada');
     expect(call(completed)).toEqual({status:'completed'});
     expect(call({action:'latest'})).toMatchObject({brand:'Norisk',ownUrl:own,status:'completed',result:{candidates:[candidate],own:null}});
     expect(()=>call(completed)).toThrow('Reserva');

@@ -2270,20 +2270,31 @@ function collectCockpitBenchmarkDetail(){
    ['conteúdo da caixa',/acompanha|inclui|conteúdo da (caixa|embalagem)/i],['compatibilidade',/compatível|pinlock/i],
    ['material',/\bABS\b|policarbonato|fibra/i],['garantia',/garantia/i],['peso',/\b\d+(?:[,.]\d+)?\s*(kg|gramas|g)\b/i],
    ['fecho',/fecho|micrométrico/i],['tamanho',/tamanhos?|numeração/i]].filter(([,p])=>p.test(desc)).map(([n])=>n);
+ const attributes=[...document.querySelectorAll('.ui-pdp-specs tr,.ui-pdp-container__row--specs tr,#highlighted_specs_attrs tr, .ui-pdp-highlighted-specs tr,#root-app table tr')].filter(visible);
+ const values=[...new Set(attributes.flatMap(row=>{
+   const cells=[...row.querySelectorAll('th,td')].map(text);
+   return cells.length===2&&/^marca:?$/i.test(cells[0])&&cells[1]?[cells[1]]:[];
+ }))];
+ const brand=values.length===1?values[0].slice(0,100):null;
  const seller=text(document.querySelector('.ui-pdp-seller-summary__link,.ui-pdp-seller__link-trigger,.ui-pdp-seller__header__title a'));
  const badge=text(document.querySelector('.ui-pdp-subtitle'));
  const sold=badge.split('|').map(x=>x.trim()).find(t=>/^(?:\+|mais de\s+)?\s*\d[\d.,]*(?:\s*mil)?\s+vendid[oa]s?(?:\s+no mês passado)?$/i.test(t));
  return {title:title.slice(0,500),description:desc.slice(0,4500)||null,words:desc?desc.split(/\s+/).length:null,
-  photos:pictures,clip:clip?'observed':null,fields,photoHints,seller:seller.slice(0,180)||null,soldBadge:sold?.slice(0,100)||null};
+  photos:pictures,clip:clip?'observed':null,fields,photoHints,brand,seller:seller.slice(0,180)||null,soldBadge:sold?.slice(0,100)||null};
 }
 function chooseCockpitBenchmarkCandidates(cards,product,brand,ownUrl){
  const words=s=>String(s).toLowerCase().normalize('NFD').replace(/\p{M}/gu,'').match(/[a-z0-9]+/g)||[];
- const brands=words(brand), terms=words(product).filter(w=>w.length>2);
+ const brands=words(brand), stop=new Set(['para','com','sem','por','das','dos','uma','modelo','original','tamanho']);
+ const terms=[...new Set(words(product).filter(w=>w.length>2&&!brands.includes(w)&&!stop.has(w)))];
+ const head=terms[0];
  const all=cards.filter(c=>{
    if(!/^https:\/\/(www|produto)\.mercadolivre\.com\.br\//.test(c.url)||c.url.split('?')[0]===ownUrl?.split('?')[0])return false;
    const tokens=words(c.title), title=tokens.join(' ');
    const accessor=/^(viseira|forracao|pelicula|kit\s+(de\s+)?adesivo|bochecheira|peca)\b/.test(title);
-   return brands.length&&brands.every(w=>tokens.includes(w))&&terms.every(w=>tokens.includes(w))&&!(accessor&&terms.includes('capacete'));
+   // Do not require the brand in the title: the product-detail attribute is the gate.
+   // Search is sent with the entire reference title; the card check admits typical wording differences.
+   return brands.length&&(!head||tokens.includes(head)||tokens.includes(head.replace(/s$/,''))||tokens.includes(head+'s'))&&
+     (terms.length<3||terms.filter(w=>tokens.includes(w)).length>=2)&&!(accessor&&terms.includes('capacete'));
  }).slice(0,20);
  const group=c=>[c.url.includes('produto.mercadolivre')?'anúncio':'catálogo',/no mês passado$/i.test(c.soldEvidence??'')?'mês passado':'sem período'].join('|');
  const groups=new Map();
@@ -2323,14 +2334,17 @@ async function cockpitBenchmarkTick(){
    job=claim.result;
    const scan=await visit(job.searchUrl,collectPublicCompetitorCards);
    if(scan?.marketplace!=='mercado_livre'||!scan.candidates?.length)throw Error('A busca não exibiu cartões públicos reconhecidos. Confira o navegador e tente novamente.');
-   const candidates=[];
+   const candidates=[];let brandMismatch=0,brandUnverified=0;
+   const brandKey=x=>x.normalize('NFD').replace(/\p{M}+/gu,'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
    for(const c of chooseCockpitBenchmarkCandidates(scan.candidates,job.product,job.brand,job.ownUrl)){
      const d=await visit(c.url,collectCockpitBenchmarkDetail).catch(()=>null);
-     candidates.push({url:c.url,title:c.title,position:c.observedOrder,sponsored:c.sponsored,soldLabel:c.soldEvidence,detail:d?{url:c.url,...d}:null});
+     if(!d?.brand){brandUnverified++;continue;}
+     if(brandKey(d.brand)!==brandKey(job.brand)){brandMismatch++;continue;}
+     candidates.push({url:c.url,title:c.title,position:c.observedOrder,sponsored:c.sponsored,soldLabel:c.soldEvidence,detail:{url:c.url,...d}});
    }
    const own=job.ownUrl?await visit(job.ownUrl,collectCockpitBenchmarkDetail).catch(()=>null):null;
    await callService('competitor.cockpitBenchmark',{action:'finish',id:job.id,lease:job.lease,
-     result:{observed:scan.candidates.length,candidates,own:own?{url:job.ownUrl,...own}:null}});
+     result:{observed:scan.candidates.length,brandMismatch,brandUnverified,candidates,own:own?{url:job.ownUrl,...own}:null}});
  }catch(e){
    if(job)await callService('competitor.cockpitBenchmark',{action:'finish',id:job.id,lease:job.lease,error:String(e?.message||e).slice(0,300)}).catch(()=>{});
  }finally{cockpitBenchmarkBusy=false;}
