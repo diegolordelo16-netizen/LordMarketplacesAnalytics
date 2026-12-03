@@ -407,6 +407,8 @@ async function callHttp(method, payload, timeoutMs=8000) {
 
 /** Chama o serviço local com fallback automático. */
 async function callService(method, payload) {
+  // Bounded official check uses one local transport, not duplicate native retries.
+  if(method==='capture.ingest'&&payload?.directorEvidence)return callHttp(method,payload,25000);
   let result;
   try {
     result=await callNative(method,payload);

@@ -20,6 +20,7 @@ export const directorPolicySchema=z.object({
  enabled:z.boolean(),
  automatic:z.boolean().default(false),
  collectEvidence:z.boolean().default(false),
+ officialApiEvidence:z.boolean().optional(),
  objectives:z.array(directorObjectiveSchema).max(DIRECTOR_GOALS.length).refine(v=>new Set(v.map(o=>o.goal)).size===v.length,'objetivos duplicados'),
  maxSpecialists:z.number().int().min(1).max(14)
 }).strict().refine(v=>!v.enabled||v.objectives.length>0,'selecione objetivos antes de ativar');

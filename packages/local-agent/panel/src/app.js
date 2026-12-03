@@ -1105,6 +1105,7 @@ function directorMarkup(config,plans,allowed){
    <div class="form-grid">${directorGoals.map(([goal,label])=>{const item=cfg.objectives.find(x=>x.goal===goal);return '<div><label><input type="checkbox" data-director-goal="'+goal+'" '+(item?'checked':'')+'> '+label+'</label><label>Peso '+label+' <input type="number" min="1" max="100" data-director-weight="'+goal+'" value="'+(item?.weight??50)+'"></label></div>';}).join('')}</div>
    <label><input type="checkbox" id="director-automatic" ${cfg.automatic?'checked':''}> Permitir análise automática local</label>
    <label><input type="checkbox" id="director-collect" ${cfg.collectEvidence?'checked':''}> Coletar evidências faltantes em rotas já confirmadas (extensão autorizada)</label>
+   <label><input type="checkbox" id="director-official-api" ${cfg.officialApiEvidence?'checked':''}> Conferir campos também na API oficial vinculada (somente leitura; sujeito a cotas; sem IA externa)</label>
    <label>Máximo de especialistas <input type="number" id="director-max" min="1" max="14" value="${cfg.maxSpecialists}"></label>
    <div class="actions"><button type="button" class="btn primary" data-act="director-save">Salvar política</button></div>
    <div class="form-row"><label>IDs internos de anúncios (até 10, separados por vírgula)<input id="director-listings"></label><label>Janela em dias<input type="number" id="director-days" min="1" max="365" value="30"></label><label><input type="checkbox" id="director-plan-automatic" ${cfg.automatic?'':'disabled'}> Agendar etapas automaticamente</label><button type="button" class="btn" data-act="director-create" ${cfg.enabled&&config.revision?'':'disabled'}>Criar plano</button></div>
@@ -4052,7 +4053,7 @@ const ACTIONS = {
   'director-save': async()=>{
     const accountId=directorAccount(),expectedRevision=$('#director-config').dataset.revision||null;
     const objectives=[...document.querySelectorAll('[data-director-goal]:checked')].map(el=>({goal:el.dataset.directorGoal,weight:Number(document.querySelector('[data-director-weight="'+el.dataset.directorGoal+'"]').value)}));
-    await run(()=>api('director.policy.set',{accountId,expectedRevision,policy:{enabled:$('#director-enabled').checked,automatic:$('#director-automatic').checked,collectEvidence:$('#director-collect').checked,objectives,maxSpecialists:Number($('#director-max').value)},confirmed:true}),'Política salva.');
+    await run(()=>api('director.policy.set',{accountId,expectedRevision,policy:{enabled:$('#director-enabled').checked,automatic:$('#director-automatic').checked,collectEvidence:$('#director-collect').checked,officialApiEvidence:$('#director-official-api').checked,objectives,maxSpecialists:Number($('#director-max').value)},confirmed:true}),'Política salva.');
     renderView();
   },
   'director-create':async()=>{

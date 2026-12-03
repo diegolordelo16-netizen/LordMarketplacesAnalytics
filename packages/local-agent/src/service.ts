@@ -1,5 +1,5 @@
 import { captureIdentity } from './capture/receipt';
-import {directorScopeSchema,directorSetSchema,directorCreateSchema,directorPlanSchema,directorStepSchema,getDirectorPolicy,setDirectorPolicy,createDirectorPlan,listDirectorPlans,getDirectorPlan,executeDirectorStep,cancelDirectorPlan,directorDue,pauseDirectorDue} from './ai/director-plans';
+import {directorScopeSchema,directorSetSchema,directorCreateSchema,directorPlanSchema,directorStepSchema,getDirectorPolicy,readDirectorPolicy,setDirectorPolicy,createDirectorPlan,listDirectorPlans,getDirectorPlan,executeDirectorStep,cancelDirectorPlan,directorDue,pauseDirectorDue} from './ai/director-plans';
 /**
  * Serviço local: registro de métodos IPC, autenticação/perfis, auditoria e ciclo de vida.
  * Exposto por Named Pipe no Windows (host nativo) e por HTTP local no painel do desktop.
@@ -11,6 +11,7 @@ import { googleReadTarget } from './connectors/google';
 import { parseTrendsCsv } from './connectors/trends';
 import { supportedId, providers, validateConfig, validateSecrets, boundedRequest, refreshAccess, readReport, verifyMarketplace, ProviderError, windowDays, type Secrets, type RequestFn } from './connectors/sync';
 import { seoResearchInput } from './connectors/openseo';
+import {readOfficialListingEvidence,type OfficialConnector,type OfficialCheck} from './connectors/director-official';
 import { ExternalSeoWorkspace, correlateSeoListings } from './competitive/external-seo';
 import { customerInsights, compareCatalogText } from './competitive/customer-insights';
 import { recordContent, contentComparison } from './competitive/content-evidence';
@@ -31,6 +32,7 @@ import {
   type IpcRequest,
   type IpcResponse,
   type Permission,
+  type CaptureIngest,
   type ListingPeriodInput,
 } from '@mi/shared';
 import type { LocalDatabase } from './db/database';
@@ -1673,8 +1675,80 @@ export class LocalService {
       return { ok: true };
     });
 
-    this.register('capture.ingest', (payload, auth) => {
-      if ((payload as { captureKey?: unknown } | null)?.captureKey !== undefined) captureIngestSchema.parse(payload);
+    // Read official data before the SQLite transaction; no asynchronous writes inside it.
+    const officialInFlight=new Set<string>();
+    const readDirectorOfficial=async(data:CaptureIngest,auth:AuthContext|null):Promise<OfficialCheck|undefined>=>{
+      const p=data.directorEvidence;
+      if(!p||!data.captureKey||!auth||auth.technicalExecutor||auth.sessionActive?.()!==true)return;
+      const row=collectionById(db,p.jobId);
+      if(!row||row.status!=='CLAIMED'||row.account_id!==data.accountId||row.url!==data.url||!row.claimed_at||!directorCollectionAllowed(row,auth)||captureKeyFor(row,data.pageKind,data.filterSignature??'')!==data.captureKey)return;
+      if(!readDirectorPolicy(db,auth.userId,data.accountId).policy.officialApiEvidence)return;
+      if(db.row('SELECT 1 FROM capture_receipts WHERE account_id=? AND method=? AND capture_key=?',data.accountId,'capture.ingest',data.captureKey))return;
+      if(officialInFlight.has(row.id))throw Error('conciliação oficial em execução; aguarde o recibo');
+      const unavailable=(reason:string):OfficialCheck=>({state:'UNAVAILABLE',reason});
+      const rejected=(reason:string,scopeInvalid=false):OfficialCheck=>({state:'INCONCLUSIVE',reason,scopeInvalid});
+      if(!this.permitted(auth,'manage_connectors'))return unavailable('CONNECTOR_PERMISSION_MISSING');
+      const id=({mercado_livre:'mercado_livre_official_api',shopee:'shopee_official_api',amazon:'amazon_sp_api'} as Record<string,OfficialConnector>)[data.marketplace];
+      if(!id)return unavailable('CONNECTOR_UNSUPPORTED');
+      const cfgRow=db.row<{public_config_json:string;secret_namespace:string;updated_at:string;status:string;enabled:number}>('SELECT c.*,COALESCE(s.enabled,0) enabled FROM connector_runtime_config c LEFT JOIN connector_states s ON s.connector_id=c.connector_id WHERE c.connector_id=?',id);
+      if(!cfgRow||!cfgRow.enabled||cfgRow.status!=='CONECTADO')return unavailable('CONNECTOR_NOT_ENABLED');
+      const config=validateConfig(id,JSON.parse(cfgRow.public_config_json));
+      if(config.accountId!==data.accountId)return unavailable('CONNECTOR_BOUND_TO_OTHER_ACCOUNT');
+      const seller=db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?','seller_identity:'+data.accountId);
+      const officialSellerId=seller?parseJsonObject(seller.value_json).officialSellerId:null;
+      if(typeof officialSellerId!=='string'||!officialSellerId)return unavailable('SELLER_ID_NOT_OBSERVED');
+      if((id==='shopee_official_api'?config.shopId:config.sellerId)!==officialSellerId)return rejected('IDENTIDADE_DIVERGENTE',true);
+      const listing=collectionAnalysisInput(db,row);
+      const target=db.row<{external_id:string;sku_code:string|null}>('SELECT l.external_id,s.sku_code FROM listings l LEFT JOIN skus s ON s.id=l.sku_id AND s.account_id=l.account_id WHERE l.account_id=? AND l.id=?',data.accountId,listing.listingId);
+      if(!target)return rejected('LISTING_UNAVAILABLE',true);
+      const primary=data.listings.filter(x=>x.listingId===target.external_id),dom=p.rows.filter(x=>x.listingId===target.external_id);
+      if(data.sourceClass!=='A_PRIMARY_UI'||data.pageKind!=='seller_listings'||primary.length!==1||dom.length!==1||(primary[0]!.sku?.trim()||null)!==dom[0]!.sku||(target.sku_code!==null&&dom[0]!.sku!==target.sku_code)||p.accountId!==data.accountId||p.url!==data.url||p.filterSignature!==data.filterSignature||data.evidence?.filtersAndPeriod!==data.filterSignature||observedWindow(data.evidence??{})?.days!==listing.days)return rejected('DOM_SCOPE_UNVERIFIED',true);
+      if(!['price','originalPrice','stockAvailable'].some(k=>Object.hasOwn(primary[0]!,k)))return unavailable('NO_SUPPORTED_PRIMARY_FIELD');
+      const captured=Date.parse(data.collectedAt),seen=Date.parse(p.observedAt),claim=Date.parse(row.claimed_at),deadline=captured+10000;
+      if(!Number.isFinite(captured)||!Number.isFinite(seen)||!Number.isFinite(claim)||captured<claim||seen<claim||captured>Date.now()+1000||seen>Date.now()+1000||Math.abs(seen-captured)>10000||Date.now()>=deadline||Date.parse(data.referenceAt)!==captured)return rejected('OFFICIAL_TIME_WINDOW_EXPIRED');
+      if(this.connectorBusy.has(id))return unavailable('CONNECTOR_BUSY');
+      const keys=['accessToken','refreshToken','clientId','clientSecret','partnerKey'] as const;
+      const secrets:Secrets=Object.fromEntries(keys.flatMap(k=>{const v=this.deps.secrets.get(cfgRow.secret_namespace+k);return v?[[k,v]]:[];}));
+      if(!secrets.accessToken)return unavailable('ACCESS_TOKEN_UNAVAILABLE');
+      const allowed=()=>{
+        const fresh=collectionById(db,row.id);
+        return auth.sessionActive?.()===true&&!!fresh&&fresh.status==='CLAIMED'&&directorCollectionAllowed(fresh,auth)&&this.permitted(auth,'manage_connectors')&&readDirectorPolicy(db,auth.userId,data.accountId).policy.officialApiEvidence===true&&!!db.row("SELECT c.connector_id FROM connector_runtime_config c JOIN connector_states s ON s.connector_id=c.connector_id AND s.enabled=1 WHERE c.connector_id=? AND c.updated_at=? AND c.public_config_json=? AND c.status='CONECTADO'",id,cfgRow.updated_at,cfgRow.public_config_json)&&keys.every(k=>this.deps.secrets.get(cfgRow.secret_namespace+k)===(secrets[k]??null))&&db.row<{value_json:string}>('SELECT value_json FROM settings WHERE key=?','seller_identity:'+data.accountId)?.value_json===seller?.value_json;
+      };
+      this.connectorBusy.add(id);officialInFlight.add(row.id);
+      try{
+        if(!allowed())return rejected('AUTHORIZATION_REVOKED',true);
+        const reserved=db.transaction(()=>{
+          if(db.row("SELECT 1 FROM audit_log WHERE action='DIRECTOR_OFFICIAL_ATTEMPT' AND entity_id=?",row.id))return false;
+          this.audit(auth,'DIRECTOR_OFFICIAL_ATTEMPT','director_collection',row.id,'STARTED',undefined,{accountId:data.accountId,connector:id,captureKey:data.captureKey});
+          return true;
+        });
+        if(!reserved)return rejected('OFFICIAL_ATTEMPT_ALREADY_RESERVED');
+        let requests=0;
+        const request:RequestFn=async(url,init)=>{
+          if(!allowed())throw new ProviderError('AUTHORIZATION_REVOKED');
+          const remaining=deadline-Date.now();
+          if(remaining<=0)throw new ProviderError('OFFICIAL_TIME_WINDOW_EXPIRED');
+          db.transaction(()=>{
+            const cutoff=new Date(Date.now()-86400000).toISOString();
+            if((db.row<{n:number}>('SELECT COUNT(*) n FROM connector_request_log WHERE connector_id=? AND requested_at>=?',id,cutoff)?.n??0)>=30||requests>=3)throw new ProviderError('LIMITE_LOCAL');
+            db.db.prepare('INSERT INTO connector_request_log(id,connector_id,requested_at,operation) VALUES(?,?,?,?)').run(randomUUID(),id,nowIso(),'DIRECTOR_READ');
+          });
+          requests++;
+          return boundedRequest(url,{...init,signal:AbortSignal.timeout(remaining)});
+        };
+        const evidence=await readOfficialListingEvidence(id,config,secrets,{accountId:data.accountId,officialSellerId,listingId:target.external_id,sku:dom[0]!.sku},request);
+        if(!allowed())return rejected('AUTHORIZATION_REVOKED',true);
+        if(Date.now()>deadline)return rejected('OFFICIAL_TIME_WINDOW_EXPIRED');
+        return {state:'OBSERVED',evidence};
+      }catch(error){
+        const reason=error instanceof ProviderError?error.status:'OFFICIAL_READ_FAILED';
+        return rejected(reason,['IDENTIDADE_DIVERGENTE','AUTHORIZATION_REVOKED','HTTP_401','HTTP_403'].includes(reason));
+      }finally{this.connectorBusy.delete(id);officialInFlight.delete(row.id);}
+    };
+    this.register('capture.ingest', async(payload, auth) => {
+      const parsed=captureIngestSchema.safeParse(payload);
+      if((payload as {captureKey?:unknown}|null)?.captureKey!==undefined&&!parsed.success)captureIngestSchema.parse(payload);
+      const official=parsed.success?await readDirectorOfficial(parsed.data,auth):undefined;
       return captureOnce('capture.ingest', payload, () => {
       const input=captureIngestSchema.safeParse(payload);
       if(input.success){
@@ -1686,14 +1760,14 @@ export class LocalService {
           const request=collectionAnalysisInput(db,director);
           const target=db.row<{external_id:string;sku_code:string|null}>('SELECT l.external_id,s.sku_code FROM listings l LEFT JOIN skus s ON s.id=l.sku_id AND s.account_id=l.account_id WHERE l.account_id=? AND l.id=?',data.accountId,request.listingId);
           if(!target)throw Error('anúncio Director inexistente');
-          const result=crossCheckDirectorCapture(data,{jobId:director.id,accountId:director.account_id,listingId:target.external_id,sku:target.sku_code,claimedAt:director.claimed_at,windowValid:observedWindow(data.evidence??{})?.days===request.days});
+          const result=crossCheckDirectorCapture(data,{jobId:director.id,accountId:director.account_id,listingId:target.external_id,sku:target.sku_code,claimedAt:director.claimed_at,windowValid:observedWindow(data.evidence??{})?.days===request.days},Date.now(),official);
           this.audit(auth,'DIRECTOR_FIELD_CROSSCHECK','director_collection',director.id,result.listing?'OK':'INCONCLUSIVE',result.report.reason,{accountId:data.accountId,...result.report});
           const p=data.directorEvidence,scope=p?.layoutHash?{userId:auth.userId,accountId:data.accountId,origin:new URL(data.url).origin,layoutHash:p.layoutHash}:null;
           // A failed fresh check cannot strengthen a remembered rule.
           if(scope&&p?.usedLearnedRule&&(!result.listing||Object.keys(result.report.inconclusive).length))invalidateDirectorReader(db,scope);
           if(!result.listing)return {ok:true,listingsIngested:0,accountSnapshotsIngested:0,detailRowsIngested:0,chartPointsIngested:0,errors:[],directorStatus:'INCONCLUSIVE',directorReason:result.report.reason};
           const verified=capture.ingest({...data,method:'director_structured_crosscheck',listings:[result.listing],details:[],chartPoints:[],accountMetrics:undefined,evidence:{...data.evidence,directorCrossCheck:JSON.stringify(result.report)}});
-          if(verified.ok&&verified.listingsIngested>0&&scope&&p&&p.readerProfile!=='BASELINE_DOM'&&visionPolicy(data.accountId).enabled&&Object.keys(result.report.inconclusive).length===0){
+          if(verified.ok&&verified.listingsIngested>0&&scope&&p&&p.readerProfile!=='BASELINE_DOM'&&visionPolicy(data.accountId).enabled&&Object.keys(result.report.inconclusive).length===0&&result.report.officialFields.every(field=>Object.hasOwn(p.rows.find(r=>r.listingId===target.external_id)?.fields??{},field))){
             saveDirectorReader(db,scope,{profile:p.readerProfile,fields:result.report.confirmed,captureKey:data.captureKey,listingId:target.external_id,observedAt:p.observedAt});
             this.audit(auth,'DIRECTOR_READER_VERIFIED','director_collection',director.id,'OK',undefined,{accountId:data.accountId,profile:p.readerProfile,layoutHash:p.layoutHash,fields:result.report.confirmed,usedLearnedRule:p.usedLearnedRule,captureKey:data.captureKey});
           }
@@ -6353,7 +6427,7 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
       return auth;
     };
     this.register('director.policy.get',(payload,auth)=>getDirectorPolicy(db,directorActor(auth),directorScopeSchema.parse(payload).accountId));
-    this.register('director.policy.set',(payload,auth)=>setDirectorPolicy(db,directorActor(auth),directorSetSchema.parse(payload)));
+    this.register('director.policy.set',(payload,auth)=>{const actor=directorActor(auth),i=directorSetSchema.parse(payload);if(i.policy.officialApiEvidence&&!this.permitted(actor,'manage_connectors'))throw Error('permissão de conectores necessária para leitura oficial');return setDirectorPolicy(db,actor,i);});
     this.register('director.plan.create',(payload,auth)=>createDirectorPlan(db,directorActor(auth),directorCreateSchema.parse(payload)));
     this.register('director.plan.list',(payload,auth)=>listDirectorPlans(db,directorActor(auth),directorScopeSchema.parse(payload).accountId));
     this.register('director.plan.get',(payload,auth)=>getDirectorPlan(db,directorActor(auth),directorPlanSchema.parse(payload)));

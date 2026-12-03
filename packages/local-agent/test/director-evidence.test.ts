@@ -24,3 +24,15 @@ describe('Director field-level evidence',()=>{
   expect(captureIngestSchema.safeParse({...sample(),directorEvidence:{...sample().directorEvidence,source:'QWEN'}}).success).toBe(false);
  });
 });
+
+it('official price never overrides conflicting DOM, wrong SKU or stale observations',()=>{
+ const data=sample();
+ const evidence={connector:'mercado_livre_official_api' as const,accountId,listingId,sku:'SKU-1',observedAt:at,fields:{price:{value:99,unit:'BRL' as const}}};
+ const conflict=crossCheckDirectorCapture(data,target,now,{state:'OBSERVED',evidence});
+ expect(conflict.listing).toBeNull();expect(conflict.report.inconclusive.price).toBe('OFFICIAL_VALUE_DIVERGENCE');
+ const ok=crossCheckDirectorCapture(data,target,now,{state:'OBSERVED',evidence:{...evidence,fields:{price:{value:100,unit:'BRL'}}}});
+ expect(ok.report.officialFields).toEqual(['price']);
+ expect(crossCheckDirectorCapture(data,target,now,{state:'OBSERVED',evidence:{...evidence,sku:'wrong'}}).report.reason).toBe('OFFICIAL_SCOPE_MISMATCH');
+ expect(crossCheckDirectorCapture(data,target,now,{state:'OBSERVED',evidence:{...evidence,observedAt:new Date(now-20000).toISOString()}}).report.reason).toBe('OFFICIAL_CAPTURE_TIME_MISMATCH');
+ expect(crossCheckDirectorCapture(data,target,now,{state:'INCONCLUSIVE',reason:'HTTP_401',scopeInvalid:true}).listing).toBeNull();
+});

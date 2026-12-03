@@ -1,6 +1,7 @@
 import type {CaptureIngest} from '@mi/shared';
 import type {LocalDatabase} from '../db/database';
 import {z} from 'zod';
+import type {OfficialCheck,OfficialField} from '../connectors/director-official';
 type Unit='BRL'|'COUNT'|'PERCENT'|'DAYS'|'BRL_CENTS'|'RATING';
 const units:Record<string,Unit>={
  price:'BRL',originalPrice:'BRL',stockAvailable:'COUNT',visits:'COUNT',orders:'COUNT',units:'COUNT',gmv:'BRL',netRevenue:'BRL',commission:'BRL',fixedFee:'BRL',shippingFee:'BRL',shippingCents:'BRL_CENTS',tax:'BRL',marketplaceFee:'BRL',promotionDiscountPct:'PERCENT',conversionRatePct:'PERCENT',adConversionRatePct:'PERCENT',organicClicks:'COUNT',totalImpressions:'COUNT',checkoutStarts:'COUNT',organicImpressions:'COUNT',paidImpressions:'COUNT',adSpend:'BRL',adClicks:'COUNT',adAttributedRevenue:'BRL',adAttributedOrders:'COUNT',addToCart:'COUNT',favorites:'COUNT',questionsAnswered:'COUNT',discounts:'BRL',cancellations:'COUNT',cancellationValue:'BRL',newCustomers:'COUNT',returningCustomers:'COUNT',returnsCount:'COUNT',returnsValue:'BRL',questionsPending:'COUNT',reviewRating:'RATING',reviewCount:'COUNT',deliveryDaysMin:'DAYS',deliveryDaysMax:'DAYS'
@@ -13,8 +14,8 @@ const valid=(value:unknown,unit:Unit):value is number=>{
  if(unit==='PERCENT')return value<=100;
  return value<=5;
 };
-export function crossCheckDirectorCapture(data:CaptureIngest,target:Target,now=Date.now()){
- const result={version:1,source:'STRUCTURED_DOM' as const,listingId:target.listingId,sku:target.sku,confirmed:[] as string[],inconclusive:{} as Record<string,string>,reason:'',readerProfile:data.directorEvidence?.readerProfile??'BASELINE_DOM',layoutHash:data.directorEvidence?.layoutHash??null,observedAt:data.directorEvidence?.observedAt??null,usedLearnedRule:data.directorEvidence?.usedLearnedRule===true};
+export function crossCheckDirectorCapture(data:CaptureIngest,target:Target,now=Date.now(),official?:OfficialCheck){
+ const result={version:1,source:'STRUCTURED_DOM' as const,listingId:target.listingId,sku:target.sku,confirmed:[] as string[],inconclusive:{} as Record<string,string>,reason:'',readerProfile:data.directorEvidence?.readerProfile??'BASELINE_DOM',layoutHash:data.directorEvidence?.layoutHash??null,observedAt:data.directorEvidence?.observedAt??null,usedLearnedRule:data.directorEvidence?.usedLearnedRule===true,officialApi:official?.state??'DISABLED',officialReason:official&&official.state!=='OBSERVED'?official.reason:null,officialFields:[] as string[],officialConnector:official?.state==='OBSERVED'?official.evidence.connector:null};
  const deny=(reason:string)=>({listing:null,report:{...result,reason}});
  const p=data.directorEvidence;
  if(!p)return deny('MISSING_INDEPENDENT_EVIDENCE');
@@ -27,17 +28,25 @@ export function crossCheckDirectorCapture(data:CaptureIngest,target:Target,now=D
  const a=primary[0]!,b=secondary[0]!,sku=a.sku?.trim()||null;
  if(sku!==b.sku||(target.sku!==null&&sku!==target.sku))return deny('SKU_MISMATCH');
  result.sku=sku;
+ const api=official?.state==='OBSERVED'?official.evidence:null;
+ if(official?.state==='INCONCLUSIVE'&&official.scopeInvalid)return deny('OFFICIAL_SCOPE_INCONCLUSIVE');
+ if(api&&(api.accountId!==target.accountId||api.listingId!==target.listingId||api.sku!==sku))return deny('OFFICIAL_SCOPE_MISMATCH');
+ const apiAt=api?Date.parse(api.observedAt):NaN;
+ if(api&&(!Number.isFinite(apiAt)||apiAt<claim||apiAt>now+1000||Math.abs(at-apiAt)>10000))return deny('OFFICIAL_CAPTURE_TIME_MISMATCH');
  const listing:CaptureIngest['listings'][number]={listingId:target.listingId,...(sku?{sku}:{})};
  const out=listing as Record<string,unknown>;
  for(const [field,value] of Object.entries(a)){
   if(['listingId','sku','title','funnelEvidence'].includes(field)||value===undefined)continue;
   const unit=Object.hasOwn(units,field)?units[field]:undefined;
   const observed=Object.hasOwn(b.fields,field)?b.fields[field]:undefined;
-  if(!unit||!observed){result.inconclusive[field]='NO_INDEPENDENT_CONFIRMATION';continue;}
-  if(observed.unit!==unit){result.inconclusive[field]='UNIT_MISMATCH';continue;}
-  if(!valid(value,unit)||!valid(observed.value,unit)){result.inconclusive[field]='INVALID_VALUE';continue;}
-  if(value!==observed.value){result.inconclusive[field]='VALUE_DIVERGENCE';continue;}
-  out[field]=value;result.confirmed.push(field);
+  const apiValue=api&&Object.hasOwn(api.fields,field)?api.fields[field as OfficialField]:undefined;
+  if(official?.state==='INCONCLUSIVE'&&['price','originalPrice','stockAvailable'].includes(field)){result.inconclusive[field]='OFFICIAL_READ_INCONCLUSIVE';continue;}
+  if(!unit||(!observed&&!apiValue)){result.inconclusive[field]='NO_INDEPENDENT_CONFIRMATION';continue;}
+  if((observed&&observed.unit!==unit)||(apiValue&&apiValue.unit!==unit)){result.inconclusive[field]='UNIT_MISMATCH';continue;}
+  if(!valid(value,unit)||(observed&&!valid(observed.value,unit))||(apiValue&&!valid(apiValue.value,unit))){result.inconclusive[field]='INVALID_VALUE';continue;}
+  if(observed&&value!==observed.value){result.inconclusive[field]='VALUE_DIVERGENCE';continue;}
+  if(apiValue&&value!==apiValue.value){result.inconclusive[field]='OFFICIAL_VALUE_DIVERGENCE';continue;}
+  out[field]=value;result.confirmed.push(field);if(apiValue)result.officialFields.push(field);
  }
  // A field only seen by the secondary reader is not accepted either.
  for(const field of Object.keys(b.fields))if(!result.confirmed.includes(field)&&!Object.hasOwn(result.inconclusive,field))result.inconclusive[field]='NO_PRIMARY_CONFIRMATION';

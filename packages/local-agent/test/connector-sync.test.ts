@@ -33,3 +33,31 @@ describe('adaptadores oficiais com respostas simuladas',()=>{
     await expect(refreshAccess('mercado_livre_official_api',cfg,s,request)).rejects.toThrow('REFRESH_RECUSADO');
   });
 });
+
+import {readOfficialListingEvidence} from '../src/connectors/director-official';
+describe('Director official listing evidence — simulated provider responses',()=>{
+ const scope={accountId:'a',officialSellerId:'123',listingId:'MLB123456789',sku:'SKU-1'};
+ const item={id:scope.listingId,seller_id:123,site_id:'MLB',status:'active',currency_id:'BRL',variations:[],attributes:[{id:'SELLER_SKU',value_name:'SKU-1'}],available_quantity:500};
+ it('ML validates seller, SKU and marketplace price, never public stock buckets',async()=>{
+  const request=vi.fn<RequestFn>().mockResolvedValueOnce({id:123,site_id:'MLB'}).mockResolvedValueOnce(item).mockResolvedValueOnce({currency_id:'BRL',amount:100,regular_amount:120});
+  const e=await readOfficialListingEvidence('mercado_livre_official_api',{accountId:'a',sellerId:'123'},{accessToken:'fixture'},scope,request);
+  expect(e.fields).toEqual({price:{value:100,unit:'BRL'},originalPrice:{value:120,unit:'BRL'}});
+  expect(request.mock.calls[2]?.[0]).toContain('/sale_price?context=channel_marketplace');
+  expect(request.mock.calls.every(c=>c[1].method===undefined||c[1].method==='GET')).toBe(true);
+  const wrong=vi.fn<RequestFn>().mockResolvedValueOnce({id:123,site_id:'MLB'}).mockResolvedValueOnce({...item,seller_id:456});
+  await expect(readOfficialListingEvidence('mercado_livre_official_api',{accountId:'a',sellerId:'123'},{accessToken:'fixture'},scope,wrong)).rejects.toThrow('IDENTIDADE_DIVERGENTE');
+ });
+ it('Shopee validates shop and nonvariant explicit fields including zero stock',async()=>{
+  const request=vi.fn<RequestFn>().mockResolvedValueOnce({shop_id:123,region:'BR'}).mockResolvedValueOnce({response:{item_list:[{item_id:900001,item_sku:'SKU-1',has_model:false,item_status:'NORMAL',price_info:[{currency:'BRL',current_price:90,original_price:100}],stock_info_v2:{summary_info:{total_available_stock:0}}}]}});
+  const e=await readOfficialListingEvidence('shopee_official_api',{accountId:'a',shopId:'123',partnerId:'321'},{accessToken:'fixture',partnerKey:'fixture'}, {...scope,listingId:'900001'},request);
+  expect(e.fields).toEqual({price:{value:90,unit:'BRL'},originalPrice:{value:100,unit:'BRL'},stockAvailable:{value:0,unit:'COUNT'}});
+  expect(request.mock.calls[1]?.[0]).toContain('item_id_list=900001');
+ });
+ it('Amazon validates seller-scoped SKU and single BRL consumer offer',async()=>{
+  const request=vi.fn<RequestFn>().mockResolvedValue({sku:'SKU-1',summaries:[{marketplaceId:'A2Q3Y263D00KWC'}],offers:[{marketplaceId:'A2Q3Y263D00KWC',offerType:'B2B',price:{currencyCode:'BRL',amount:'80.00'}},{marketplaceId:'A2Q3Y263D00KWC',offerType:'B2C',price:{currencyCode:'BRL',amount:'100.00'},audience:{value:'ALL'}}]});
+  const e=await readOfficialListingEvidence('amazon_sp_api',{accountId:'a',sellerId:'A12345'},{accessToken:'fixture'}, {...scope,officialSellerId:'A12345',listingId:'SKU:SKU-1'},request);
+  expect(e.fields).toEqual({price:{value:100,unit:'BRL'}});
+  expect(request.mock.calls[0]?.[0]).toContain('/items/A12345/SKU-1?marketplaceIds=A2Q3Y263D00KWC');
+  expect(request.mock.calls[0]?.[0]).not.toContain('fixture');
+ });
+});

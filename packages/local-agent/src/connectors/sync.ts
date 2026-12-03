@@ -52,7 +52,7 @@ export function shopeeUrl(path:string,c:Config,s:Secrets,refresh=false,now=Math.
 export type RequestFn=(url:string,init:RequestInit)=>Promise<Record<string,unknown>>;
 export async function boundedRequest(url:string,init:RequestInit={}):Promise<Record<string,unknown>>{
   let response:Response;
-  try{response=await fetch(url,{...init,redirect:'error',signal:AbortSignal.timeout(15000)});}catch{throw new ProviderError('FALHA_DE_CONEXAO');}
+  try{response=await fetch(url,{...init,redirect:'error',signal:init.signal?AbortSignal.any([init.signal,AbortSignal.timeout(15000)]):AbortSignal.timeout(15000)});}catch{throw new ProviderError('FALHA_DE_CONEXAO');}
   if(!response.ok){void response.body?.cancel().catch(()=>{});throw new ProviderError('HTTP_'+response.status);}
   const reader=response.body?.getReader();if(!reader)throw new ProviderError('RESPOSTA_INESPERADA');
   const chunks:Uint8Array[]=[];let bytes=0;
