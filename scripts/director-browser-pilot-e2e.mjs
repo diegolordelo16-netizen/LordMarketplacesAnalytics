@@ -4,9 +4,10 @@ import {mkdtempSync,mkdirSync,readFileSync,rmSync,writeFileSync,existsSync} from
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {spawn} from 'node:child_process';
+import {spawn,execFileSync} from 'node:child_process';
+import {createServer} from 'node:https';
 import {once} from 'node:events';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash,X509Certificate} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as sleep} from 'node:timers/promises';
 assert.ok(process.env.LORD_PLAYWRIGHT_MODULE);
@@ -15,7 +16,7 @@ const profile=mkdtempSync(join(tmpdir(),'director-browser-profile-')),data=mkdte
 const output=resolve(process.env.LORD_UI_ARTIFACTS||'ui-browser-artifacts');
 mkdirSync(output,{recursive:true});
 const extension=resolve('dist/extension');
-let context,child,origin,token;
+let context,child,origin,token,fixtureServer;
 async function boot(){
  const portFile=join(data,'port.txt');rmSync(portFile,{force:true});
  child=spawn(process.execPath,['dist/local-agent/main.js','--serve','--port=0','--data='+data],{env:{...process.env,MI_ADMIN_PASSWORD:'Temporary-CI-password-12345'},stdio:['ignore','pipe','pipe']});
@@ -32,21 +33,28 @@ async function ipc(method,payload){
 }
 function query(sql,...args){const db=new DatabaseSync(join(data,'marketplace-intelligence.db'),{readOnly:true});try{return db.prepare(sql).get(...args);}finally{db.close();}}
 try{
- context=await chromium.launchPersistentContext(profile,{channel:'chromium',headless:true,ignoreDefaultArgs:['--disable-extensions'],args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ const sellerOrigin='https://vendedores.mercadolivre.com.br',url=sellerOrigin+'/anuncios';
+ const external='MLB123456789';let phase='seed';const served=[];
+ const date=(n)=>new Date(Date.now()+n*86400000).toISOString().slice(0,10);
+ const keyPath=join(data,'fixture-key.pem'),certPath=join(data,'fixture-cert.pem');
+ execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=vendedores.mercadolivre.com.br','-addext','subjectAltName=DNS:vendedores.mercadolivre.com.br','-keyout',keyPath,'-out',certPath],{stdio:'ignore'});
+ const cert=readFileSync(certPath),spki=createHash('sha256').update(new X509Certificate(cert).publicKey.export({type:'spki',format:'der'})).digest('base64');
+ fixtureServer=createServer({key:readFileSync(keyPath),cert},(req,res)=>{
+  if(req.headers.host!=='vendedores.mercadolivre.com.br'||req.url!=='/anuncios'){res.writeHead(404);res.end();return;}
+
+  served.push({phase,path:req.url});
+ const dates=phase==='closed'?'<label>Início<input type="date" name="start_date" value="'+date(-30)+'"></label><label>Fim<input type="date" name="end_date" value="'+date(-1)+'"></label>':'';
+  const body=phase==='login'?'<form action="/login"><input type="password"></form>':'<header><button data-testid="user-name" '+(phase==='closed'?'hidden':'')+'>Loja Director CI</button></header>'+(phase==='closed'?'<script>setTimeout(()=>document.querySelector(\'[data-testid="user-name"]\').hidden=false,900)</script>':'')+'<main><h1>Anúncios</h1>'+dates+'<table><thead><tr><th>Publicação</th><th>Preço</th><th>Estoque</th><th>Visitas</th><th>Pedidos</th></tr></thead><tbody><tr data-item-id="'+external+'"><td><h2>Produto sintético</h2><div>#123456789</div></td><td>R$ 100,00</td><td>'+ (phase==='seed'?9:15)+'</td><td>200</td><td>10</td></tr></tbody></table></main>';
+  res.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store'});res.end('<!doctype html><html lang="pt-BR"><meta charset="UTF-8"><body>'+body+'</body></html>');
+ });
+ await new Promise((resolve,reject)=>{fixtureServer.once('error',reject);fixtureServer.listen(0,'127.0.0.1',resolve);});
+ const fixturePort=fixtureServer.address().port;
+ context=await chromium.launchPersistentContext(profile,{channel:'chromium',headless:true,ignoreDefaultArgs:['--disable-extensions'],args:['--disable-extensions-except='+extension,'--load-extension='+extension,'--no-proxy-server','--host-resolver-rules=MAP vendedores.mercadolivre.com.br 127.0.0.1:'+fixturePort+', MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1','--ignore-certificate-errors-spki-list='+spki]});
  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
  const id=new URL(worker.url()).host;writeFileSync(join(data,'extension-id.txt'),id);await boot();
  const panel=await context.newPage();await panel.goto('chrome-extension://'+id+'/panel/panel.html');
  await panel.locator('#manual-port').fill(origin.split(':').at(-1));await panel.locator('#manual-token').fill(token);await panel.locator('#manual-save').click();
  await panel.waitForFunction(()=>document.querySelector('#manual-out')?.textContent?.includes('sinal de vida confirmado'),{},{timeout:60000});
- const sellerOrigin='https://vendedores.mercadolivre.com.br',url=sellerOrigin+'/anuncios';
- const external='MLB123456789';let phase='seed';const served=[];
- const date=(n)=>new Date(Date.now()+n*86400000).toISOString().slice(0,10);
- await context.route(sellerOrigin+'/**',route=>{
-  served.push({phase,path:new URL(route.request().url()).pathname});
- const dates=phase==='closed'?'<label>Início<input type="date" name="start_date" value="'+date(-30)+'"></label><label>Fim<input type="date" name="end_date" value="'+date(-1)+'"></label>':'';
-  const body=phase==='login'?'<form action="/login"><input type="password"></form>':'<header><button data-testid="user-name" '+(phase==='closed'?'hidden':'')+'>Loja Director CI</button></header>'+(phase==='closed'?'<script>setTimeout(()=>document.querySelector(\'[data-testid="user-name"]\').hidden=false,900)</script>':'')+'<main><h1>Anúncios</h1>'+dates+'<table><thead><tr><th>Publicação</th><th>Preço</th><th>Estoque</th><th>Visitas</th><th>Pedidos</th></tr></thead><tbody><tr data-item-id="'+external+'"><td><h2>Produto sintético</h2><div>#123456789</div></td><td>R$ 100,00</td><td>'+ (phase==='seed'?9:15)+'</td><td>200</td><td>10</td></tr></tbody></table></main>';
-  return route.fulfill({status:200,contentType:'text/html',body:'<!doctype html><html lang="pt-BR"><meta charset="UTF-8"><body>'+body+'</body></html>'});
- });
  const seller=await context.newPage();await seller.goto(url);
  const info=await worker.evaluate(async url=>{const tabs=await chrome.tabs.query({url});return readCapturePageInfo(tabs[0].id);},url);
  assert.equal(info.pageKind,'seller_listings');assert.equal(info.accountHandle,'Loja Director CI');assert.ok(info.accountId);
@@ -100,6 +108,6 @@ try{
   finally{await chrome.tabs.remove(tab.id);}
  },{url,accountId});
  assert.equal(blocked.reason,'LOGIN_OR_CHALLENGE');assert.deepEqual(counts(),before);
- const report={fixture:'synthetic-seller-not-real-account',realChromium:true,realExtension:true,realServiceRestart:true,realSQLite:true,accountMatches:true,stock:15,receiptReconciled:true,replayed:true,noDuplicates:true,qwenDisabled:true,loginBlocked:true,counts:before};
+ const report={fixture:'synthetic-seller-not-real-account',realChromium:true,fixtureTransport:'loopback-https-pinned-test-certificate',realExtension:true,realServiceRestart:true,realSQLite:true,accountMatches:true,stock:15,receiptReconciled:true,replayed:true,noDuplicates:true,qwenDisabled:true,loginBlocked:true,counts:before};
  writeFileSync(join(output,'director-browser-pilot.json'),JSON.stringify(report,null,2));console.log('DIRECTOR_BROWSER_PILOT '+JSON.stringify(report));
-}finally{await context?.close();if(child?.exitCode===null){const exited=once(child,'exit');child.kill();await exited;}rmSync(profile,{recursive:true,force:true});rmSync(data,{recursive:true,force:true});}
+}finally{await context?.close();if(fixtureServer)await new Promise(resolve=>fixtureServer.close(resolve));if(child?.exitCode===null){const exited=once(child,'exit');child.kill();await exited;}rmSync(profile,{recursive:true,force:true});rmSync(data,{recursive:true,force:true});}
