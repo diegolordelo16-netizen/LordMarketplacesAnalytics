@@ -371,6 +371,103 @@ const COCKPIT_ALIASES = {
   tasks:'fila jobs execucoes tarefas', listings:'anuncio produto captura sku', compare:'comparacao lojas periodos',
 };
 
+const cockpitBenchmarkLoads=new WeakMap();
+async function watchCockpitBenchmark(host,expectedId=null){
+ if(!host)return;
+ const mark={};cockpitBenchmarkLoads.set(host,mark);
+ const active=()=>host.isConnected&&state.view==='exec'&&cockpitBenchmarkLoads.get(host)===mark;
+ let shown='',session=state.token;
+ for(let attempt=0;attempt<90&&active();attempt++){
+   let result;
+   try{result=await api('competitor.cockpitBenchmark',{action:'latest'});}
+   catch{if(active())host.textContent='Não consegui consultar a pesquisa. Use Ver resultado para tentar de novo.';return;}
+   if(!active()||(session&&session!==state.token)||(expectedId&&result?.id!==expectedId))return;
+   session=state.token;
+   const stateKey=(result?.id||'')+'|'+(result?.status||'');
+   if(shown!==stateKey){host.innerHTML=cockpitBenchmarkMarkup(result);shown=stateKey;}
+   if(!['queued','running'].includes(result?.status))return;
+   await new Promise(resolve=>setTimeout(resolve,4000));
+ }
+ if(active())host.insertAdjacentHTML('beforeend','<p class="muted">Aguardando a extensão. Você pode sair desta tela e voltar para consultar a última pesquisa.</p>');
+}
+function readCockpitBenchmarkQuery(raw,selectedBrand=''){
+ const normalized=s=>String(s||'').normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+ const split=raw.trim().match(/^(.+?)(?:\s*[|;,]\s*|\s+)marca\s*:\s*([^|;,]+)\s*$/i);
+ const explicit=split?.[2]?.trim()||'',title=(split?.[1]||raw).trim(),typed=selectedBrand.trim();
+ if(typed&&explicit&&normalized(typed)!==normalized(explicit))throw Error('Duas marcas diferentes foram informadas. Deixe só a marca que quer pesquisar.');
+ const words=' '+normalized(title)+' ';
+ const known=['Norisk','Race Tech','LS2','Peels','Axxis','AGV','HJC','Bell','Shoei','Arai','Nolan'];
+ const matches=known.filter(x=>words.includes(' '+normalized(x)+' '));
+ const brand=typed||explicit||(matches.length===1?matches[0]:'');
+ if(!brand)throw Error('Não consegui identificar uma única marca. Escreva “| marca: Norisk” no fim ou preencha o campo Marca.');
+ if(title.length<2||title.length>100||brand.length<2||brand.length>80)throw Error('Use um título de 2 a 100 caracteres e uma marca de 2 a 80.');
+ return {product:title,brand};
+}
+function cockpitBenchmarkMarkup(r){
+ if(!r)return '<p class="muted">Comece por produto e marca. O link do seu anúncio é opcional.</p>';
+ if(r.status==='queued'||r.status==='running')return '<p role="status">'+(r.brand?'Marca solicitada: <strong>'+esc(r.brand)+'</strong>. ':'')+(r.status==='queued'?'Na fila. Deixe a extensão conectada ao Lord Analytics e o navegador aberto.':'Pesquisando a busca e as fichas públicas…')+'</p>';
+ if(r.status==='failed')return '<p role="status">'+esc(r.error||'Não foi possível verificar a busca.')+'</p>';
+ const info=r.result;if(!info)return '<p>Sem dados verificados.</p>';
+ const link=(raw,label)=>{try{const u=new URL(raw);if(u.protocol==='https:'&&['www.mercadolivre.com.br','produto.mercadolivre.com.br'].includes(u.hostname)&&!u.port&&!u.username&&!u.password)return '<a href="'+esc(u.href)+'" target="_blank" rel="noopener noreferrer">'+esc(label)+'</a>';}catch{}return esc(label);};
+ const count=n=>Number.isSafeInteger(n)?num(n):'Não verificado';
+ const tokens=s=>String(s).toLowerCase().normalize('NFD').replace(/\p{M}/gu,'').match(/[a-z0-9]+/g)||[];
+ const termCount=s=>{const a=new Set(tokens(s));return [...new Set(tokens(r.product+' '+r.brand).filter(t=>t.length>2))].filter(t=>a.has(t));};
+ const format=(x,own=false)=>{
+   if(!x)return '<p>Não consegui verificar a ficha. Não inferi a ausência de conteúdo.</p>';
+   const present=termCount(x.title);
+   const fields=x.fields||[], density=Number.isSafeInteger(x.words)&&x.words>=30?(fields.length*100/x.words).toLocaleString('pt-BR',{maximumFractionDigits:1}):null;
+   return '<dl><dt>Título e SEO</dt><dd>'+esc(x.title)+' · '+num(x.title.length)+' caracteres · '+esc(present.join(', ')||'termos pesquisados não localizados')+'</dd>'+
+     '<dt>Marca na ficha</dt><dd>'+esc(x.brand||'Não confirmada')+'</dd>'+'<dt>Fotos</dt><dd>'+count(x.photos)+(x.photoHints?.length?' · Rótulos da galeria: '+esc(x.photoHints.join(', ')):' · Estilos não confirmados')+'</dd>'+
+     '<dt>Vídeo</dt><dd>'+(x.clip?'Sinal de clipe verificado':'Não confirmado')+'</dd>'+
+     '<dt>Clareza da descrição</dt><dd>'+(fields.length?esc(fields.join(', ')):'Nenhum dos campos avaliados foi confirmado no texto')+'</dd>'+
+     '<dt>Densidade de informação</dt><dd>'+count(x.words)+' palavras'+(density?' · '+density+' tipos de informação por 100 palavras':'')+' no trecho lido. Não é nota de SEO.</dd>'+
+     (x.description?'<dt>Descrição</dt><dd>'+esc(x.description)+'</dd>':'')+
+     '<dt>Loja da oferta exibida</dt><dd>'+esc(x.seller||'Não confirmada')+'</dd>'+
+     (own?'':'<dt>Vendas na ficha</dt><dd>'+esc(x.soldBadge||'Não exibidas')+'</dd>')+'</dl>';
+ };
+ const own=info.own;
+ const gaps=[];
+ if(own){
+   if(!termCount(own.title).length)gaps.push('Confirme se vale incluir marca e produto de forma natural no título.');
+   const fields=new Set(own.fields);
+   const members=info.candidates.filter(c=>c.detail);
+   for(const k of ['medidas','como medir','conteúdo da caixa','compatibilidade','material','garantia']){
+     const withField=members.filter(c=>c.detail.fields.includes(k));
+     if(own.description&&!fields.has(k)&&withField.length)gaps.push('No seu texto, não identifiquei '+k+'. A referência '+withField[0].title+' informa esse ponto. Confira se se aplica ao seu modelo.');
+   }
+   if(!own.clip&&members.some(c=>c.detail.clip))gaps.push('Confira se sua galeria tem clipe. Há sinal de vídeo em pelo menos uma referência.');
+   const more=members.find(c=>Number.isSafeInteger(c.detail.photos)&&Number.isSafeInteger(own.photos)&&c.detail.photos>own.photos);
+   if(more)gaps.push('Uma das referências exibe mais imagens. Compare os ângulos e os detalhes úteis, não apenas a quantidade.');
+ }
+ const positions=[...info.candidates].sort((a,b)=>a.position-b.position);
+ const group=(c)=>{
+   const label=c.soldLabel||c.detail?.soldBadge;
+   if(!label)return '';
+   return (c.url.includes('www.mercadolivre.com.br/')?'Catálogo':'Anúncio individual')+' · '+(/mês passado/i.test(label)?'mês passado':'período não informado');
+ };
+ const soldFloor=c=>{
+   const label=c.soldLabel||c.detail?.soldBadge||'';
+   const m=label.match(/(\d[\d.]*)(?:,(\d+))?\s*(mil)?/i);
+   return m?Number(m[1].replaceAll('.','')+(m[2]?'.'+m[2]:''))*(m[3]?1000:1):0;
+ };
+ const grouped=new Map();
+ for(const c of positions){const k=group(c);if(!k)continue;const g=grouped.get(k)??[];g.push(c);grouped.set(k,g);}
+ const summary='<details class="card cockpit-benchmark-item"><summary>Posições observadas e vendas públicas</summary><div class="card-body">'+
+   '<h4>Posições dos anúncios analisados</h4><ol>'+positions.map(c=>'<li>Posição '+num(c.position)+': '+link(c.url,c.title)+(c.sponsored?' (patrocinado)':'')+'</li>').join('')+'</ol>'+
+   ([...grouped].map(([k,a])=>'<h4>'+esc(k)+'</h4><ol>'+a.sort((x,y)=>soldFloor(y)-soldFloor(x)||x.position-y.position).map(c=>'<li>'+link(c.url,c.title)+' · '+esc(c.soldLabel||c.detail?.soldBadge)+'</li>').join('')+'</ol>').join('')||'<p>Sem vendas públicas para ordenar neste recorte.</p>')+'</div></details>';
+ const cards=positions.map(c=>{
+   const catalog=c.url.includes('www.mercadolivre.com.br/');
+   return '<details class="card cockpit-benchmark-item"><summary><b>'+esc(c.title)+'</b> · posição '+num(c.position)+' · '+
+    esc(c.soldLabel||c.detail?.soldBadge||'vendas não exibidas')+(c.sponsored?' · Patrocinado':'')+'</summary><div class="card-body">'+
+    '<p>'+link(c.url,'Abrir fonte')+' · '+(catalog?'Catálogo: volumes podem ser compartilhados.':'Anúncio individual.')+'</p>'+format(c.detail)+'</div></details>';
+ }).join('');
+ return '<p>'+esc(r.product+' · '+r.brand)+' · '+num(info.candidates.length)+' de até '+num(info.observed)+' cartões no recorte. Posição observada e selo de vendas não provam ranking geral.</p>'+
+   '<p>Marca obrigatória na ficha: <b>'+esc(r.brand)+'</b>. '+num(info.brandMismatch||0)+' de outra marca; '+num(info.brandUnverified||0)+' sem confirmação de marca.</p>'+
+   (r.ownUrl?'<details class="card cockpit-benchmark-item" open><summary><b>Meu anúncio</b></summary><div class="card-body">'+link(r.ownUrl,'Abrir meu anúncio')+
+   format(own,true)+(gaps.length?'<h3>O que revisar primeiro</h3><ul>'+gaps.map(g=>'<li>'+esc(g)+'</li>').join('')+'</ul>':'')+'</div></details>':'')+
+   (positions.length?summary:'')+'<h3>Referências encontradas</h3>'+(!cards?'<p>Nenhum anúncio correspondeu a produto e marca neste recorte.</p>':cards);
+}
+
 async function viewExec() {
   const generation = viewRenderSequence;
   const selectedAccount = state.accountId;
@@ -469,6 +566,14 @@ async function viewExec() {
       </nav>
 
       ${failures.length ? `<details class="exec-failures"><summary>${failures.length} ${failures.length === 1 ? 'fonte indisponível' : 'fontes indisponíveis'}</summary><ul>${failures.map(([name, value]) => `<li>${esc(name)} · ${esc(value.error)}</li>`).join('')}</ul></details>` : ''}
+
+      ${card('Busca de mercado',`<p class="muted">Compare anúncios públicos do Mercado Livre. Não altera anúncios nem usa estimativas externas.</p>
+        <div class="form-grid"><label>Título ou busca completa<input id="cockpit-bench-product" maxlength="195" placeholder="Capacete Razor Monocolor 58 | marca: Norisk"></label>
+        <label>Marca (se não estiver na busca)<input id="cockpit-bench-brand" maxlength="80" placeholder="Norisk"></label>
+        <label class="wide">Link do meu anúncio (opcional)<input id="cockpit-bench-own" type="url" maxlength="2048"></label></div>
+        <div class="actions"><button type="button" class="btn primary" data-act="cockpit-benchmark-start">Buscar e analisar</button>
+        <button type="button" class="btn" data-act="cockpit-benchmark-refresh">Ver resultado</button></div>
+        <div id="cockpit-benchmark-out" aria-live="polite"><p class="muted">Preencha produto e marca para começar.</p></div>`)}
 
       <section class="card exec-filters" aria-label="Filtros do painel">
         <div class="exec-filter-head"><h3>Filtros dos indicadores</h3><span>Recência das capturas</span></div>
@@ -816,7 +921,14 @@ async function viewCompetition() {
   const rankingCard=card('Ranking competitivo — evidências públicas',
     '<p class="muted small">Selecione um produto ou referência de pesquisa. Os grupos separam marketplace e período informado. Ordenação por quantidade mínima vendida visível; quando ausente, por posição observada na busca. Não representa faturamento, participação de mercado ou ranking absoluto.</p>'+
     ([...rankGroups].map(([group,rows])=>'<h3>'+esc(group)+'</h3>'+table(['Ordem','Produto','Vendas exibidas','Preço','Avaliação','Avaliações','Posição observada','Patrocinado','Similaridade','Captura'],rows.map((r,index)=>'<tr><td>'+num(index+1)+'</td><td>'+esc(r.title)+(r.url?'<div class="small muted">'+esc(r.url)+'</div>':'')+'</td><td>'+esc(r.sold_evidence||'Não informado')+'</td><td>'+(r.price_cents==null?'—':brl(r.price_cents))+'</td><td>'+(r.rating==null?'—':num(r.rating,2))+'</td><td>'+(r.reviews==null?'—':num(r.reviews))+'</td><td>'+num(r.observed_order)+'</td><td>'+(r.sponsored===1?'Sim':'Não identificado')+'</td><td>'+(r.similarity_pct==null?'—':num(r.similarity_pct,1)+'%')+'</td><td>'+dt(r.observed_at)+'</td></tr>'),'Sem resultados.')).join('')||'<p>Nenhuma evidência pública coletada. Use a pesquisa de produto e marca ou a varredura do catálogo na extensão.</p>'));
-  const jobs=accountId?await api('competitor.autonomous',{action:'list',accountId}).catch(()=>[]):[];
+  const [jobs,batches]=accountId?await Promise.all([
+    api('competitor.autonomous',{action:'list',accountId}).catch(()=>[]),
+    api('competitor.autonomous',{action:'listBatches',accountId}).catch(()=>[])
+  ]):[[],[]];
+  const batchRows=(Array.isArray(batches)?batches:[]).flatMap(b=>[
+    ...b.reports.map(r=>'<tr><td>'+dt(b.created_at)+'</td><td>'+num(r.round)+' de '+num(b.cycles)+'</td><td>'+num(r.snapshots)+' de '+num(b.members)+'</td><td>'+esc(({generated:'Completa',partial:'Parcial',blocked:'Sem planilhas individuais'})[r.status]||r.status)+(b.truncated?' · seleção limitada':'')+'</td><td><button class="btn tiny" data-act="autocomp-report-download" data-batch="true" data-id="'+esc(r.id)+'" data-account="'+esc(accountId)+'">Baixar planilha da loja</button> <button class="btn tiny primary" data-act="autocomp-summary" data-id="'+esc(r.id)+'" data-account="'+esc(accountId)+'">Ver prioridades</button></td></tr>'),
+    ...(b.reports.length<b.cycles?['<tr><td>'+dt(b.created_at)+'</td><td colspan="3">Aguardando encerramento de '+num(b.cycles-b.reports.length)+' rodada(s).'+(b.truncated?' Seleção limitada.':'')+'</td><td></td></tr>']:[])
+  ]);
   const autonomousCard=card('Pesquisa e monitoramento autônomos', `
     <div class="form-grid">
       <label>Produto para pesquisa livre<input id="autocomp-title" maxlength="200"></label>
@@ -830,9 +942,13 @@ async function viewCompetition() {
       <button class="btn" data-act="autocomp-selected" ${ownProductId?'':'disabled'}>Pesquisar produto selecionado</button>
       <button class="btn" data-act="autocomp-catalog" ${accountId?'':'disabled'}>Varrer catálogo capturado</button>
       <button class="btn ghost" data-act="autocomp-refresh">Atualizar resultados</button>
-    </div><p class="muted small">A extensão executa as tarefas com o navegador aberto. A pesquisa não altera anúncios. Amazon exige permissão pública concedida na extensão. Ciclos falhos ficam disponíveis para revisão.</p>`
-    +table(['Produto','Estado','Ciclos restantes','Próxima execução','Resultado','Ações'],(Array.isArray(jobs)?jobs:[]).map(j=>'<tr><td>'+esc(products.find(p=>p.id===j.own_product_id)?.title||j.own_product_id)+'</td><td>'+esc(j.status)+'</td><td>'+num(j.cycles_remaining)+'</td><td>'+dt(j.due_at)+'</td><td>'+esc(j.result_json||'—')+'</td><td>'+(['QUEUED','NOT_VERIFIED','PAUSED'].includes(j.status)&&j.cycles_remaining>0?(j.status==='QUEUED'?'<button class="btn tiny" data-act="autocomp-pause" data-id="'+esc(j.id)+'">Pausar</button>':'<button class="btn tiny" data-act="autocomp-resume" data-id="'+esc(j.id)+'">Retomar</button>'):'')+'</td></tr>'),'Nenhuma tarefa registrada.'));
-  return autonomousCard + rankingCard + card('Meu produto', `
+    </div><p class="muted small">A extensão executa as tarefas com o navegador aberto. A pesquisa não altera anúncios. Amazon exige permissão pública concedida na extensão. Ciclos com evidência válida geram planilha local automaticamente. Ciclos falhos ficam disponíveis para revisão.</p>`
+    +table(['Produto','Estado','Ciclos restantes','Próxima execução','Resultado','Ações'],(Array.isArray(jobs)?jobs:[]).map(j=>'<tr><td>'+esc(products.find(p=>p.id===j.own_product_id)?.title||j.own_product_id)+'</td><td>'+esc(j.status)+'</td><td>'+num(j.cycles_remaining)+'</td><td>'+dt(j.due_at)+'</td><td>'+esc(j.result_json||'—')+'</td><td>'+(['QUEUED','NOT_VERIFIED','PAUSED'].includes(j.status)&&j.cycles_remaining>0?(j.status==='QUEUED'?'<button class="btn tiny" data-act="autocomp-pause" data-id="'+esc(j.id)+'">Pausar</button>':'<button class="btn tiny" data-act="autocomp-resume" data-id="'+esc(j.id)+'">Retomar</button>'):'')+(j.report_id?'<button class="btn tiny" data-act="autocomp-report-download" data-id="'+esc(j.report_id)+'" data-account="'+esc(accountId)+'">Baixar planilha</button>':'')+'</td></tr>'),'Nenhuma tarefa registrada.'));
+  const batchCard=card('Planilhas automáticas da loja',
+    '<p class="muted small">Cada rodada do catálogo capturado consolida somente as planilhas individuais desta loja e deste lote. Se faltarem dados, o arquivo mostra por quê. Tarefas pausadas ficam pendentes até a retomada.</p>'+
+    table(['Lote criado','Rodada','Anúncios com planilha','Cobertura','Ações'],batchRows,'Nenhum lote registrado.'));
+  const diagnosis=card('Diagnóstico da concorrência','<div id="autocomp-summary-out" aria-live="polite"><p class="muted">Abra as prioridades de uma rodada concluída para ver a ação recomendada e sua fonte.</p></div>');
+  return autonomousCard + batchCard + diagnosis + rankingCard + card('Meu produto', `
     <div class="form-grid">
       <label>Título <input id="op-title" placeholder="Capacete Norisk FF302 Fechado Fosco Preto"></label>
       <label>Marca <input id="op-brand" placeholder="Norisk"></label>
@@ -2684,6 +2800,7 @@ function mountDashboardWorkspace(host) {
   const executive = host.querySelector('.executive');
   const directory = executive?.querySelector('.workspace-directory');
   if (!executive || !directory) return;
+  void watchCockpitBenchmark(executive.querySelector('#cockpit-benchmark-out'));
   const widgets = new Map(Object.entries(DASH_WIDGETS).map(([key, [, selector]]) => [key, executive.querySelector(selector)]).filter(([, node]) => node));
   const toolbar = document.createElement('section');
   toolbar.className = 'card lord-customizer';
@@ -4129,6 +4246,17 @@ const ACTIONS = {
     $('#search-out').innerHTML='<p class="muted small">Exemplo ilustrativo, sem gravação no banco.</p>'+table(['Título fictício','Marketplace','Preço fictício'],['<tr><td>Capacete demonstrativo</td><td>Mercado Livre</td><td>R$ 439,00</td></tr>'],'');
     initializeTables($('#search-out'));
   },
+  'cockpit-benchmark-start':async()=>{
+    const host=$('#cockpit-benchmark-out'),generation=viewRenderSequence;
+    if(!host)return;
+    const {product,brand}=readCockpitBenchmarkQuery($('#cockpit-bench-product').value,$('#cockpit-bench-brand').value);
+    const ownUrl=$('#cockpit-bench-own').value.trim();
+    const r=await api('competitor.cockpitBenchmark',{action:'request',product,brand,...(ownUrl?{ownUrl}:{})});
+    if(generation!==viewRenderSequence||host!==$('#cockpit-benchmark-out'))return;
+    host.innerHTML=cockpitBenchmarkMarkup({status:'queued',brand});
+    void watchCockpitBenchmark(host,r.id);
+  },
+  'cockpit-benchmark-refresh':async()=>{await watchCockpitBenchmark($('#cockpit-benchmark-out'));},
   'autocomp-research':async()=>{
     const accountId=state.accountId,title=$('#autocomp-title').value.trim(),brand=$('#autocomp-brand').value.trim(),marketplaces=$$('.autocomp-mp').filter(c=>c.checked).map(c=>c.value);
     const cycles=Number($('#autocomp-cycles').value),intervalMinutes=Number($('#autocomp-interval').value);
@@ -4144,12 +4272,51 @@ const ACTIONS = {
   },
   'autocomp-catalog':async()=>{
     const accountId=state.accountId,marketplaces=$$('.autocomp-mp').filter(c=>c.checked).map(c=>c.value);
-    const result=await api('competitor.autonomous',{action:'enqueue',accountId,marketplaces,maxProducts:Number($('#autocomp-limit').value),cycles:Number($('#autocomp-cycles').value),intervalMinutes:Number($('#autocomp-interval').value)});
-    toast(result.queued+' produtos na fila'+(result.truncated?' · limite atingido':''));await renderView();
+    const result=await api('competitor.autonomous',{action:'enqueueBatch',accountId,marketplaces,maxProducts:Number($('#autocomp-limit').value),cycles:Number($('#autocomp-cycles').value),intervalMinutes:Number($('#autocomp-interval').value)});
+    toast(result.queued+' produtos na fila'+(result.skipped?' · '+result.skipped+' já ativos não entraram na fila':'')+(result.truncated?' · limite atingido':''));await renderView();
   },
   'autocomp-pause':async(d)=>{await api('competitor.autonomous',{action:'pause',accountId:state.accountId,id:d.id});await renderView();},
   'autocomp-resume':async(d)=>{await api('competitor.autonomous',{action:'resume',accountId:state.accountId,id:d.id});await renderView();},
   'autocomp-refresh':renderView,
+  'autocomp-summary':async(d)=>{
+    const generation=viewRenderSequence,accountId=state.accountId,host=$('#autocomp-summary-out');
+    if(!host||!accountId||accountId!==d.account)return;
+    const r=await api('competitor.autonomous',{action:'summaryBatch',accountId,reportId:d.id});
+    if(generation!==viewRenderSequence||state.accountId!==accountId||host!==$('#autocomp-summary-out'))return;
+    const source=(raw)=>{
+      try {
+        const u=new URL(raw);
+        if(u.protocol==='https:'&&!u.username&&!u.password)return '<a href="'+esc(u.href)+'" target="_blank" rel="noopener noreferrer">Abrir fonte</a>';
+      } catch {}
+      return '<span class="muted">Sem fonte pública vinculada</span>';
+    };
+    const priorities=[['all','Todas',r.total],['agir','Agir',r.actionable],['confirmar','Confirmar',r.needsConfirmation]];
+    host.innerHTML='<p class="muted">Rodada '+num(r.round)+' · '+dt(r.finishedAt)+' · Prioridade por evidência, não por receita estimada.</p>'+
+      '<div class="kpi-grid" role="group" aria-label="Filtrar prioridades">'+priorities.map(([key,label,count])=>
+        '<button type="button" class="kpi kpi-drill" data-priority="'+key+'" aria-pressed="'+String(key==='all')+'"><span>'+label+'</span><strong>'+num(count)+'</strong><small>Ver itens</small></button>').join('')+
+      '</div><div class="autocomp-priority-results"></div>';
+    const results=host.querySelector('.autocomp-priority-results');
+    const renderPriorities=(key)=>{
+      const rows=r.items.filter(x=>key==='all'||key===x.priority);
+      results.innerHTML=table(['Prioridade','Anúncio','Evidência e ação sugerida','Fonte'],rows.map(x=>'<tr><td><strong>'+esc(x.priority==='agir'?'Agir':'Confirmar')+'</strong></td><td>'+esc(x.title)+'</td><td><strong>'+esc(x.label)+'</strong><div>'+esc(x.next)+'</div></td><td>'+source(x.url)+(x.at?'<div class="muted small">'+dt(x.at)+'</div>':'')+'</td></tr>'),r.total?'Nenhuma prioridade disponível neste filtro.':'Sem prioridades registradas nesta rodada. Gere uma nova rodada para aplicar a análise atual.')+
+        (r.total>r.items.length?'<p class="muted">Exibindo até 50 prioridades no painel. Baixe a planilha para ver todas.</p>':'');
+      initializeTables(results);
+    };
+    host.querySelectorAll('[data-priority]').forEach(button=>button.addEventListener('click',()=>{
+      host.querySelectorAll('[data-priority]').forEach(o=>o.setAttribute('aria-pressed',String(o===button)));
+      renderPriorities(button.dataset.priority);
+    }));
+    renderPriorities('all');host.scrollIntoView({block:'nearest'});
+  },
+  'autocomp-report-download':async(d)=>{
+    const generation=viewRenderSequence,accountId=state.accountId;
+    if(!accountId||accountId!==d.account)return;
+    const r=await api('competitor.autonomous',{action:d.batch==='true'?'downloadBatch':'downloadReport',accountId,reportId:d.id});
+    if(generation!==viewRenderSequence||state.accountId!==accountId)return;
+    const url=URL.createObjectURL(new Blob([r.csv],{type:'text/csv;charset=utf-8'}));
+    const a=document.createElement('a');a.href=url;a.download=r.filename;document.body.append(a);a.click();a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+  },
   'search-plan':async()=>{
     const accountId=state.accountId,ownProductId=state.ownProductId,generation=viewRenderSequence,host=$('#search-plan-out'),marketplaces=$$('.mp-chk').filter(c=>c.checked).map(c=>c.value);
     const r=await api('competitor.searchPlan',{accountId,ownProductId,marketplaces});
@@ -5214,7 +5381,7 @@ document.addEventListener('click', async (e) => {
   if (!el) return;
   const fn = ACTIONS[el.dataset.act];
   if (!fn || el.dataset.busy === 'true') return;
-  const protectedAction = ['ai-benchmark-schedule','ai-benchmark-remove','ai-adaptive-save','ai-score-save','ai-benchmark-run','debate','ai-monitor-save','ai-evidence-feedback','alert-ack','forecast-run','kpi-drilldown','browser-sync-request', 'browser-sync-advanced', 'browser-sync-schedule', 'browser-sync-retry','finance-realized-save','compare-detail','content-save','connector-configure','connector-test','connector-sync','connector-next','connector-toggle','connector-disconnect','trends-import','external-import','import','import-commit','report','limits-restore','audit-rollback','gemini-clear','ai-provider-add','ai-provider-remove','ai-provider-toggle','ai-provider-test','ai-provider-edit-save','ai-routing-save','ai-catalog-refresh','ai-catalog-use','assisted-limits-save','schedule-run-download'].includes(el.dataset.act);
+  const protectedAction = ['ai-benchmark-schedule','ai-benchmark-remove','ai-adaptive-save','ai-score-save','ai-benchmark-run','debate','ai-monitor-save','ai-evidence-feedback','alert-ack','forecast-run','kpi-drilldown','browser-sync-request', 'browser-sync-advanced', 'browser-sync-schedule', 'browser-sync-retry','finance-realized-save','compare-detail','content-save','connector-configure','connector-test','connector-sync','connector-next','connector-toggle','connector-disconnect','trends-import','external-import','import','import-commit','report','limits-restore','audit-rollback','gemini-clear','ai-provider-add','ai-provider-remove','ai-provider-toggle','ai-provider-test','ai-provider-edit-save','ai-routing-save','ai-catalog-refresh','ai-catalog-use','assisted-limits-save','schedule-run-download','autocomp-catalog','autocomp-report-download'].includes(el.dataset.act);
   if (protectedAction) { el.dataset.busy = 'true'; el.disabled = true; }
   try {
     await fn(el.dataset);

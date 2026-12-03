@@ -16,7 +16,7 @@ mkdirSync(output,{recursive:true});
 let context,child;
 const data=mkdtempSync(join(tmpdir(),'lord-extension-service-'));
 try{
- context=await chromium.launchPersistentContext(profile,{channel:'chromium',headless:true,ignoreDefaultArgs:['--disable-extensions'],args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ context=await chromium.launchPersistentContext(profile,{...(process.env.LORD_CHROMIUM_PATH?{executablePath:process.env.LORD_CHROMIUM_PATH}:{channel:'chromium'}),headless:true,ignoreDefaultArgs:['--disable-extensions'],args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
  const id=new URL(worker.url()).host;
  const manifest=JSON.parse(readFileSync(join(extension,'manifest.json'),'utf8'));
@@ -138,9 +138,93 @@ try{
  await dashboard.locator('[data-act=autocomp-refresh]').click();
  await dashboard.getByText('+1 mil vendidos',{exact:true}).waitFor();
  console.log('DASHBOARD_COMPETITOR_EVIDENCE actual dashboard, browser search, persisted sales evidence and ranking PASS');
+ // Search and detail analysis from Cockpit, through the real packaged extension.
+ const benchRival='https://produto.mercadolivre.com.br/MLB-123465-capacete-norisk-_JM';
+ const benchOwn='https://produto.mercadolivre.com.br/MLB-123466-capacete-proprio-_JM';
+ const benchOwnAlias=benchOwn.replace('capacete-proprio','segundo-titulo');
+ await context.route('https://lista.mercadolivre.com.br/capacete-norisk',route=>route.fulfill({status:200,contentType:'text/html; charset=UTF-8',body:
+  '<ul><li class="ui-search-layout__item"><a href="'+benchRival+'"><h2 class="poly-component__title">Capacete Razor Rival</h2></a><span>+500 vendidos</span></li>'+
+  '<li class="ui-search-layout__item"><a href="'+benchOwnAlias+'"><h2 class="poly-component__title">Capacete Norisk duplicado</h2></a><span>+1000 vendidos</span></li>'+
+  '<li class="ui-search-layout__item"><a href="https://produto.mercadolivre.com.br/MLB-123467-outro-_JM"><h2 class="poly-component__title">Capacete anunciado como Norisk</h2></a><span>+900 vendidos</span></li></ul>'}));
+ const falseNorisk='https://produto.mercadolivre.com.br/MLB-123467-outro-_JM';
+ for(const [uri,title,desc,brand] of [[benchRival,'Capacete Razor Rival','Como medir com fita métrica. Acompanha viseira.','Norisk'],[benchOwn,'Capacete Norisk próprio','Capacete com fecho.','Norisk'],[benchOwnAlias,'Capacete Norisk duplicado','Capacete com fecho.','Norisk'],[falseNorisk,'Capacete anunciado como Norisk','Capacete outra marca.','LS2']]){
+   await context.route(uri,route=>route.fulfill({status:200,contentType:'text/html; charset=UTF-8',body:
+    '<main id="root-app"><section class="ui-pdp-main-container"><h1 class="ui-pdp-title">'+title+'</h1>'+
+    '<p class="ui-pdp-description__content">'+desc+'</p><section class="ui-pdp-gallery"><button aria-label="Imagem 1 de 4">Foto</button>'+
+    (uri===benchRival?'<button aria-label="Reproduzir vídeo">Clipe</button>':'')+'</section><table><tr><th>Marca</th><td>'+brand+'</td></tr></table></section></main>'}));
+ }
+ await dashboard.keyboard.press('Control+k');
+ await dashboard.locator('#nav-search').fill('cockpit');
+ await dashboard.locator('#nav-result-items [data-view=exec]').click();
+ await dashboard.locator('#cockpit-bench-product').fill('Capacete Norisk | marca: Norisk');
+ await dashboard.locator('#cockpit-bench-own').fill(benchOwn);
+ await dashboard.getByRole('button',{name:'Buscar e analisar',exact:true}).click();
+ await dashboard.getByText('Na fila.',{exact:false}).waitFor({timeout:10000});
+ await context.serviceWorkers()[0].evaluate(()=>cockpitBenchmarkTick());
+ const bench=dashboard.locator('#cockpit-benchmark-out');
+ await bench.getByText('O que revisar primeiro',{exact:true}).waitFor({timeout:15000});
+ assert.match(await bench.innerText(),/1 de até 3 cartões/);
+ assert.match(await bench.innerText(),/Capacete Razor Rival/);
+ assert.doesNotMatch(await bench.innerText(),/Capacete anunciado como Norisk|Capacete Norisk duplicado/);
+ assert.match(await bench.innerText(),/1 de outra marca; 0 sem confirmação de marca/);
+ await bench.locator('summary').filter({hasText:'Capacete Razor Rival'}).click();
+ assert.match(await bench.innerText(),/Sinal de clipe verificado/);
+ assert.match(await bench.innerText(),/fita métrica/);
+ await bench.screenshot({path:join(output,'cockpit-benchmark.png')});
+ console.log('COCKPIT_BENCHMARK_EVIDENCE actual browser, packaged extension, public fixtures, comparison and SQLite PASS');
  await dashboard.close();
  console.log('DASHBOARD_AUTONOMOUS_SCAN_EVIDENCE dashboard action, queued request, automatic portal opening, menu route discovery and two persisted page runs PASS');
  console.log('AUTONOMOUS_CAPTURE_EVIDENCE actual extension DOM, delayed seller summary, navigation, IPC and persisted SQLite rows PASS');
+ // Radar: public Portuguese fixtures based on visible storefront/detail markup.
+ const mlStore='https://lista.mercadolivre.com.br';
+ const mlDetail='https://produto.mercadolivre.com.br';
+ const mlCatalog='https://www.mercadolivre.com.br';
+ const storeFixture='/loja/race-tech';
+ const mlOffer=mlDetail+'/MLB-123456-capacete-ci-_JM';
+ const catalogPdp=mlCatalog+'/capacete-ci/p/MLB123460';
+ const card=(url,title,sold)=>'<article class="poly-card"><a class="poly-component__title" href="'+url+'">'+title+'</a><span class="poly-component__seller">Loja pública CI</span><div class="poly-price__current"><span class="andes-money-amount poly-price__amount"><span class="andes-money-amount__fraction">329</span><span class="andes-money-amount__cents">49</span></span></div><div class="poly-component__review-compacted"><span class="polylabel-label">4.8</span><span class="polylabel-label">| '+sold+'</span></div></article>';
+ const publicHtml=body=>({status:200,contentType:'text/html',body:'<!doctype html><html lang="pt-BR"><meta charset="UTF-8"><body>'+body+'</body></html>'});
+ await context.route(mlStore+'/loja/race-tech',route=>route.fulfill(publicHtml(card(mlOffer+'?user=drop-me','Capacete da Loja CI','+100 vendidos')+card(catalogPdp+'#wid=MLB123456','Capacete em Catálogo CI','+500 vendidos'))));
+ await context.route(mlDetail+'/**',route=>route.fulfill(publicHtml('<header class="ui-pdp-header"><h1 class="ui-pdp-title">Capacete da Loja CI</h1><span class="ui-pdp-subtitle" aria-label="Novo. Mais de 100 vendidos">Novo | +100 vendidos</span><span class="ui-pdp-review__rating">4.9</span></header><div class="ui-pdp-price__second-line"><span class="andes-money-amount" aria-label="439 reais">R$ 439</span></div><a class="ui-pdp-seller-summary__link" href="https://www.mercadolivre.com.br/loja/loja-ci">Loja pública CI</a><a class="ui-pdp-outside_variations__thumbnails__item--SELECTED" aria-label="Botón 1 de 4, Selecionado, 56">56</a><section class="ui-pdp-gallery"><button aria-label="Reproduzir vídeo" class="clip-icon">Clipe</button></section><aside>+10 mil vendas da loja</aside>')));
+ await context.route('https://shopee.com.br/search?keyword=capacete',route=>route.fulfill(publicHtml('<div data-sqe="item"><a href="/product/100/200"><span data-sqe="name">Capacete Shopee CI</span></a><span data-sqe="shop-name">Loja Shopee</span><span data-sqe="price">R$ 289,90</span><span data-sqe="sold">17 vendidos nos últimos 30 dias</span><span data-sqe="rating">4,7</span></div>')));
+ const market=await context.newPage();
+ const readRadar=async url=>{
+   await market.goto(url);await market.bringToFront();
+   await page.locator('#public-radar-read').evaluate(button=>button.click());
+   await page.locator('#public-radar-current article').first().waitFor();
+ };
+ await readRadar(mlStore+storeFixture);
+ const radarListing=page.locator('#public-radar-current article').filter({hasText:'Capacete da Loja CI'});
+ const radarCatalog=page.locator('#public-radar-current article').filter({hasText:'Capacete em Catálogo CI'});
+ assert.match(await radarListing.innerText(),/Loja pública CI[\s\S]*\+100 vendidos[\s\S]*329,49[\s\S]*4,8/);
+ assert.equal(await radarListing.getByRole('link').getAttribute('href'),mlOffer);
+ assert.match(await radarCatalog.innerText(),/Catálogo; não atribuir vendas ao lojista[\s\S]*Loja: Não exibido[\s\S]*\+500 vendidos/);
+ assert.equal(await radarCatalog.getByRole('button',{name:'Comparar com o meu'}).isDisabled(),true);
+ await radarListing.getByRole('button',{name:'Acompanhar'}).evaluate(button=>button.click());
+ await page.locator('#public-radar-status').getByText('Observação salva.',{exact:false}).waitFor();
+ await page.reload();await market.bringToFront();
+ await page.locator('#public-radar-history summary').getByText('Capacete da Loja CI',{exact:false}).waitFor({state:'attached'});
+ await readRadar(mlOffer+'?attributes=HELMET_SIZE%3ANTY%3D');
+ assert.match(await radarListing.innerText(),/100 vendidos[\s\S]*439,00[\s\S]*4,9[\s\S]*Sinalizado na galeria[\s\S]*56/);
+ assert.doesNotMatch(await radarListing.innerText(),/10 mil/);
+ const ownProduct=await page.evaluate(async accountId=>await chrome.runtime.sendMessage({type:'MI_CALL',method:'competitor.ownProduct.upsert',payload:{accountId,marketplace:'mercado_livre',title:'Capacete Race de Teste'} }),outcome.accountId);
+ assert.equal(ownProduct?.ok,true,JSON.stringify(ownProduct));
+ await page.locator('#comp-refresh').click();
+ await page.locator('#comp-account').selectOption(outcome.accountId);
+ await page.locator('#comp-product').selectOption(ownProduct.result.id);
+ await radarListing.getByRole('button',{name:'Comparar com o meu'}).evaluate(button=>button.click());
+ assert.match(await page.locator('#public-radar-comparison').innerText(),/O preço observado não será enviado/);
+ await page.getByRole('button',{name:'Enviar como candidato pendente'}).evaluate(button=>button.click());
+ await page.locator('#public-radar-status').getByText('Candidato encaminhado.',{exact:false}).waitFor();
+ const radarDb=new DatabaseSync(join(data,'marketplace-intelligence.db'),{readOnly:true});
+ try{
+   const relation=radarDb.prepare('SELECT c.external_id,c.price_cents,r.status FROM competitor_candidates c JOIN competitor_relations r ON r.candidate_id=c.id WHERE c.own_product_id=?').get(ownProduct.result.id);
+   assert.deepEqual({...relation},{external_id:'MLB123456',price_cents:null,status:'PENDENTE'});
+ }finally{radarDb.close();}
+ await readRadar('https://shopee.com.br/search?keyword=capacete');
+ assert.match(await page.locator('#public-radar-current').innerText(),/Capacete Shopee CI[\s\S]*17 vendidos nos últimos 30 dias[\s\S]*289,90[\s\S]*4,7/);
+ await market.close();
+ console.log('PUBLIC_RADAR_EVIDENCE packaged MV3, storefront/listing/catalog/Shopee fixtures, local retention, and pending real SQLite relation PASS');
  // Do not place credentials in the screenshot artifact.
  await page.locator('#manual-token').fill('');
  await page.locator('#section-search').fill('agente');
