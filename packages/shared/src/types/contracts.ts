@@ -137,7 +137,7 @@ export const IPC_METHODS = [
   'capture.accountSnapshots',
   'capture.details',
   'capture.chartPoints',
-  'capture.vision.get',
+  'qwen.model.status', 'qwen.model.download', 'capture.vision.get',
   'capture.vision.set',
   'capture.vision.lookup',
   'capture.vision.local',
