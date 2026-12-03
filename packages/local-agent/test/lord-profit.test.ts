@@ -22,6 +22,14 @@ describe('Lord Profit',()=>{
     expect(simulate({...base,platform:'temu'}).platformFees).toBe(0);
     expect(simulate({...base,platform:'temu',mode:'manual',commission:500,fixed:100,program:0,programCap:0}).platformFees).toBe(350);
   });
+  it('uses the exact official quote and rejects reusing it for a different item or price',()=>{
+    const s={...base,platform:'mercado',mode:'official',itemId:'MLB123456',quote:{source:'OFFICIAL_LISTING_QUOTE',itemId:'MLB123456',priceCents:5000,saleFeeCents:1100,fixedFeeCents:400}};
+    expect(simulate(s)).toMatchObject({platformFees:1100,commission:700,fixed:400,contribution:2000});
+    expect(minimumPrice(s)).toBeNull();
+    expect(()=>simulate({...s,price:5100})).toThrow(/não confirmada/);
+    expect(()=>simulate({...s,itemId:'MLB999999'})).toThrow(/não confirmada/);
+    expect(()=>simulate({...s,quote:undefined})).toThrow(/não confirmada/);
+  });
   it('calculates positive and negative projections including Ads and affiliates',()=>{
     expect(simulate({...base,affiliate:1000,ads:200})).toMatchObject({contribution:1200,monthlyProfit:110000,maxAds:1400,breakEvenVolume:9});
     expect(simulate({...base,ads:5000})).toMatchObject({maxAds:1900,breakEvenVolume:null});
