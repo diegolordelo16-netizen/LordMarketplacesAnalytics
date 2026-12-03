@@ -185,7 +185,7 @@ export const directorEvidenceSchema=z.object({
   layoutHash:z.string().regex(/^[a-f0-9]{64}$/).optional(),usedLearnedRule:z.boolean().default(false),
   rows:z.array(z.object({
     listingId:z.string().min(1).max(200),sku:z.string().min(1).max(200).nullable(),
-    fields:z.record(z.string().max(64),z.object({value:z.number().finite().nonnegative(),unit:z.enum(['BRL','COUNT','PERCENT','DAYS','BRL_CENTS','RATING'])}).strict()).refine(v=>Object.keys(v).length<=50,'excesso de campos')
+    fields:z.record(z.string().max(64),z.object({value:z.number().finite().nonnegative(),unit:z.enum(['BRL','COUNT','PERCENT','DAYS','BRL_CENTS','RATING']),periodBasis:z.literal('ML_PAID_DATE_CLOSED_BRASILIA_MARKETPLACE_GROSS_BEFORE_DISCOUNTS_V1').optional()}).strict()).refine(v=>Object.keys(v).length<=50,'excesso de campos')
   }).strict()).max(500)
 }).strict().superRefine((p,ctx)=>{
   if(p.readerProfile!=='BASELINE_DOM'&&!p.layoutHash)ctx.addIssue({code:'custom',message:'regra sem identidade do layout'});

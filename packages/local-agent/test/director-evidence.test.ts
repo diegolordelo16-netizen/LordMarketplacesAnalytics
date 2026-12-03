@@ -42,3 +42,38 @@ it('does not promote DOM stock when the official warehouse scope is ambiguous',(
  const result=crossCheckDirectorCapture(data,target,now,{state:'OBSERVED',evidence:{connector:'mercado_livre_official_api',accountId,listingId,sku:'SKU-1',observedAt:at,fields:{},fieldReasons:{stockAvailable:'STOCK_LOCATION_AMBIGUOUS_OR_UNAVAILABLE'}}});
  expect(result.listing?.stockAvailable).toBeUndefined();expect(result.report.inconclusive.stockAvailable).toBe('STOCK_LOCATION_AMBIGUOUS_OR_UNAVAILABLE');
 });
+
+describe('Director historical reconciliation — explicit synthetic UI basis',()=>{
+ const basis='ML_PAID_DATE_CLOSED_BRASILIA_MARKETPLACE_GROSS_BEFORE_DISCOUNTS_V1' as const;
+ const prepare=()=>{
+  const data=sample();
+  data.directorEvidence!.rows[0]!.fields.orders={value:10,unit:'COUNT',periodBasis:basis};
+  data.listings[0]!.units=20;data.listings[0]!.gmv=1000;
+  data.directorEvidence!.rows[0]!.fields.units={value:20,unit:'COUNT',periodBasis:basis};
+  data.directorEvidence!.rows[0]!.fields.gmv={value:1000,unit:'BRL',periodBasis:basis};
+  const history={source:'OFFICIAL_API' as const,connector:'mercado_livre_official_api' as const,scope:{accountId,officialSellerId:'123',listingId,sku:'SKU-1',from:'2026-11-01',to:'2026-11-30',basis},observedAt:at,complete:true as const,fields:{orders:{value:10,unit:'COUNT' as const},units:{value:20,unit:'COUNT' as const},gmv:{value:999,unit:'BRL' as const}},fieldReasons:{},pages:1};
+  const evidence={connector:'mercado_livre_official_api' as const,accountId,listingId,sku:'SKU-1',observedAt:at,fields:{},historical:history};
+  return {data,evidence};
+ };
+ it('matches counts and rejects divergent gross without overriding independently observed fields',()=>{
+  const {data,evidence}=prepare();
+  const r=crossCheckDirectorCapture(data,target,now,{state:'OBSERVED',evidence});
+  expect(r.listing).toMatchObject({orders:10,units:20});
+  expect(r.listing?.gmv).toBeUndefined();expect(r.report.inconclusive.gmv).toBe('OFFICIAL_VALUE_DIVERGENCE');
+  expect(r.report.officialFields).toEqual(['orders','units']);
+ });
+ it('generic DOM label cannot acquire official basis, even when API numbers match',()=>{
+  const {data,evidence}=prepare();delete data.directorEvidence!.rows[0]!.fields.orders!.periodBasis;
+  const r=crossCheckDirectorCapture(data,target,now,{state:'OBSERVED',evidence});
+  expect(r.listing?.orders).toBe(10);expect(r.report.officialFields).not.toContain('orders');
+ });
+ it('rejects wrong dates, extra filters, stale observations and incomplete read',()=>{
+  const {data,evidence}=prepare();
+  const wrong={...evidence,historical:{...evidence.historical,scope:{...evidence.historical.scope,from:'2026-11-02'}}};
+  expect(crossCheckDirectorCapture(data,target,now,{state:'OBSERVED',evidence:wrong}).listing?.orders).toBeUndefined();
+  const extra={...data,filterSignature:filterSignature+'|status=cancelado',evidence:{filtersAndPeriod:filterSignature+'|status=cancelado'},directorEvidence:{...data.directorEvidence!,filterSignature:filterSignature+'|status=cancelado'}};
+  expect(crossCheckDirectorCapture(extra,target,now,{state:'OBSERVED',evidence}).listing?.orders).toBeUndefined();
+  expect(crossCheckDirectorCapture(data,target,now,{state:'OBSERVED',evidence:{...evidence,historical:{...evidence.historical,observedAt:new Date(now-20000).toISOString()}}}).listing?.orders).toBeUndefined();
+  expect(crossCheckDirectorCapture(data,target,now,{state:'OBSERVED',evidence:{...evidence,historical:undefined,historicalReason:'COBERTURA_INCOMPLETA'}}).report.inconclusive.orders).toBe('COBERTURA_INCOMPLETA');
+ });
+});

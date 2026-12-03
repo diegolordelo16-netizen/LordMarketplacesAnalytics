@@ -1,7 +1,8 @@
 import {ProviderError,shopeeUrl,verifyMarketplace,type Config,type Secrets,type RequestFn} from './sync';
+import type {MlPaidPeriodEvidence} from './director-official-period';
 export type OfficialConnector='mercado_livre_official_api'|'shopee_official_api'|'amazon_sp_api';
 export type OfficialField='price'|'originalPrice'|'stockAvailable';
-export type OfficialEvidence={connector:OfficialConnector;accountId:string;listingId:string;sku:string|null;observedAt:string;fields:Partial<Record<OfficialField,{value:number;unit:'BRL'|'COUNT'}>>;fieldReasons?:Partial<Record<OfficialField,string>>;stockScope?:'ML_SINGLE_LOCATION'|'AMAZON_SINGLE_MFN'|'SHOPEE_SINGLE_MODEL'};
+export type OfficialEvidence={connector:OfficialConnector;accountId:string;listingId:string;sku:string|null;observedAt:string;fields:Partial<Record<OfficialField,{value:number;unit:'BRL'|'COUNT'}>>;fieldReasons?:Partial<Record<OfficialField,string>>;stockScope?:'ML_SINGLE_LOCATION'|'AMAZON_SINGLE_MFN'|'SHOPEE_SINGLE_MODEL';historical?:MlPaidPeriodEvidence;historicalReason?:string};
 export type OfficialCheck={state:'UNAVAILABLE'|'INCONCLUSIVE';reason:string;scopeInvalid?:boolean}|{state:'OBSERVED';evidence:OfficialEvidence};
 const obj=(v:unknown):Record<string,unknown>=>v&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,unknown>:{};
 const arr=(v:unknown):Record<string,unknown>[]=>Array.isArray(v)?v.map(obj):[];

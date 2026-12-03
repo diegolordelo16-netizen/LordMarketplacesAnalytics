@@ -36,10 +36,12 @@ export async function readMlPaidPeriod(c:Config,s:Secrets,scope:MlPaidPeriodScop
   url.searchParams.set('sort','date_asc');url.searchParams.set('limit','50');url.searchParams.set('offset',String(offset));
   const body=await request(url.toString(),{method:'GET',headers});pages++;
   const paging=object(body.paging);
-  if(!Array.isArray(body.results)||!integer(paging.total)||paging.offset!==offset||paging.limit!==50||body.results.length>50||(total!==null&&paging.total!==total))bad('PAGINACAO_INCONSISTENTE');
+  const results=body.results;
+  if(!Array.isArray(results))throw new ProviderError('PAGINACAO_INCONSISTENTE');
+  if(!integer(paging.total)||paging.offset!==offset||paging.limit!==50||results.length>50||(total!==null&&paging.total!==total))bad('PAGINACAO_INCONSISTENTE');
   total=paging.total as number;
-  if(total>100||body.results.length!==Math.min(50,total-offset))bad('COBERTURA_INCOMPLETA');
-  for(const raw of body.results as unknown[]){
+  if(total>100||results.length!==Math.min(50,total-offset))bad('COBERTURA_INCOMPLETA');
+  for(const raw of results as unknown[]){
    const row=object(raw),orderId=id(row.id);
    if(!orderId||seen.has(orderId))bad('PEDIDO_DUPLICADO_OU_INVALIDO');
    seen.add(orderId!);
@@ -63,7 +65,7 @@ export async function readMlPaidPeriod(c:Config,s:Secrets,scope:MlPaidPeriodScop
    if(amount===null)grossKnown=false;else gross+=amount;
    if(!Number.isSafeInteger(units)||!Number.isSafeInteger(gross))bad('TOTAL_EXCEDE_LIMITE');
   }
-  offset+=(body.results as unknown[]).length;
+  offset+=results.length;
   if(offset===total){
    const fields:MlPaidPeriodEvidence['fields']={orders:{value:orders,unit:'COUNT'},units:{value:units,unit:'COUNT'}};
    const fieldReasons:MlPaidPeriodEvidence['fieldReasons']={};
@@ -72,4 +74,20 @@ export async function readMlPaidPeriod(c:Config,s:Secrets,scope:MlPaidPeriodScop
   }
  }
  return bad('COBERTURA_INCOMPLETA');
+}
+
+/** Strictly interpret the same explicit, unfiltered closed calendar window.
+ * Unknown status/channel/filter or generic UI labels cannot establish equivalence.
+ */
+export function comparableMlPeriod(signature:string|undefined,now=Date.now()){
+ if(!signature)return null;
+ const entries=signature.split('|').map(v=>v.split('='));
+ if(entries.length!==2||entries.some(v=>v.length!==2))return null;
+ const start=entries.filter(([k])=>/^(start_date|date_from|data inicial|start date)$/.test(k??''));
+ const end=entries.filter(([k])=>/^(end_date|date_to|data final|end date)$/.test(k??''));
+ const from=start[0]?.[1],to=end[0]?.[1];
+ if(start.length!==1||end.length!==1||!from||!to||!validDay(from)||!validDay(to))return null;
+ const first=Date.parse(from+'T00:00:00-03:00'),last=Date.parse(to+'T00:00:00-03:00')+day;
+ if(from<'2020-01-01'||last<=first||last>now||now-first>365*day||last-first>90*day)return null;
+ return {from,to};
 }

@@ -2,6 +2,7 @@ import type {CaptureIngest} from '@mi/shared';
 import type {LocalDatabase} from '../db/database';
 import {z} from 'zod';
 import type {OfficialCheck,OfficialField} from '../connectors/director-official';
+import {comparableMlPeriod,ML_PAID_PERIOD_BASIS} from '../connectors/director-official-period';
 type Unit='BRL'|'COUNT'|'PERCENT'|'DAYS'|'BRL_CENTS'|'RATING';
 const units:Record<string,Unit>={
  price:'BRL',originalPrice:'BRL',stockAvailable:'COUNT',visits:'COUNT',orders:'COUNT',units:'COUNT',gmv:'BRL',netRevenue:'BRL',commission:'BRL',fixedFee:'BRL',shippingFee:'BRL',shippingCents:'BRL_CENTS',tax:'BRL',marketplaceFee:'BRL',promotionDiscountPct:'PERCENT',conversionRatePct:'PERCENT',adConversionRatePct:'PERCENT',organicClicks:'COUNT',totalImpressions:'COUNT',checkoutStarts:'COUNT',organicImpressions:'COUNT',paidImpressions:'COUNT',adSpend:'BRL',adClicks:'COUNT',adAttributedRevenue:'BRL',adAttributedOrders:'COUNT',addToCart:'COUNT',favorites:'COUNT',questionsAnswered:'COUNT',discounts:'BRL',cancellations:'COUNT',cancellationValue:'BRL',newCustomers:'COUNT',returningCustomers:'COUNT',returnsCount:'COUNT',returnsValue:'BRL',questionsPending:'COUNT',reviewRating:'RATING',reviewCount:'COUNT',deliveryDaysMin:'DAYS',deliveryDaysMax:'DAYS'
@@ -15,7 +16,7 @@ const valid=(value:unknown,unit:Unit):value is number=>{
  return value<=5;
 };
 export function crossCheckDirectorCapture(data:CaptureIngest,target:Target,now=Date.now(),official?:OfficialCheck){
- const result={version:1,source:'STRUCTURED_DOM' as const,listingId:target.listingId,sku:target.sku,confirmed:[] as string[],inconclusive:{} as Record<string,string>,reason:'',readerProfile:data.directorEvidence?.readerProfile??'BASELINE_DOM',layoutHash:data.directorEvidence?.layoutHash??null,observedAt:data.directorEvidence?.observedAt??null,usedLearnedRule:data.directorEvidence?.usedLearnedRule===true,officialApi:official?.state??'DISABLED',officialReason:official&&official.state!=='OBSERVED'?official.reason:null,officialFields:[] as string[],officialConnector:official?.state==='OBSERVED'?official.evidence.connector:null,officialObservedAt:official?.state==='OBSERVED'?official.evidence.observedAt:null,officialStockScope:official?.state==='OBSERVED'?official.evidence.stockScope??null:null};
+ const result={version:1,source:'STRUCTURED_DOM' as const,listingId:target.listingId,sku:target.sku,confirmed:[] as string[],inconclusive:{} as Record<string,string>,reason:'',readerProfile:data.directorEvidence?.readerProfile??'BASELINE_DOM',layoutHash:data.directorEvidence?.layoutHash??null,observedAt:data.directorEvidence?.observedAt??null,usedLearnedRule:data.directorEvidence?.usedLearnedRule===true,officialApi:official?.state??'DISABLED',officialReason:official&&official.state!=='OBSERVED'?official.reason:null,officialFields:[] as string[],officialConnector:official?.state==='OBSERVED'?official.evidence.connector:null,officialObservedAt:official?.state==='OBSERVED'?official.evidence.observedAt:null,officialStockScope:official?.state==='OBSERVED'?official.evidence.stockScope??null:null,historicalApi:official?.state==='OBSERVED'?official.evidence.historical?'OBSERVED':official.evidence.historicalReason??'NOT_REQUESTED':official?.state??'DISABLED',historicalWindow:official?.state==='OBSERVED'&&official.evidence.historical?{from:official.evidence.historical.scope.from,to:official.evidence.historical.scope.to,basis:official.evidence.historical.scope.basis}:null};
  const deny=(reason:string)=>({listing:null,report:{...result,reason}});
  const p=data.directorEvidence;
  if(!p)return deny('MISSING_INDEPENDENT_EVIDENCE');
@@ -33,13 +34,28 @@ export function crossCheckDirectorCapture(data:CaptureIngest,target:Target,now=D
  if(api&&(api.accountId!==target.accountId||api.listingId!==target.listingId||api.sku!==sku))return deny('OFFICIAL_SCOPE_MISMATCH');
  const apiAt=api?Date.parse(api.observedAt):NaN;
  if(api&&(!Number.isFinite(apiAt)||apiAt<claim||apiAt>now+1000||Math.abs(at-apiAt)>10000))return deny('OFFICIAL_CAPTURE_TIME_MISMATCH');
+ const history=api?.historical;
+ const window=comparableMlPeriod(data.filterSignature,now);
+ const historyAt=history?Date.parse(history.observedAt):NaN;
+ const historicalScopeOk=!!history&&api?.connector==='mercado_livre_official_api'&&data.marketplace==='mercado_livre'&&history.complete===true&&history.source==='OFFICIAL_API'&&history.connector==='mercado_livre_official_api'&&history.scope.accountId===target.accountId&&history.scope.listingId===target.listingId&&history.scope.sku===sku&&history.scope.basis===ML_PAID_PERIOD_BASIS&&!!window&&history.scope.from===window.from&&history.scope.to===window.to&&Number.isFinite(historyAt)&&historyAt>=claim&&historyAt<=now+1000&&Math.abs(at-historyAt)<=10000;
  const listing:CaptureIngest['listings'][number]={listingId:target.listingId,...(sku?{sku}:{})};
  const out=listing as Record<string,unknown>;
  for(const [field,value] of Object.entries(a)){
   if(['listingId','sku','title','funnelEvidence'].includes(field)||value===undefined)continue;
   const unit=Object.hasOwn(units,field)?units[field]:undefined;
   const observed=Object.hasOwn(b.fields,field)?b.fields[field]:undefined;
-  const apiValue=api&&Object.hasOwn(api.fields,field)?api.fields[field as OfficialField]:undefined;
+  const historyField=field==='orders'||field==='units'||field==='gmv'?field:null;
+  const historyQualified=!!historyField&&observed?.periodBasis===ML_PAID_PERIOD_BASIS&&data.marketplace==='mercado_livre';
+  // Generic UI metrics retain their independent DOM provenance. They never
+  // acquire the paid-order API basis merely because the numbers coincide.
+  if(historyQualified&&official?.state==='OBSERVED'&&(!historicalScopeOk||!history)){
+   result.inconclusive[field]=api?.historicalReason??'HISTORICAL_SCOPE_UNVERIFIED';continue;
+  }
+  if(historyQualified&&official?.state==='INCONCLUSIVE'){result.inconclusive[field]='HISTORICAL_READ_INCONCLUSIVE';continue;}
+  const historicalValue=historyQualified&&historicalScopeOk&&historyField?history?.fields[historyField]:undefined;
+  const historicalReason=historyQualified&&historicalScopeOk&&historyField?history?.fieldReasons[historyField]:undefined;
+  if(historyQualified&&history&&historicalScopeOk&&!historicalValue){result.inconclusive[field]=historicalReason??'HISTORICAL_FIELD_UNAVAILABLE';continue;}
+  const apiValue=historicalValue??(api&&Object.hasOwn(api.fields,field)?api.fields[field as OfficialField]:undefined);
   const apiReason=api?.fieldReasons&&Object.hasOwn(api.fieldReasons,field)?api.fieldReasons[field as OfficialField]:undefined;
   if(apiReason){result.inconclusive[field]=apiReason;continue;}
   if(official?.state==='INCONCLUSIVE'&&['price','originalPrice','stockAvailable'].includes(field)){result.inconclusive[field]='OFFICIAL_READ_INCONCLUSIVE';continue;}

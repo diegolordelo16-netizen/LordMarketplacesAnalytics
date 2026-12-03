@@ -5450,6 +5450,31 @@ describe('Director collection — real SQLite and capture receipts',()=>{
    expect(db.row<{n:number}>("SELECT COUNT(*) n FROM connector_request_log WHERE connector_id=? AND operation='DIRECTOR_READ'",connectorId)?.n).toBe(3);
   }finally{vi.unstubAllGlobals();}
  });
+ it('reconciles an explicit historical basis through authenticated Director IPC with simulated Mercado Livre orders',async()=>{
+  const {base,job}=await setup(true);
+  const connectorId='mercado_livre_official_api',sellerId='123456789',accessToken='fixture-only-token';
+  const owner=db.row<{user_id:string}>('SELECT user_id FROM director_collections WHERE id=?',job.id)!;
+  db.db.prepare('INSERT INTO settings(key,value_json,updated_at,updated_by) VALUES(?,?,?,?)').run('seller_identity:'+accountId,JSON.stringify({officialSellerId:sellerId,origin,source:'VISIBLE_LABEL'}),new Date().toISOString(),owner.user_id);
+  const filterSignature=period(),date=filterSignature.split('|')[0]!.split('=')[1]!;
+  const basis='ML_PAID_DATE_CLOSED_BRASILIA_MARKETPLACE_GROSS_BEFORE_DISCOUNTS_V1';
+  const order={id:'12345',seller:{id:Number(sellerId)},status:'paid',cancel_detail:null,context:{channel:'marketplace',site:'MLB'},currency_id:'BRL',date_closed:date+'T12:00:00-03:00',order_items:[{item:{id:external,seller_sku:null,variation_id:null},quantity:2,currency_id:'BRL',gross_price:200}]};
+  const transport=vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({id:Number(sellerId),site_id:'MLB'})).mockResolvedValueOnce(Response.json({id:Number(sellerId),site_id:'MLB'})).mockResolvedValueOnce(Response.json({results:[order],paging:{offset:0,limit:50,total:1}}));
+  vi.stubGlobal('fetch',transport);
+  try{
+   expect((await call('connector.configure',{connectorId,provider:'MARKETPLACE_SERVICE',publicConfig:{accountId,sellerId},secrets:{accessToken}})).ok).toBe(true);
+   expect((await call('connector.test',{connectorId})).result).toMatchObject({ok:true});
+   expect((await call('connector.setEnabled',{connectorId,enabled:true})).ok).toBe(true);
+   const captureKey=(await import('node:crypto')).createHash('sha256').update(JSON.stringify([job.id,accountId,url,'seller_listings',filterSignature])).digest('hex'),at=new Date().toISOString();
+   const fields={orders:{value:1,unit:'COUNT',periodBasis:basis},units:{value:2,unit:'COUNT',periodBasis:basis},gmv:{value:201,unit:'BRL',periodBasis:basis}};
+   const result=await call('capture.ingest',{...base,captureKey,filterSignature,collectedAt:at,referenceAt:at,evidence:{filtersAndPeriod:filterSignature},listings:[{listingId:external,orders:1,units:2,gmv:201}],directorEvidence:{...proof(job.id,filterSignature,at,{}),rows:[{listingId:external,sku:null,fields}]}});
+   expect(result.ok,JSON.stringify(result.error)).toBe(true);expect(result.result).toMatchObject({ok:true,listingsIngested:1});
+   expect(transport).toHaveBeenCalledTimes(3);
+   const rows=db.rows<{metrics_json:string;evidence_json:string}>('SELECT metrics_json,evidence_json FROM listing_snapshots WHERE account_id=?',accountId);
+   const snapshot=rows.find(r=>JSON.parse(r.evidence_json).receiptCaptureKey===captureKey)!;
+   expect(JSON.parse(snapshot.metrics_json)).toEqual({orders:1,units:2});
+   expect(JSON.parse(JSON.parse(snapshot.evidence_json).directorCrossCheck)).toMatchObject({historicalApi:'OBSERVED',officialFields:['orders','units'],inconclusive:{gmv:'OFFICIAL_VALUE_DIVERGENCE'}});
+  }finally{vi.unstubAllGlobals();}
+ });
  it('blocks further navigation after policy revocation and does not re-dispatch an uncertain job',async()=>{
   const {job,revision,policy}=await setup();
   expect((await call('director.policy.set',{accountId,expectedRevision:revision,policy:{...policy,collectEvidence:false},confirmed:true})).ok).toBe(true);

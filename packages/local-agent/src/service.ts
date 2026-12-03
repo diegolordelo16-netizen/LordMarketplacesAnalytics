@@ -11,7 +11,8 @@ import { googleReadTarget } from './connectors/google';
 import { parseTrendsCsv } from './connectors/trends';
 import { supportedId, providers, validateConfig, validateSecrets, boundedRequest, refreshAccess, readReport, verifyMarketplace, ProviderError, windowDays, type Secrets, type RequestFn } from './connectors/sync';
 import { seoResearchInput } from './connectors/openseo';
-import {readOfficialListingEvidence,type OfficialConnector,type OfficialCheck} from './connectors/director-official';
+import {readOfficialListingEvidence,type OfficialConnector,type OfficialCheck,type OfficialEvidence} from './connectors/director-official';
+import {readMlPaidPeriod,comparableMlPeriod,ML_PAID_PERIOD_BASIS} from './connectors/director-official-period';
 import { ExternalSeoWorkspace, correlateSeoListings } from './competitive/external-seo';
 import { customerInsights, compareCatalogText } from './competitive/customer-insights';
 import { recordContent, contentComparison } from './competitive/content-evidence';
@@ -1703,7 +1704,11 @@ export class LocalService {
       if(!target)return rejected('LISTING_UNAVAILABLE',true);
       const primary=data.listings.filter(x=>x.listingId===target.external_id),dom=p.rows.filter(x=>x.listingId===target.external_id);
       if(data.sourceClass!=='A_PRIMARY_UI'||data.pageKind!=='seller_listings'||primary.length!==1||dom.length!==1||(primary[0]!.sku?.trim()||null)!==dom[0]!.sku||(target.sku_code!==null&&dom[0]!.sku!==target.sku_code)||p.accountId!==data.accountId||p.url!==data.url||p.filterSignature!==data.filterSignature||data.evidence?.filtersAndPeriod!==data.filterSignature||observedWindow(data.evidence??{})?.days!==listing.days)return rejected('DOM_SCOPE_UNVERIFIED',true);
-      if(!['price','originalPrice','stockAvailable'].some(k=>Object.hasOwn(primary[0]!,k)))return unavailable('NO_SUPPORTED_PRIMARY_FIELD');
+      const currentFields=(['price','originalPrice','stockAvailable'] as const).filter(k=>Object.hasOwn(primary[0]!,k));
+      const historyFields=(['orders','units','gmv'] as const).filter(k=>Object.hasOwn(primary[0]!,k));
+      const historyQualified=id==='mercado_livre_official_api'&&historyFields.some(k=>dom[0]!.fields[k]?.periodBasis===ML_PAID_PERIOD_BASIS);
+      const historyWindow=historyQualified?comparableMlPeriod(data.filterSignature):null;
+      if(!currentFields.length&&!historyQualified)return unavailable(historyFields.length?'HISTORICAL_BASIS_UNVERIFIED':'NO_SUPPORTED_PRIMARY_FIELD');
       const captured=Date.parse(data.collectedAt),seen=Date.parse(p.observedAt),claim=Date.parse(row.claimed_at),deadline=captured+10000;
       if(!Number.isFinite(captured)||!Number.isFinite(seen)||!Number.isFinite(claim)||captured<claim||seen<claim||captured>Date.now()+1000||seen>Date.now()+1000||Math.abs(seen-captured)>10000||Date.now()>=deadline||Date.parse(data.referenceAt)!==captured)return rejected('OFFICIAL_TIME_WINDOW_EXPIRED');
       if(this.connectorBusy.has(id))return unavailable('CONNECTOR_BUSY');
@@ -1730,13 +1735,23 @@ export class LocalService {
           if(remaining<=0)throw new ProviderError('OFFICIAL_TIME_WINDOW_EXPIRED');
           db.transaction(()=>{
             const cutoff=new Date(Date.now()-86400000).toISOString();
-            if((db.row<{n:number}>('SELECT COUNT(*) n FROM connector_request_log WHERE connector_id=? AND requested_at>=?',id,cutoff)?.n??0)>=30||requests>=4)throw new ProviderError('LIMITE_LOCAL');
+            if((db.row<{n:number}>('SELECT COUNT(*) n FROM connector_request_log WHERE connector_id=? AND requested_at>=?',id,cutoff)?.n??0)>=30||requests>=(historyWindow?7:4))throw new ProviderError('LIMITE_LOCAL');
             db.db.prepare('INSERT INTO connector_request_log(id,connector_id,requested_at,operation) VALUES(?,?,?,?)').run(randomUUID(),id,nowIso(),'DIRECTOR_READ');
           });
           requests++;
           return boundedRequest(url,{...init,signal:AbortSignal.timeout(remaining)});
         };
-        const evidence=await readOfficialListingEvidence(id,config,secrets,{accountId:data.accountId,officialSellerId,listingId:target.external_id,sku:dom[0]!.sku,requestedFields:(['price','originalPrice','stockAvailable'] as const).filter(k=>Object.hasOwn(primary[0]!,k))},request);
+        const identity={accountId:data.accountId,officialSellerId,listingId:target.external_id,sku:dom[0]!.sku};
+        const evidence:OfficialEvidence=currentFields.length?await readOfficialListingEvidence(id,config,secrets,{...identity,requestedFields:currentFields},request):{connector:id,accountId:data.accountId,listingId:target.external_id,sku:identity.sku,observedAt:nowIso(),fields:{}};
+        if(historyWindow){
+          try{
+            evidence.historical=await readMlPaidPeriod(config,secrets,{...identity,...historyWindow,basis:ML_PAID_PERIOD_BASIS},request);
+          }catch(error){
+            const reason=error instanceof ProviderError?error.status:'HISTORICAL_READ_FAILED';
+            if(['IDENTIDADE_DIVERGENTE','AUTHORIZATION_REVOKED','HTTP_401','HTTP_403','SKU_OU_VARIACAO_DIVERGENTE'].includes(reason))return rejected(reason,true);
+            evidence.historicalReason=reason;
+          }
+        }else if(historyFields.length)evidence.historicalReason=historyQualified?'HISTORICAL_WINDOW_UNVERIFIED':'HISTORICAL_BASIS_UNVERIFIED';
         if(!allowed())return rejected('AUTHORIZATION_REVOKED',true);
         if(Date.now()>deadline)return rejected('OFFICIAL_TIME_WINDOW_EXPIRED');
         return {state:'OBSERVED',evidence};

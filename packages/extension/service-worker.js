@@ -557,6 +557,12 @@ function directorStructuredRows(expectedUrl,marketplace){
   'estoque':['stockAvailable','COUNT'],'estoque disponivel':['stockAvailable','COUNT'],'stock':['stockAvailable','COUNT'],
   'visitas':['visits','COUNT'],'visits':['visits','COUNT'],'pedidos':['orders','COUNT'],'orders':['orders','COUNT'],
   'unidades vendidas':['units','COUNT'],'gmv':['gmv','BRL'],'receita liquida':['netRevenue','BRL'],
+  // Only explicit semantics are eligible; generic headers never establish this basis.
+  ...(marketplace==='mercado_livre'?{
+   'pedidos pagos por data de confirmacao (brasilia, marketplace, status atual)':['orders','COUNT','ML_PAID_DATE_CLOSED_BRASILIA_MARKETPLACE_GROSS_BEFORE_DISCOUNTS_V1'],
+   'unidades de pedidos pagos por data de confirmacao (brasilia, marketplace, status atual)':['units','COUNT','ML_PAID_DATE_CLOSED_BRASILIA_MARKETPLACE_GROSS_BEFORE_DISCOUNTS_V1'],
+   'valor bruto antes dos descontos de pedidos pagos por data de confirmacao (brasilia, marketplace, status atual)':['gmv','BRL','ML_PAID_DATE_CLOSED_BRASILIA_MARKETPLACE_GROSS_BEFORE_DISCOUNTS_V1']
+  }:{}),
   'impressoes':['totalImpressions','COUNT'],'cliques organicos':['organicClicks','COUNT'],
   'taxa de conversao':['conversionRatePct','PERCENT'],'investimento em publicidade':['adSpend','BRL'],
   'cancelamentos':['cancellations','COUNT'],'devolucoes':['returnsCount','COUNT']
@@ -601,7 +607,7 @@ function directorStructuredRows(expectedUrl,marketplace){
    const fields={};
    for(let i=0;i<defs.length;i++){
     const d=defs[i];if(!d||unique.filter(k=>k===d[0]).length!==1)continue;
-    const parsed=value(cells[i].innerText,d[1]);if(parsed!==null)fields[d[0]]={value:parsed,unit:d[1]};
+    const parsed=value(cells[i].innerText,d[1]);if(parsed!==null)fields[d[0]]={value:parsed,unit:d[1],...(d[2]?{periodBasis:d[2]}:{})};
    }
    rows.push({listingId,sku,fields});
   }
