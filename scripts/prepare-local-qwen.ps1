@@ -40,4 +40,5 @@ if ($DownloadModel) {
     Get-VerifiedFile "$base/mmproj-Qwen3.5-4B-BF16.gguf" (Join-Path $root 'mmproj-Qwen3.5-4B-BF16.gguf') 'aebc8a348f0be53d0eb7efc28fd2a42aa224c800a6c83fc9d42d5b96c7fa47c0'
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'qwen-NOTICE.md') -Destination $root -Force
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'qwen-LICENSE') -Destination $root -Force
 Write-Output "Optional local Qwen runtime prepared; model download requested: $DownloadModel"
