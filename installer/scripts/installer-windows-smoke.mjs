@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, existsSync, readFileSync, rmSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { windowsQuiesce } from './update-manager.mjs';
 
@@ -78,7 +78,7 @@ try{
   assert.equal(reply.id,'ci-native-ping');assert.equal(reply.ok,true);
   run(join(root,'node.exe'),[join(root,'start-panel.mjs'),'--background']);
   const port=Number(readFileSync(join(data,'port.txt'),'utf8').trim());
-  const health=await fetch('http://127.0.0.1:'+port+'/api/health',{signal:AbortSignal.timeout(3000)});
+  const health=await fetch('http://127.0.0.1:'+port+'/api/health',{headers:{Connection:'close'},signal:AbortSignal.timeout(3000)});
   assert.equal(health.ok,true);
   assert.equal((await health.json()).version,version);
   assert.ok(!readFileSync(join(data,'panel-url.txt'),'utf8').includes('token='));
@@ -86,7 +86,7 @@ try{
   // Verify the running installed service serves the exact current premium layout,
   // rather than a stale installed copy or pre-upgrade UI.
   for(const [route,name] of [['/app','index.html'],['/app.css','app.css'],['/app.js','app.js'],['/prestart.js','prestart.js']]){
-    const response=await fetch(base+route,{signal:AbortSignal.timeout(5000)});
+    const response=await fetch(base+route,{headers:{Connection:'close'},signal:AbortSignal.timeout(5000)});
     assert.equal(response.status,200,'Installed panel route '+route);
     const expected=readFileSync(join('packages','local-agent','panel','src',name));
     const actual=Buffer.from(await response.arrayBuffer());
@@ -95,14 +95,38 @@ try{
   console.log('INSTALLED_PREMIUM_LAYOUT_EVIDENCE exact HTML, CSS, JS and prestart assets PASS');
   if(process.env.LORD_COCKPIT_INSTALLED_TEST==='1'){
     for(const name of ['cockpit-core.svg','cockpit.css','cockpit-voice.css','cockpit-voice.js']){
-      const response=await fetch(base+'/'+name,{signal:AbortSignal.timeout(5000)});
+      const response=await fetch(base+'/'+name,{headers:{Connection:'close'},signal:AbortSignal.timeout(5000)});
       assert.equal(response.status,200,'Installed cockpit route '+name);
       assert.ok(Buffer.from(await response.arrayBuffer()).equals(readFileSync(join('packages','local-agent','panel','src',name))),'Installed cockpit asset differs: '+name);
     }
-    const evidence=run(process.execPath,[resolve('scripts/cockpit-installed-windows-e2e.mjs'),base,resolve('cockpit-windows-evidence')],{timeout:180000});
-    console.log(evidence.stdout);
+    // Keep the parent event loop alive during the browser test. A synchronous
+    // 28s+ spawn blocks Undici from observing the service's idle socket closure.
+    // Stream evidence and retain the original 180s hard limit.
+    await new Promise((resolveChild,rejectChild)=>{
+      const child=spawn(process.execPath,[resolve('scripts/cockpit-installed-windows-e2e.mjs'),base,resolve('cockpit-windows-evidence')],{env,windowsHide:true,stdio:'inherit'});
+      let timedOut=false,killDeadline;
+      const timer=setTimeout(()=>{
+        timedOut=true;
+        const killed=spawnSync('taskkill.exe',['/PID',String(child.pid),'/T','/F'],{windowsHide:true,timeout:5000,encoding:'utf8'});
+        if(killed.error||killed.status!==0){rejectChild(new Error('Cockpit timeout; process-tree cleanup failed: '+String(killed.error??killed.stderr)));return;}
+        killDeadline=setTimeout(()=>rejectChild(new Error('Cockpit timeout; child did not exit after taskkill')),3000);
+      },180000);
+      const cleanup=()=>{clearTimeout(timer);clearTimeout(killDeadline);};
+      child.once('error',error=>{cleanup();rejectChild(error);});
+      child.once('close',(code,signal)=>{
+        cleanup();
+        if(timedOut||code!==0)rejectChild(new Error('Installed Cockpit failed: '+JSON.stringify({code,signal,timedOut})));
+        else resolveChild();
+      });
+    });
+    // The installed service must still respond after Chromium shuts down.
+    // Do not restart it or silently accept a failed authentication test.
+    const afterCockpit=await fetch(base+'/api/health',{headers:{Connection:'close'},signal:AbortSignal.timeout(5000)});
+    assert.equal(afterCockpit.status,200,'Installed service health after Cockpit');
+    assert.equal((await afterCockpit.json()).version,version);
+    console.log('INSTALLED_POST_COCKPIT_HEALTH_EVIDENCE same service endpoint and version PASS');
   }
-  const session=await fetch(base+'/api/token',{headers:{'sec-fetch-site':'same-origin'},signal:AbortSignal.timeout(3000)});
+  const session=await fetch(base+'/api/token',{headers:{'sec-fetch-site':'same-origin',Connection:'close'},signal:AbortSignal.timeout(3000)});
   assert.equal(session.ok,true);const token=(await session.json()).result.token;
   assert.ok(token);
   const nativeSession=(credential)=>{
