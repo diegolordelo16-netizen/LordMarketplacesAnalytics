@@ -33,10 +33,36 @@ try{
   browser=await chromium.launch({headless:true});
   page=await browser.newPage({viewport:{width:1440,height:1000},reducedMotion:'reduce'});
   const errors=[];page.on('pageerror',err=>errors.push(err.message));
+  await page.addInitScript(()=>{
+    window.__boardVoice={calls:[],stopped:0,local:true};
+    const fixture=window.__boardVoice;
+    Object.defineProperty(window,'speechSynthesis',{configurable:true,value:{
+      speaking:false,pending:false,getVoices:()=>[
+        {name:'Remota',lang:'pt-BR',localService:false,default:true},
+        ...(fixture.local?[{name:'Fixture local',lang:'pt-BR',localService:true}]:[]),
+      ],
+      speak(utterance){fixture.calls.push({lang:utterance.lang,local:utterance.voice?.localService,rate:utterance.rate,text:utterance.text});},
+      cancel(){fixture.stopped++;},
+    }});
+    Object.defineProperty(window,'SpeechSynthesisUtterance',{configurable:true,value:class{constructor(text){this.text=text;}}});
+  });
   await page.goto(origin+'/app');
   await page.locator('.workspace-directory').waitFor();
   await page.locator('.lord-pulse-grid[aria-busy=false]').waitFor();
   assert.equal(await page.locator('.workspace-module').count(),56);
+  assert.equal(await page.evaluate(()=>window.__boardVoice.calls.length),0,'No autoplay');
+  await page.getByRole('button',{name:'Ouvir briefing',exact:true}).click();
+  const spoken=await page.evaluate(()=>window.__boardVoice.calls[0]);
+  assert.equal(spoken.lang,'pt-BR');assert.equal(spoken.local,true);assert.equal(spoken.rate,.91);
+  assert.match(spoken.text,/Central de bordo do Lord Analytics/);
+  await page.getByRole('button',{name:'Parar briefing',exact:true}).click();
+  assert.equal(await page.evaluate(()=>window.__boardVoice.stopped),1);
+  await page.evaluate(()=>{window.__boardVoice.local=false;});
+  await page.getByRole('button',{name:'Ouvir briefing',exact:true}).click();
+  assert.equal(await page.evaluate(()=>window.__boardVoice.calls.length),1,'Do not fall back to a remote voice');
+  assert.match(await page.locator('.lord-voice-status').innerText(),/voz local/);
+  assert.ok(await page.locator('.lord-voice-transcript').isVisible());
+
   assert.equal(await page.locator('html').getAttribute('data-lord-theme'),'dark','New users get the cockpit theme');
   assert.ok(await page.locator('.exec-hero img').evaluate(img=>img.complete&&img.naturalWidth>0),'Cockpit art must be served locally');
   assert.deepEqual(await page.locator('.lord-cockpit-links [data-view]').evaluateAll(nodes=>nodes.map(n=>n.dataset.view)),['finance','inventory','ads','agents']);
