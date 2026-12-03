@@ -40,7 +40,8 @@
       ],
       "js": [
         "content/dom-utils.js",
-        "content/mercado-livre.js"
+        "content/mercado-livre.js",
+        "content/public-radar.js"
       ],
       "run_at": "document_idle"
     },
@@ -50,7 +51,8 @@
       ],
       "js": [
         "content/dom-utils.js",
-        "content/shopee.js"
+        "content/shopee.js",
+        "content/public-radar.js"
       ],
       "run_at": "document_idle"
     },
