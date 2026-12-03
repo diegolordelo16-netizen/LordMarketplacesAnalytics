@@ -521,6 +521,10 @@ async function readCaptureWithVision(tabId,info,virtualized=false,directorJobId=
   if(!ctx||ctx.accountId!==info.accountId||ctx.url!==info.url||ctx.filterSignature!==info.filterSignature)return ordinary;
   const visual=await automaticVisualDiagnosis({...ctx,directorJobId});
   ordinary.visual=visual;
+  // A visual hypothesis is not commercial evidence. Director may only ingest
+  // independently structured fields; legacy recovery is reserved for other flows
+  // until field-level reconciliation is available.
+  if(directorJobId)return ordinary;
   if(!['TABLE_LAYOUT_CHANGED','LABELS_CHANGED'].includes(visual?.diagnosis))return ordinary;
   const profiles=['SEMANTIC_TABLE','SEMANTIC_GRID'];
   const preferred=profiles.includes(visual.rule)?[visual.rule,...profiles.filter(p=>p!==visual.rule)]:profiles;
@@ -542,6 +546,7 @@ async function readCaptureWithVision(tabId,info,virtualized=false,directorJobId=
 }
 async function captureTabCore(tabId, expected = {}, recovery=null) {
   let response;
+  if(expected.directorJobId&&(expected.visionRecovery||recovery))return {ok:false,error:'Director: recuperação visual sem confirmação independente'};
   if(expected.visionRecovery){
     const plan=expected.visionRecovery,ctx=plan.ctx;
     const current=await visualContext(tabId,false).catch(()=>null);
@@ -658,7 +663,7 @@ async function captureTabCore(tabId, expected = {}, recovery=null) {
       if (!captureAccepted(voiceResult)) return { ok: false, queued:true,captureKey,receiptMethods,error: voiceResult.error?.message ?? 'falha ao registrar avaliações/reclamações', res: voiceResult };
       await acknowledgeCapture(pending.shift());
     }
-    if(recovery&&['SEMANTIC_TABLE','SEMANTIC_GRID'].includes(recovery.rule)&&captureResult?.result?.runId){
+    if(!expected.directorJobId&&recovery&&['SEMANTIC_TABLE','SEMANTIC_GRID'].includes(recovery.rule)&&captureResult?.result?.runId){
       const ctx=recovery.ctx;
       const learned=await callService('capture.vision.learn',{accountId:ctx.accountId,origin:ctx.origin,pageKind:ctx.pageKind,layoutHash:ctx.layoutHash,rule:recovery.rule,captureId:captureResult.result.runId}).catch(()=>null);
       response.visual={...(response.visual??ctx),automaticResult:learned?.ok&&learned.result?.ok?'Captura recuperada; leitor validado e aprendido para esta loja e estrutura.':'Captura recuperada; memória não confirmada.'};
@@ -672,7 +677,7 @@ async function captureTabCore(tabId, expected = {}, recovery=null) {
 // Central wrapper: manual, scheduled, listing and multi-area scans share the same recovery.
 async function captureTab(tabId,expected={}){
  let result;
- try{result=await captureTabWithRecovery(tabId,expected);if(result?.ok&&result.snapshot?.accountId){const ctx=await visualContext(tabId,false).catch(()=>null);if(ctx&&ctx.accountId===result.snapshot.accountId&&ctx.url===result.snapshot.url&&ctx.filterSignature===result.snapshot.filterSignature&&ctx.pageKind===result.snapshot.pageKind){const policy=await callService('capture.vision.lookup',{accountId:ctx.accountId,origin:ctx.origin,pageKind:ctx.pageKind,layoutHash:ctx.layoutHash}).catch(()=>null);if(policy?.ok&&policy.result?.enabled)await observeLayout(ctx);}}return result;}
+ try{result=await captureTabWithRecovery(tabId,expected);if(!expected.directorJobId&&result?.ok&&result.snapshot?.accountId){const ctx=await visualContext(tabId,false).catch(()=>null);if(ctx&&ctx.accountId===result.snapshot.accountId&&ctx.url===result.snapshot.url&&ctx.filterSignature===result.snapshot.filterSignature&&ctx.pageKind===result.snapshot.pageKind){const policy=await callService('capture.vision.lookup',{accountId:ctx.accountId,origin:ctx.origin,pageKind:ctx.pageKind,layoutHash:ctx.layoutHash}).catch(()=>null);if(policy?.ok&&policy.result?.enabled)await observeLayout(ctx);}}return result;}
  finally{await recordDiagnostic(captureDiagnostic(result),{marketplace:result?.snapshot?.marketplace});}
 }
 async function captureTabWithRecovery(tabId,expected={}){
@@ -683,6 +688,7 @@ async function captureTabWithRecovery(tabId,expected={}){
    if(!ctx||ctx.accountId!==captured.snapshot?.accountId||ctx.url!==captured.snapshot?.url||ctx.filterSignature!==captured.snapshot?.filterSignature)return captured;
    const visual=captured.visual??await automaticVisualDiagnosis({...ctx,directorJobId:expected.directorJobId??null});
    captured.visual=visual;
+   if(expected.directorJobId)return {...captured,visual:{...visual,automaticResult:'Director: recuperação visual inconclusiva sem confirmação independente.'}};
    if(!visual?.diagnosis||expected.virtualized||expected.spaRecordIds!==undefined||expected.listingFingerprint!==undefined||expected.excludedListingIds)return captured;
    const rule=(['EXPLICIT_LISTING_TABLE','RETRY_DOM'].includes(visual.rule)?visual.rule:null)??(visual.diagnosis==='EMPTY_OR_LOADING'?'RETRY_DOM':(['TABLE_LAYOUT_CHANGED','LABELS_CHANGED'].includes(visual.diagnosis)&&ctx.pageKind==='seller_listings'?'EXPLICIT_LISTING_TABLE':null));
    if(!rule)return captured;
@@ -1841,6 +1847,9 @@ async function consultVisibleDirectorPage(ctx,payload,sourceUnchanged){
  return reply?.ok?reply.result?.directorAdvice??null:null;
 }
 async function automaticVisualDiagnosis(ctx){
+ // Director's pilot is strictly local even if the account has enabled external
+ // vision for other workflows. Do not trust an external cached diagnosis either.
+ if(ctx?.directorJobId)ctx={...ctx,automatic:false,apiFallback:false,diagnosis:null,rule:null};
  if(!ctx||(!ctx.localOcr&&!ctx.automatic&&!ctx.apiFallback)||ctx.diagnosis||visionRunning)return ctx;
  visionRunning=true;let tabId=null,sent=false,image=null;
  const payload={accountId:ctx.accountId,origin:ctx.origin,pageKind:ctx.pageKind,layoutHash:ctx.layoutHash};
@@ -1874,6 +1883,7 @@ async function automaticVisualDiagnosis(ctx){
    }catch{if(!ctx.automatic&&!ctx.apiFallback)return {...ctx,automaticResult:'OCR local indisponível.'};}
    if(!ctx.automatic&&!ctx.apiFallback)return {...ctx,automaticResult:'Imagem local indisponível.'};
   }
+  if(ctx.directorJobId)return {...ctx,automaticResult:'Director: evidência local inconclusiva; fallback externo bloqueado.'};
   const pending=(await chrome.storage.local.get(pendingKey))[pendingKey];
   if(pending&&Date.now()-pending.at<86400000)return {...ctx,automaticResult:'Consulta anterior sem resultado confirmado. Revise a aba Gemini; nenhum reenvio automático por 24 horas.'};
   // Capture before opening Gemini. A background marketplace tab is never activated for a screenshot.
@@ -1923,7 +1933,7 @@ async function automaticVisualDiagnosis(ctx){
   }
   throw Error('resposta não reconhecida no prazo');
  }catch(e){
-  if(!sent&&ctx.apiFallback){
+  if(!ctx.directorJobId&&!sent&&ctx.apiFallback){
    try{
     if(!await sourceUnchanged())return {...ctx,automaticResult:'Página alterada; diagnóstico cancelado.'};
     const result=await callHttp('capture.vision.api',{...payload,layout:ctx.layout,...(image?{screenshotPng:image.base64,expectedRevision:ctx.revision}:{})},27000);
