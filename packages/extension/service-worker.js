@@ -1746,7 +1746,7 @@ async function prepareVisualFallback(tabId, requireActive=true){
     const ctx=await visualContext(tabId,requireActive),payload={accountId:ctx.accountId,origin:ctx.origin,pageKind:ctx.pageKind,layoutHash:ctx.layoutHash};
     const cfg=await callService('capture.vision.lookup',payload);
     if(!cfg?.ok||!cfg.result?.enabled)return null;
-    return {...ctx,diagnosis:cfg.result.diagnosis,automatic:cfg.result.automatic===true,apiFallback:cfg.result.apiFallback===true,screenshotAutomatic:cfg.result.screenshotAutomatic===true,localOcr:cfg.result.localOcr===true,localOmni:cfg.result.localOmni===true,revision:cfg.result.revision,rule:cfg.result.rule??null};
+    return {...ctx,diagnosis:cfg.result.diagnosis,automatic:cfg.result.automatic===true,apiFallback:cfg.result.apiFallback===true,screenshotAutomatic:cfg.result.screenshotAutomatic===true,localOcr:cfg.result.localOcr===true,localOmni:cfg.result.localOmni===true,localQwen:cfg.result.localQwen===true,revision:cfg.result.revision,rule:cfg.result.rule??null};
   }catch{return null;}
 }
 // Only our newly opened Gemini tab, never an existing conversation. No account data,
@@ -1821,6 +1821,25 @@ function matchLocalVisualRoutes(expectedUrl,regions){
  }
  return [...new Set(found)].slice(0,50);
 }
+// A background Director tab is never activated. An already visible, identical
+// authorized page can supply a local image only after its own DOM read is empty.
+// Advisory output is deliberately not propagated to the recovery decision.
+async function consultVisibleDirectorPage(ctx,payload,sourceUnchanged){
+ if(!ctx.directorJobId||!ctx.localQwen||ctx.pageKind!=='seller_listings')return null;
+ const [tab]=await chrome.tabs.query({active:true,windowId:ctx.windowId});
+ if(!tab?.id||tab.id===ctx.tabId||tab.url!==ctx.url)return null;
+ const visible=await visualContext(tab.id,true);
+ const matches=visible.accountId===ctx.accountId&&visible.origin===ctx.origin&&visible.url===ctx.url&&visible.pageKind===ctx.pageKind&&visible.filterSignature===ctx.filterSignature&&visible.layoutHash===ctx.layoutHash;
+ if(!matches||!await sourceUnchanged())return null;
+ const ordinary=await chrome.tabs.sendMessage(tab.id,{type:'MI_CAPTURE_REQUEST',accountId:ctx.accountId,url:ctx.url,filterSignature:ctx.filterSignature}).catch(()=>null);
+ const snapshot=ordinary?.snapshot;
+ if(!ordinary?.ok||!snapshot||snapshot.accountId!==ctx.accountId||snapshot.url!==ctx.url||snapshot.pageKind!==ctx.pageKind||snapshot.filterSignature!==ctx.filterSignature||!Array.isArray(snapshot.listings)||snapshot.listings.length)return null;
+ const image=await automaticDiagnosisImage({...visible,screenshotAutomatic:true});
+ if(!image||!await sourceUnchanged()||!sameVisionContext(visible,await visualContext(tab.id,true)))return null;
+ const reply=await callHttp('capture.vision.local',{...payload,screenshotPng:image.base64,expectedRevision:ctx.revision,director:{jobId:ctx.directorJobId,url:ctx.url,filterSignature:ctx.filterSignature}},150000);
+ if(!await sourceUnchanged()||!sameVisionContext(visible,await visualContext(tab.id,true)))return null;
+ return reply?.ok?reply.result?.directorAdvice??null:null;
+}
 async function automaticVisualDiagnosis(ctx){
  if(!ctx||(!ctx.localOcr&&!ctx.automatic&&!ctx.apiFallback)||ctx.diagnosis||visionRunning)return ctx;
  visionRunning=true;let tabId=null,sent=false,image=null;
@@ -1836,8 +1855,9 @@ async function automaticVisualDiagnosis(ctx){
   if(ctx.localOcr){
    try{
     const localImage=await automaticDiagnosisImage({...ctx,screenshotAutomatic:true});
+    if(!localImage&&ctx.directorJobId){const advice=await consultVisibleDirectorPage(ctx,payload,sourceUnchanged);if(advice)return {...ctx,directorAdvice:advice,automaticResult:'Consulta local do Director registrada; nenhuma ação autorizada pelo modelo.'};}
     if(localImage&&await sourceUnchanged()){
-     const local=await callHttp('capture.vision.local',{...payload,screenshotPng:localImage.base64,expectedRevision:ctx.revision,...(ctx.directorJobId?{director:{jobId:ctx.directorJobId,url:ctx.url,filterSignature:ctx.filterSignature}}:{})},ctx.directorJobId?120000:50000);
+     const local=await callHttp('capture.vision.local',{...payload,screenshotPng:localImage.base64,expectedRevision:ctx.revision,...(ctx.directorJobId?{director:{jobId:ctx.directorJobId,url:ctx.url,filterSignature:ctx.filterSignature}}:{})},ctx.directorJobId?150000:50000);
      const result=local?.result;
      // Advisory output is never read as diagnosis, route, selector or recovery command.
      if(!await sourceUnchanged())return {...ctx,automaticResult:'Página alterada durante OCR local.'};
