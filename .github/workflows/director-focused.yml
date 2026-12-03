@@ -1,0 +1,41 @@
+name: Director focused homologation
+on:
+  push:
+    branches: [pilot/director-focused-fixture]
+permissions:
+  contents: read
+jobs:
+  director:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.16.0
+          cache: npm
+      - run: npm ci
+      - name: Isolated Playwright
+        run: |
+          npm install --prefix "$RUNNER_TEMP/lord-browser" --no-save --no-package-lock playwright@1.56.1
+          "$RUNNER_TEMP/lord-browser/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Load pinned skill in separate worktree
+        run: |
+          git fetch origin 1bb4f7ea9b94211257b9aba4c3a67879777702c6
+          git worktree add --detach "$RUNNER_TEMP/lord-skill" 1bb4f7ea9b94211257b9aba4c3a67879777702c6
+          test "$(git -C "$RUNNER_TEMP/lord-skill" rev-parse HEAD)" = 1bb4f7ea9b94211257b9aba4c3a67879777702c6
+          git rev-parse HEAD
+          cat "$RUNNER_TEMP/lord-skill/.agents/skills/lord-homologacao/SKILL.md"
+      - name: Focused Director collection through project skill
+        run: |
+          export LORD_PLAYWRIGHT_MODULE="$RUNNER_TEMP/lord-browser/node_modules/playwright/index.mjs"
+          export LORD_UI_ARTIFACTS="$GITHUB_WORKSPACE/director-evidence"
+          node "$RUNNER_TEMP/lord-skill/.agents/skills/lord-homologacao/scripts/check.mjs" --repo "$GITHUB_WORKSPACE" director
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Director-focused-evidence
+          path: director-evidence/
+          if-no-files-found: warn
