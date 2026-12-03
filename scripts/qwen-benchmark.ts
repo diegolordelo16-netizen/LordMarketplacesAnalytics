@@ -8,7 +8,7 @@ async function main(){
  const ocrMs=performance.now()-start;
  const attempted=!baseline.candidate&&qwenGeometry(ocr).length>=3;
  const modelStart=performance.now();
- const answer=attempted?await runLocalQwen(ocr):null;
+ const answer=attempted?await runLocalQwen(ocr,process.env.LORD_QWEN_DATA_DIR):null;
  const qwenMs=attempted?performance.now()-modelStart:0;
  const hint=answer&&!answer.uncertain&&answer.screen==='TABLE'&&answer.evidence.length>=3&&answer.elements.includes('ROW')&&baseline.labels>=2?'LABELS_CHANGED':null;
  console.log(JSON.stringify({baseline:baseline.candidate,combined:baseline.candidate??hint,attempted,validResponse:answer!==null,ocrMs,qwenMs,detectorStatus:ocr.detectorStatus,regions:qwenGeometry(ocr).length}));
