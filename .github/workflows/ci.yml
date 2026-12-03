@@ -89,6 +89,9 @@ jobs:
         run: |
           LORD_PLAYWRIGHT_MODULE="$RUNNER_TEMP/lord-browser/node_modules/playwright/index.mjs" node scripts/ui-browser-e2e.mjs
           LORD_PLAYWRIGHT_MODULE="$RUNNER_TEMP/lord-browser/node_modules/playwright/index.mjs" node scripts/extension-browser-e2e.mjs
+      - name: Director real browser collection on isolated synthetic seller
+        if: github.head_ref == 'pilot/director-qwen-selective'
+        run: LORD_PLAYWRIGHT_MODULE="$RUNNER_TEMP/lord-browser/node_modules/playwright/index.mjs" node scripts/director-browser-pilot-e2e.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
