@@ -39,11 +39,12 @@ try{
  await panel.locator('#manual-port').fill(origin.split(':').at(-1));await panel.locator('#manual-token').fill(token);await panel.locator('#manual-save').click();
  await panel.waitForFunction(()=>document.querySelector('#manual-out')?.textContent?.includes('sinal de vida confirmado'),{},{timeout:60000});
  const sellerOrigin='https://vendedores.mercadolivre.com.br',url=sellerOrigin+'/anuncios';
- const external='MLB123456789';let phase='seed';
+ const external='MLB123456789';let phase='seed';const served=[];
  const date=(n)=>new Date(Date.now()+n*86400000).toISOString().slice(0,10);
  await context.route(sellerOrigin+'/**',route=>{
-  const dates=phase==='closed'?'<label>Início<input type="date" name="start_date" value="'+date(-30)+'"></label><label>Fim<input type="date" name="end_date" value="'+date(-1)+'"></label>':'';
-  const body=phase==='login'?'<form action="/login"><input type="password"></form>':'<header><button data-testid="user-name">Loja Director CI</button></header><main><h1>Anúncios</h1>'+dates+'<table><thead><tr><th>Publicação</th><th>Preço</th><th>Estoque</th><th>Visitas</th><th>Pedidos</th></tr></thead><tbody><tr data-item-id="'+external+'"><td><h2>Produto sintético</h2><div>#123456789</div></td><td>R$ 100,00</td><td>'+ (phase==='seed'?9:15)+'</td><td>200</td><td>10</td></tr></tbody></table></main>';
+  served.push({phase,path:new URL(route.request().url()).pathname});
+ const dates=phase==='closed'?'<label>Início<input type="date" name="start_date" value="'+date(-30)+'"></label><label>Fim<input type="date" name="end_date" value="'+date(-1)+'"></label>':'';
+  const body=phase==='login'?'<form action="/login"><input type="password"></form>':'<header><button data-testid="user-name" '+(phase==='closed'?'hidden':'')+'>Loja Director CI</button></header>'+(phase==='closed'?'<script>setTimeout(()=>document.querySelector(\'[data-testid="user-name"]\').hidden=false,900)</script>':'')+'<main><h1>Anúncios</h1>'+dates+'<table><thead><tr><th>Publicação</th><th>Preço</th><th>Estoque</th><th>Visitas</th><th>Pedidos</th></tr></thead><tbody><tr data-item-id="'+external+'"><td><h2>Produto sintético</h2><div>#123456789</div></td><td>R$ 100,00</td><td>'+ (phase==='seed'?9:15)+'</td><td>200</td><td>10</td></tr></tbody></table></main>';
   return route.fulfill({status:200,contentType:'text/html',body:'<!doctype html><html lang="pt-BR"><meta charset="UTF-8"><body>'+body+'</body></html>'});
  });
  const seller=await context.newPage();await seller.goto(url);
@@ -73,7 +74,8 @@ try{
   row=query('SELECT * FROM director_collections WHERE id=?',jobId);
   if(['RECONCILED','REVIEW'].includes(row.status))break;
  }
- assert.equal(row?.status,'RECONCILED',JSON.stringify({status:row?.status,reason:row?.reason,worker:await worker.evaluate(()=>browserAgentLoad())}));
+ assert.equal(row?.status,'RECONCILED',JSON.stringify({status:row?.status,reason:row?.reason,served,worker:await worker.evaluate(()=>browserAgentLoad())}));
+ assert.ok(served.some(x=>x.phase==='closed'&&x.path==='/anuncios'),'background listing must use fixture');
  assert.equal(row.account_id,accountId);assert.ok(row.capture_key&&row.snapshot_id);
  const snapshot=query('SELECT * FROM listing_snapshots WHERE id=?',row.snapshot_id);
  assert.equal(snapshot.account_id,accountId);assert.equal(snapshot.source_class,'A_PRIMARY_UI');assert.equal(JSON.parse(snapshot.metrics_json).stockAvailable,15);
