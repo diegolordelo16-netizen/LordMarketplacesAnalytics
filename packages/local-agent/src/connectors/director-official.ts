@@ -41,7 +41,8 @@ export async function readOfficialListingEvidence(id:OfficialConnector,c:Config,
   if(item.has_model!==false||item.item_status!=='NORMAL')throw new ProviderError('ESCOPO_NAO_COMPARAVEL');
   if(sku(item.item_sku)!==expected.sku)mismatch();
   const prices=arr(item.price_info);
-  if(prices.length===1&&prices[0]?.currency==='BRL'){add('price',prices[0].current_price,'BRL');add('originalPrice',prices[0].original_price,'BRL');}
+  if(prices.length>1||(prices.length===1&&prices[0]?.currency!=='BRL'))throw new ProviderError('UNIDADE_OU_PRECO_AMBIGUO');
+  if(prices.length===1){add('price',prices[0]?.current_price,'BRL');add('originalPrice',prices[0]?.original_price,'BRL');}
   add('stockAvailable',obj(obj(item.stock_info_v2).summary_info).total_available_stock,'COUNT');
  }else{
   if(!expected.sku||listing!=='SKU:'+expected.sku||!/^[A-Za-z0-9_.-]{1,100}$/.test(expected.sku))mismatch();

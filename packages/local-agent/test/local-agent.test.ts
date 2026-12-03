@@ -5248,7 +5248,7 @@ describe('Director collection — real SQLite and capture receipts',()=>{
  const accountId='director-capture',listingId='director-capture-list',external='MLB123456789',origin='https://vendedores.mercadolivre.com.br',url=origin+'/anuncios';
  const proof=(jobId:string,filterSignature:string,at:string,metrics:Record<string,number>)=>({jobId,source:'STRUCTURED_DOM',accountId,url,filterSignature,observedAt:at,rows:[{listingId:external,sku:null,fields:Object.fromEntries(Object.entries(metrics).map(([key,value])=>[key,{value,unit:['price','gmv','netRevenue'].includes(key)?'BRL':'COUNT'}]))}]});
  const period=()=>{const day=86400000;return 'start_date='+new Date(Date.now()-30*day).toISOString().slice(0,10)+'|end_date='+new Date(Date.now()-day).toISOString().slice(0,10);};
- async function setup(){
+ async function setup(officialApiEvidence=false){
   seedImportAccount(accountId);
   const at=new Date().toISOString();
   db.db.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(listingId,accountId,'mercado_livre',external,'Fixture','ACTIVE',at,at);
@@ -5257,7 +5257,7 @@ describe('Director collection — real SQLite and capture receipts',()=>{
   expect((await call('capture.ingest',{...base,captureKey})).result).toMatchObject({ok:true});
   expect((await call('navigation.observe',{accountId,origin,route:'/anuncios',pageKind:'seller_listings'})).ok).toBe(true);
   expect((await call('navigation.experience.record',{accountId,origin,url,goal:'LISTINGS',filterSignature:base.filterSignature,captureKey,methods:['capture.ingest'],hash:'b'.repeat(64)})).result).toMatchObject({ok:true});
-  const policy={enabled:true,automatic:true,collectEvidence:true,objectives:[{goal:'PROFIT',weight:90}],maxSpecialists:1};
+  const policy={enabled:true,automatic:true,collectEvidence:true,...(officialApiEvidence?{officialApiEvidence:true}:{}),objectives:[{goal:'PROFIT',weight:90}],maxSpecialists:1};
   const config=await call('director.policy.set',{accountId,expectedRevision:null,policy,confirmed:true});expect(config.ok).toBe(true);
   const revision=(config.result as {revision:string}).revision;
   const p=await call('director.plan.create',{accountId,expectedRevision:revision,requestId:'123e4567-e89b-42d3-a456-426614174099',listingIds:[listingId],days:30,automatic:true,confirmed:true});expect(p.ok).toBe(true);
@@ -5422,6 +5422,33 @@ describe('Director collection — real SQLite and capture receipts',()=>{
   const snapshot=db.row<{metrics_json:string;evidence_json:string}>("SELECT s.metrics_json,s.evidence_json FROM listing_snapshots s JOIN director_collections c ON c.snapshot_id=s.id WHERE c.id=?",freshId)!;
   expect(JSON.parse(snapshot.metrics_json).price).toBe(101);
   expect(JSON.parse(JSON.parse(snapshot.evidence_json).directorCrossCheck)).toMatchObject({usedLearnedRule:true,confirmed:['price','stockAvailable']});
+ });
+ it('cross-checks official API through authenticated IPC and real SQLite; divergence is excluded and receipt replay makes no remote call',async()=>{
+  const {base,job}=await setup(true);
+  const connectorId='mercado_livre_official_api',accessToken='fixture-only-token',sellerId='123456789';
+  const owner=db.row<{user_id:string}>('SELECT user_id FROM director_collections WHERE id=?',job.id)!;
+  db.db.prepare('INSERT INTO settings(key,value_json,updated_at,updated_by) VALUES(?,?,?,?)').run('seller_identity:'+accountId,JSON.stringify({officialSellerId:sellerId,origin,source:'VISIBLE_LABEL'}),new Date().toISOString(),owner.user_id);
+  const transport=vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({id:Number(sellerId),site_id:'MLB'})).mockResolvedValueOnce(Response.json({id:Number(sellerId),site_id:'MLB'})).mockResolvedValueOnce(Response.json({id:external,seller_id:Number(sellerId),site_id:'MLB',status:'active',currency_id:'BRL',variations:[],attributes:[]})).mockResolvedValueOnce(Response.json({currency_id:'BRL',amount:99}));
+  vi.stubGlobal('fetch',transport);
+  try{
+   expect((await call('connector.configure',{connectorId,provider:'MARKETPLACE_SERVICE',publicConfig:{accountId,sellerId},secrets:{accessToken}})).ok).toBe(true);
+   expect((await call('connector.test',{connectorId})).result).toMatchObject({ok:true});
+   expect((await call('connector.setEnabled',{connectorId,enabled:true})).ok).toBe(true);
+   const filterSignature=period(),captureKey=(await import('node:crypto')).createHash('sha256').update(JSON.stringify([job.id,accountId,url,'seller_listings',filterSignature])).digest('hex');
+   const at=new Date().toISOString();
+   const payload={...base,captureKey,filterSignature,collectedAt:at,referenceAt:at,evidence:{filtersAndPeriod:filterSignature},directorEvidence:proof(job.id,filterSignature,at,{price:100,stockAvailable:15}),listings:[{listingId:external,price:100,stockAvailable:15}]};
+   const captured=await call('capture.ingest',payload);expect(captured.ok,JSON.stringify(captured.error)).toBe(true);
+   expect(captured.result).toMatchObject({ok:true,listingsIngested:1});
+   expect(transport).toHaveBeenCalledTimes(4);
+   expect((await call('director.collection.receipt',{jobId:job.id,accountId,origin,url,pageKind:'seller_listings',filterSignature,captureKey,methods:['capture.ingest']})).result).toMatchObject({status:'RECONCILED'});
+   const snapshot=db.row<{metrics_json:string;evidence_json:string}>('SELECT s.metrics_json,s.evidence_json FROM listing_snapshots s JOIN director_collections c ON c.snapshot_id=s.id WHERE c.id=?',job.id)!;
+   expect(JSON.parse(snapshot.metrics_json)).toEqual({stockAvailable:15});
+   expect(JSON.parse(JSON.parse(snapshot.evidence_json).directorCrossCheck)).toMatchObject({officialApi:'OBSERVED',officialConnector:connectorId,inconclusive:{price:'OFFICIAL_VALUE_DIVERGENCE'}});
+   expect(snapshot.evidence_json).not.toContain(accessToken);
+   expect((await call('capture.ingest',payload)).result).toMatchObject({ok:true,listingsIngested:1});
+   expect(transport).toHaveBeenCalledTimes(4);
+   expect(db.row<{n:number}>("SELECT COUNT(*) n FROM connector_request_log WHERE connector_id=? AND operation='DIRECTOR_READ'",connectorId)?.n).toBe(3);
+  }finally{vi.unstubAllGlobals();}
  });
  it('blocks further navigation after policy revocation and does not re-dispatch an uncertain job',async()=>{
   const {job,revision,policy}=await setup();

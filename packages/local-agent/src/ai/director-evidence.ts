@@ -15,7 +15,7 @@ const valid=(value:unknown,unit:Unit):value is number=>{
  return value<=5;
 };
 export function crossCheckDirectorCapture(data:CaptureIngest,target:Target,now=Date.now(),official?:OfficialCheck){
- const result={version:1,source:'STRUCTURED_DOM' as const,listingId:target.listingId,sku:target.sku,confirmed:[] as string[],inconclusive:{} as Record<string,string>,reason:'',readerProfile:data.directorEvidence?.readerProfile??'BASELINE_DOM',layoutHash:data.directorEvidence?.layoutHash??null,observedAt:data.directorEvidence?.observedAt??null,usedLearnedRule:data.directorEvidence?.usedLearnedRule===true,officialApi:official?.state??'DISABLED',officialReason:official&&official.state!=='OBSERVED'?official.reason:null,officialFields:[] as string[],officialConnector:official?.state==='OBSERVED'?official.evidence.connector:null};
+ const result={version:1,source:'STRUCTURED_DOM' as const,listingId:target.listingId,sku:target.sku,confirmed:[] as string[],inconclusive:{} as Record<string,string>,reason:'',readerProfile:data.directorEvidence?.readerProfile??'BASELINE_DOM',layoutHash:data.directorEvidence?.layoutHash??null,observedAt:data.directorEvidence?.observedAt??null,usedLearnedRule:data.directorEvidence?.usedLearnedRule===true,officialApi:official?.state??'DISABLED',officialReason:official&&official.state!=='OBSERVED'?official.reason:null,officialFields:[] as string[],officialConnector:official?.state==='OBSERVED'?official.evidence.connector:null,officialObservedAt:official?.state==='OBSERVED'?official.evidence.observedAt:null};
  const deny=(reason:string)=>({listing:null,report:{...result,reason}});
  const p=data.directorEvidence;
  if(!p)return deny('MISSING_INDEPENDENT_EVIDENCE');
