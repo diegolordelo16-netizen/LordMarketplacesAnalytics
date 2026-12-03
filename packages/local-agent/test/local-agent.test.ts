@@ -595,7 +595,7 @@ describe('Lote competitivo da loja',()=>{
     const accountId='store-batch-a',other='store-batch-b',at=new Date().toISOString();
     seedImportAccount(accountId);seedImportAccount(other);
     const products=new Map<string,string>();
-    for(const [key,title] of [['1','Capacete A'],['2','@Capacete B'],['3','Capacete C já ativo'],['4','Capacete fora de venda']]){
+    for(const [key,title] of [['1','Capacete A'],['2','@Capacete B'],['3','Capacete C já ativo'],['4','Capacete fora de venda']] as const){
       const externalId='MLB345678'+key,listingId='batch-list-'+key,url='https://produto.mercadolivre.com.br/MLB-345678'+key+'-cap-_JM';
       db.db.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,url,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)')
         .run(listingId,accountId,'mercado_livre',externalId,title,url,key==='4'?'PAUSED':'ACTIVE',at,at);
