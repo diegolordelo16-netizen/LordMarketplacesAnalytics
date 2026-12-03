@@ -1,5 +1,5 @@
 import { describe,it,expect,vi } from 'vitest';
-import { readReport,refreshAccess,shopeeUrl,verifyMarketplace,windowDays,type RequestFn } from '../src/connectors/sync';
+import { readReport,readMercadoFee,refreshAccess,shopeeUrl,verifyMarketplace,windowDays,type RequestFn } from '../src/connectors/sync';
 import { createHmac } from 'node:crypto';
 describe('adaptadores oficiais com respostas simuladas',()=>{
   it('Search Console preserva CTR zero e não inventa dias ausentes',async()=>{
@@ -31,5 +31,37 @@ describe('adaptadores oficiais com respostas simuladas',()=>{
     const request=vi.fn<RequestFn>().mockResolvedValueOnce({access_token:'new',refresh_token:'new-refresh'}).mockResolvedValueOnce({access_token:''});
     expect(await refreshAccess('mercado_livre_official_api',cfg,s,request)).toMatchObject({accessToken:'new',refreshToken:'new-refresh'});
     await expect(refreshAccess('mercado_livre_official_api',cfg,s,request)).rejects.toThrow('REFRESH_RECUSADO');
+  });
+});
+
+
+describe('cotação de tarifas do Mercado Livre',()=>{
+  const config={accountId:'store',sellerId:'123'},credentials={accessToken:'connector-token'};
+  const seller={id:123,site_id:'MLB'};
+  const item={id:'MLB123456',seller_id:123,site_id:'MLB',currency_id:'BRL',status:'active',buying_mode:'buy_it_now',
+    category_id:'MLB1234',listing_type_id:'gold_special',shipping:{mode:'me2',logistic_type:'drop_off'}};
+  it('propaga preço, categoria, modalidade e logística e não expõe token',async()=>{
+    const request=vi.fn<RequestFn>().mockResolvedValueOnce(seller).mockResolvedValueOnce(item).mockResolvedValueOnce({
+      currency_id:'BRL',listing_type_id:'gold_special',sale_fee_amount:12.4,sale_fee_details:{fixed_fee:0}
+    });
+    const r=await readMercadoFee(config,credentials,item.id,7234,request);
+    expect(r).toMatchObject({source:'OFFICIAL_LISTING_QUOTE',priceCents:7234,saleFeeCents:1240,fixedFeeCents:0,freightIncluded:false});
+    const url=new URL(request.mock.calls[2]![0]);
+    expect(Object.fromEntries(url.searchParams)).toMatchObject({price:'72.34',category_id:'MLB1234',listing_type_id:'gold_special',shipping_mode:'me2',logistic_type:'drop_off',channel:'marketplace'});
+    expect(url.toString()).not.toContain(credentials.accessToken);
+    expect(JSON.stringify(r)).not.toContain(credentials.accessToken);
+  });
+  it('bloqueia anúncio de outra loja e ausência de logística antes de consultar tarifa',async()=>{
+    for(const altered of [{...item,seller_id:999},{...item,shipping:{mode:'me2'}}]){
+      const request=vi.fn<RequestFn>().mockResolvedValueOnce(seller).mockResolvedValueOnce(altered);
+      await expect(readMercadoFee(config,credentials,item.id,7200,request)).rejects.toThrow();
+      expect(request).toHaveBeenCalledTimes(2);
+    }
+  });
+  it('rejeita resposta sem tarifa ou com moeda divergente',async()=>{
+    for(const body of [{currency_id:'ARS',listing_type_id:'gold_special'},{currency_id:'BRL',listing_type_id:'gold_special',sale_fee_details:{fixed_fee:0}}]){
+      const request=vi.fn<RequestFn>().mockResolvedValueOnce(seller).mockResolvedValueOnce(item).mockResolvedValueOnce(body);
+      await expect(readMercadoFee(config,credentials,item.id,7200,request)).rejects.toThrow();
+    }
   });
 });

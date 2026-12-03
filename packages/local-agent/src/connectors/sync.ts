@@ -50,7 +50,7 @@ export function shopeeUrl(path:string,c:Config,s:Secrets,refresh=false,now=Math.
   return u.toString();
 }
 export type RequestFn=(url:string,init:RequestInit)=>Promise<Record<string,unknown>>;
-export async function boundedRequest(url:string,init:RequestInit={}):Promise<Record<string,unknown>>{
+export async function boundedRequest(url:string,init:RequestInit={},singleListingQuote=false):Promise<Record<string,unknown>>{
   let response:Response;
   try{response=await fetch(url,{...init,redirect:'error',signal:AbortSignal.timeout(15000)});}catch{throw new ProviderError('FALHA_DE_CONEXAO');}
   if(!response.ok){void response.body?.cancel().catch(()=>{});throw new ProviderError('HTTP_'+response.status);}
@@ -58,7 +58,11 @@ export async function boundedRequest(url:string,init:RequestInit={}):Promise<Rec
   const chunks:Uint8Array[]=[];let bytes=0;
   try{for(;;){const {done,value}=await reader.read();if(done)break;bytes+=value.length;if(bytes>2*1024*1024){await reader.cancel();throw new ProviderError('RESPOSTA_EXCEDE_LIMITE');}chunks.push(value);}}
   catch(e){if(e instanceof ProviderError)throw e;throw new ProviderError('FALHA_DE_CONEXAO');}
-  try{return obj(JSON.parse(Buffer.concat(chunks).toString('utf8')));}catch{throw new ProviderError('RESPOSTA_INESPERADA');}
+  try{
+    const data=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if(singleListingQuote&&Array.isArray(data)&&data.length===1)return obj(data[0]);
+    return obj(data);
+  }catch{throw new ProviderError('RESPOSTA_INESPERADA');}
 }
 export async function refreshAccess(id:ConnectorId,c:Config,s:Secrets,request:RequestFn):Promise<Secrets>{
   if(!s.refreshToken)throw new ProviderError('CREDENCIAL_EXPIRADA');
@@ -134,4 +138,30 @@ export async function readReport(id:ConnectorId,c:Config,s:Secrets,from:string,t
   const next=obj(v.pagination??{}).nextToken;
   if(next!==undefined&&(typeof next!=='string'||!next||next.length>4096||next===cursor))throw new ProviderError('CURSOR_INVALIDO');
   return {rows,partial:!!cursor||!!next||Number(v.numberOfResults??rows.length)>rows.length,kind:'AMAZON_LISTING_SKUS',note:'Página de SKUs do vendedor no Brasil; não confirma métricas comerciais.',...(typeof next==='string'?{nextCursor:next}:{})};
+}
+
+/** Read-only listing quote for the verified connected seller; never a settlement fee. */
+export async function readMercadoFee(c:Config,s:Secrets,itemId:string,priceCents:number,request:RequestFn){
+  if(!/^MLB\d{5,17}$/.test(itemId)||!Number.isSafeInteger(priceCents)||priceCents<1||priceCents>10_000_000)throw new ProviderError('ANUNCIO_OU_PRECO_INVALIDO');
+  await verifyMarketplace('mercado_livre_official_api',c,s,request);
+  const headers={authorization:'Bearer '+s.accessToken,accept:'application/json'};
+  const item=await request('https://api.mercadolibre.com/items/'+itemId,{headers});
+  if(item.id!==itemId||String(item.seller_id)!==c.sellerId||item.site_id!=='MLB'||item.currency_id!=='BRL')throw new ProviderError('ANUNCIO_DE_OUTRA_LOJA');
+  if(item.status!=='active'||item.buying_mode!=='buy_it_now'||Array.isArray(item.channels)&&!item.channels.includes('marketplace'))throw new ProviderError('ANUNCIO_NAO_ELEGIVEL');
+  const category=String(item.category_id??''), listingType=String(item.listing_type_id??''), shipping=obj(item.shipping);
+  const mode=String(shipping.mode??''), logistics=String(shipping.logistic_type??'');
+  if(!/^MLB\d{3,12}$/.test(category)||!/^gold_(special|pro)$/.test(listingType)||!/^me[12]$/.test(mode)||!/^(?:drop_off|cross_docking|xd_drop_off|self_service|turbo|fulfillment|default)$/.test(logistics))throw new ProviderError('CONTEXTO_TARIFARIO_INCOMPLETO');
+  const url=new URL('https://api.mercadolibre.com/sites/MLB/listing_prices');
+  for(const [key,val] of Object.entries({price:(priceCents/100).toFixed(2),category_id:category,listing_type_id:listingType,currency_id:'BRL',logistic_type:logistics,shipping_mode:mode,channel:'marketplace',quantity:'1'}))url.searchParams.set(key,val);
+  const tags=Array.isArray(item.tags)?item.tags:[];
+  if(tags.includes('supermarket_eligible'))url.searchParams.set('tags','supermarket_eligible');
+  const body=await request(url.toString(),{headers});
+  if(body.listing_type_id!==listingType||body.currency_id!=='BRL')throw new ProviderError('COTACAO_DIVERGENTE');
+  const cents=(v:unknown)=>{const value=nonnegative(v);const cent=Math.round(value*100);if(!Number.isSafeInteger(cent)||cent>10_000_000||Math.abs(cent-value*100)>0.001)throw new ProviderError('COTACAO_INVALIDA');return cent;};
+  const saleFeeCents=cents(body.sale_fee_amount);
+  const details=obj(body.sale_fee_details);
+  const fixedFeeCents=cents(details.fixed_fee);
+  if(fixedFeeCents>saleFeeCents||saleFeeCents>priceCents)throw new ProviderError('COTACAO_INVALIDA');
+  return {source:'OFFICIAL_LISTING_QUOTE' as const,itemId,priceCents,category,listingType,shippingMode:mode,logistics,
+    saleFeeCents,fixedFeeCents,freightIncluded:false,observedAt:new Date().toISOString()};
 }

@@ -596,8 +596,23 @@ function realizedPayload(read,accountId){
   }
   return payload;
 }
+document.addEventListener('lord-profit-quote', event => {
+  const widget=event.target, input=event.detail;
+  if(widget?.localName!=='lord-profit'||!widget.closest('#view')||widget.dataset.account!==state.accountId||!input)return;
+  const accountId=state.accountId;
+  input.respond(api('connector.sync',{connectorId:'mercado_livre_official_api',accountId,confirmedExternal:true,
+    feeQuote:{itemId:input.itemId,priceCents:input.priceCents}}).then(result=>{
+      if(!widget.isConnected||state.accountId!==accountId||result.accountId!==accountId||!result.ok||!result.quote)throw Error();
+      return result.quote;
+    }));
+});
 async function viewFinance() {
-  return card('Registrar lucro realizado', state.accountId?`
+  const accountId=state.accountId;
+  const platform=({mercado_livre:'mercado',shopee:'shopee',tiktok_shop:'tiktok',shein:'shein',temu:'temu'})[state.activeAccounts?.find(x=>x.id===accountId)?.marketplace]||'';
+  const captured=platform==='mercado'?await api('capture.snapshot',{accountId}).catch(()=>[]):[];
+  const items=[...new Map((Array.isArray(captured)?captured:[]).filter(r=>r.marketplace==='mercado_livre'&&/^MLB-?\d{5,17}$/i.test(r.external_id??'')).slice(0,100).map(r=>[r.external_id.replace('-','').toUpperCase(),r])).entries()];
+  return card('Lord Profit · Precificação', '<datalist id="lord-profit-items">'+items.map(([id,r])=>'<option value="'+esc(id)+'" label="'+esc(r.title||id)+'"></option>').join('')+'</datalist><lord-profit data-account="'+esc(platform==='mercado'?accountId:'')+'" data-platform="'+esc(platform)+'"></lord-profit>')
+  + card('Registrar lucro realizado', state.accountId?`
     <p class="muted small">Informe valores efetivamente conciliados. Nenhum campo financeiro é preenchido automaticamente com zero. Não desconte duas vezes valores já incluídos na receita líquida.</p>
     <div class="form-grid"><label>Anúncio (ID interno, opcional)<input id="rp-listing" maxlength="200"></label><label>Início (UTC)<input type="date" id="rp-from"></label><label>Fim (UTC)<input type="date" id="rp-to"></label>
     ${REALIZED_FIELDS.map(([key,label])=>`<label>${esc(label)} (R$)<input id="rp-${key}" inputmode="decimal" placeholder="0,00"></label>`).join('')}</div>
