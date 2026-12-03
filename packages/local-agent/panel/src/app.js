@@ -371,6 +371,70 @@ const COCKPIT_ALIASES = {
   tasks:'fila jobs execucoes tarefas', listings:'anuncio produto captura sku', compare:'comparacao lojas periodos',
 };
 
+function cockpitBenchmarkMarkup(r){
+ if(!r)return '<p class="muted">Comece por produto e marca. O link do seu anúncio é opcional.</p>';
+ if(r.status==='queued'||r.status==='running')return '<p role="status">'+(r.status==='queued'?'Na fila. Deixe a extensão conectada ao Lord Analytics e o navegador aberto.':'Pesquisando a busca e as fichas públicas…')+'</p>';
+ if(r.status==='failed')return '<p role="status">'+esc(r.error||'Não foi possível verificar a busca.')+'</p>';
+ const info=r.result;if(!info)return '<p>Sem dados verificados.</p>';
+ const link=(raw,label)=>{try{const u=new URL(raw);if(u.protocol==='https:'&&['www.mercadolivre.com.br','produto.mercadolivre.com.br'].includes(u.hostname)&&!u.port&&!u.username&&!u.password)return '<a href="'+esc(u.href)+'" target="_blank" rel="noopener noreferrer">'+esc(label)+'</a>';}catch{}return esc(label);};
+ const count=n=>Number.isSafeInteger(n)?num(n):'Não verificado';
+ const tokens=s=>String(s).toLowerCase().normalize('NFD').replace(/\p{M}/gu,'').match(/[a-z0-9]+/g)||[];
+ const termCount=s=>{const a=new Set(tokens(s));return [...new Set(tokens(r.product+' '+r.brand).filter(t=>t.length>2))].filter(t=>a.has(t));};
+ const format=(x,own=false)=>{
+   if(!x)return '<p>Não consegui verificar a ficha. Não inferi a ausência de conteúdo.</p>';
+   const present=termCount(x.title);
+   const fields=x.fields||[], density=Number.isSafeInteger(x.words)&&x.words>=30?(fields.length*100/x.words).toLocaleString('pt-BR',{maximumFractionDigits:1}):null;
+   return '<dl><dt>Título e SEO</dt><dd>'+esc(x.title)+' · '+num(x.title.length)+' caracteres · '+esc(present.join(', ')||'termos pesquisados não localizados')+'</dd>'+
+     '<dt>Fotos</dt><dd>'+count(x.photos)+(x.photoHints?.length?' · Rótulos da galeria: '+esc(x.photoHints.join(', ')):' · Estilos não confirmados')+'</dd>'+
+     '<dt>Vídeo</dt><dd>'+(x.clip?'Sinal de clipe verificado':'Não confirmado')+'</dd>'+
+     '<dt>Clareza da descrição</dt><dd>'+(fields.length?esc(fields.join(', ')):'Nenhum dos campos avaliados foi confirmado no texto')+'</dd>'+
+     '<dt>Densidade de informação</dt><dd>'+count(x.words)+' palavras'+(density?' · '+density+' tipos de informação por 100 palavras':'')+' no trecho lido. Não é nota de SEO.</dd>'+
+     (x.description?'<dt>Descrição</dt><dd>'+esc(x.description)+'</dd>':'')+
+     '<dt>Loja da oferta exibida</dt><dd>'+esc(x.seller||'Não confirmada')+'</dd>'+
+     (own?'':'<dt>Vendas na ficha</dt><dd>'+esc(x.soldBadge||'Não exibidas')+'</dd>')+'</dl>';
+ };
+ const own=info.own;
+ const gaps=[];
+ if(own){
+   if(!termCount(own.title).length)gaps.push('Confirme se vale incluir marca e produto de forma natural no título.');
+   const fields=new Set(own.fields);
+   const members=info.candidates.filter(c=>c.detail);
+   for(const k of ['medidas','como medir','conteúdo da caixa','compatibilidade','material','garantia']){
+     const withField=members.filter(c=>c.detail.fields.includes(k));
+     if(own.description&&!fields.has(k)&&withField.length)gaps.push('No seu texto, não identifiquei '+k+'. A referência '+withField[0].title+' informa esse ponto. Confira se se aplica ao seu modelo.');
+   }
+   if(!own.clip&&members.some(c=>c.detail.clip))gaps.push('Confira se sua galeria tem clipe. Há sinal de vídeo em pelo menos uma referência.');
+   const more=members.find(c=>Number.isSafeInteger(c.detail.photos)&&Number.isSafeInteger(own.photos)&&c.detail.photos>own.photos);
+   if(more)gaps.push('Uma das referências exibe mais imagens. Compare os ângulos e os detalhes úteis, não apenas a quantidade.');
+ }
+ const positions=[...info.candidates].sort((a,b)=>a.position-b.position);
+ const group=(c)=>{
+   const label=c.soldLabel||c.detail?.soldBadge;
+   if(!label)return '';
+   return (c.url.includes('www.mercadolivre.com.br/')?'Catálogo':'Anúncio individual')+' · '+(/mês passado/i.test(label)?'mês passado':'período não informado');
+ };
+ const soldFloor=c=>{
+   const label=c.soldLabel||c.detail?.soldBadge||'';
+   const m=label.match(/(\d[\d.]*)(?:,(\d+))?\s*(mil)?/i);
+   return m?Number(m[1].replaceAll('.','')+(m[2]?'.'+m[2]:''))*(m[3]?1000:1):0;
+ };
+ const grouped=new Map();
+ for(const c of positions){const k=group(c);if(!k)continue;const g=grouped.get(k)??[];g.push(c);grouped.set(k,g);}
+ const summary='<details class="card cockpit-benchmark-item"><summary>Posições observadas e vendas públicas</summary><div class="card-body">'+
+   '<h4>Posições dos anúncios analisados</h4><ol>'+positions.map(c=>'<li>Posição '+num(c.position)+': '+link(c.url,c.title)+(c.sponsored?' (patrocinado)':'')+'</li>').join('')+'</ol>'+
+   ([...grouped].map(([k,a])=>'<h4>'+esc(k)+'</h4><ol>'+a.sort((x,y)=>soldFloor(y)-soldFloor(x)||x.position-y.position).map(c=>'<li>'+link(c.url,c.title)+' · '+esc(c.soldLabel||c.detail?.soldBadge)+'</li>').join('')+'</ol>').join('')||'<p>Sem vendas públicas para ordenar neste recorte.</p>')+'</div></details>';
+ const cards=positions.map(c=>{
+   const catalog=c.url.includes('www.mercadolivre.com.br/');
+   return '<details class="card cockpit-benchmark-item"><summary><b>'+esc(c.title)+'</b> · posição '+num(c.position)+' · '+
+    esc(c.soldLabel||c.detail?.soldBadge||'vendas não exibidas')+(c.sponsored?' · Patrocinado':'')+'</summary><div class="card-body">'+
+    '<p>'+link(c.url,'Abrir fonte')+' · '+(catalog?'Catálogo: volumes podem ser compartilhados.':'Anúncio individual.')+'</p>'+format(c.detail)+'</div></details>';
+ }).join('');
+ return '<p>'+esc(r.product+' · '+r.brand)+' · '+num(info.candidates.length)+' de até '+num(info.observed)+' cartões válidos no recorte. Posição observada e selo de vendas não provam ranking geral.</p>'+
+   (r.ownUrl?'<details class="card cockpit-benchmark-item" open><summary><b>Meu anúncio</b></summary><div class="card-body">'+link(r.ownUrl,'Abrir meu anúncio')+
+   format(own,true)+(gaps.length?'<h3>O que revisar primeiro</h3><ul>'+gaps.map(g=>'<li>'+esc(g)+'</li>').join('')+'</ul>':'')+'</div></details>':'')+
+   (positions.length?summary:'')+'<h3>Referências encontradas</h3>'+(!cards?'<p>Nenhum anúncio correspondeu a produto e marca neste recorte.</p>':cards);
+}
+
 async function viewExec() {
   const generation = viewRenderSequence;
   const selectedAccount = state.accountId;
@@ -469,6 +533,14 @@ async function viewExec() {
       </nav>
 
       ${failures.length ? `<details class="exec-failures"><summary>${failures.length} ${failures.length === 1 ? 'fonte indisponível' : 'fontes indisponíveis'}</summary><ul>${failures.map(([name, value]) => `<li>${esc(name)} · ${esc(value.error)}</li>`).join('')}</ul></details>` : ''}
+
+      ${card('Busca de mercado',`<p class="muted">Compare anúncios públicos do Mercado Livre. Não altera anúncios nem usa estimativas externas.</p>
+        <div class="form-grid"><label>Produto<input id="cockpit-bench-product" maxlength="100" placeholder="Capacete"></label>
+        <label>Marca<input id="cockpit-bench-brand" maxlength="80" placeholder="Norisk"></label>
+        <label class="wide">Link do meu anúncio (opcional)<input id="cockpit-bench-own" type="url" maxlength="2048"></label></div>
+        <div class="actions"><button type="button" class="btn primary" data-act="cockpit-benchmark-start">Buscar e analisar</button>
+        <button type="button" class="btn" data-act="cockpit-benchmark-refresh">Ver resultado</button></div>
+        <div id="cockpit-benchmark-out" aria-live="polite"><p class="muted">Preencha produto e marca para começar.</p></div>`)}
 
       <section class="card exec-filters" aria-label="Filtros do painel">
         <div class="exec-filter-head"><h3>Filtros dos indicadores</h3><span>Recência das capturas</span></div>
@@ -4139,6 +4211,21 @@ const ACTIONS = {
   'search-demo': () => {
     $('#search-out').innerHTML='<p class="muted small">Exemplo ilustrativo, sem gravação no banco.</p>'+table(['Título fictício','Marketplace','Preço fictício'],['<tr><td>Capacete demonstrativo</td><td>Mercado Livre</td><td>R$ 439,00</td></tr>'],'');
     initializeTables($('#search-out'));
+  },
+  'cockpit-benchmark-start':async()=>{
+    const host=$('#cockpit-benchmark-out'),generation=viewRenderSequence;
+    if(!host)return;
+    const product=$('#cockpit-bench-product').value.trim(),brand=$('#cockpit-bench-brand').value.trim(),ownUrl=$('#cockpit-bench-own').value.trim();
+    await api('competitor.cockpitBenchmark',{action:'request',product,brand,...(ownUrl?{ownUrl}:{})});
+    if(generation!==viewRenderSequence||host!==$('#cockpit-benchmark-out'))return;
+    host.innerHTML=cockpitBenchmarkMarkup({status:'queued'});
+  },
+  'cockpit-benchmark-refresh':async()=>{
+    const host=$('#cockpit-benchmark-out'),generation=viewRenderSequence;
+    if(!host)return;
+    const r=await api('competitor.cockpitBenchmark',{action:'latest'});
+    if(generation!==viewRenderSequence||host!==$('#cockpit-benchmark-out'))return;
+    host.innerHTML=cockpitBenchmarkMarkup(r);
   },
   'autocomp-research':async()=>{
     const accountId=state.accountId,title=$('#autocomp-title').value.trim(),brand=$('#autocomp-brand').value.trim(),marketplaces=$$('.autocomp-mp').filter(c=>c.checked).map(c=>c.value);

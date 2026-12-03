@@ -1,0 +1,9 @@
+# Busca de mercado no Cockpit
+
+Em **Cockpit → Busca de mercado**, preencha **Produto** e **Marca**. Exemplo: `capacete` e `Norisk`. Se quiser comparar, informe também o link público do próprio anúncio. Não é necessário escolher uma conta de marketplace, mas o painel e a extensão precisam estar conectados ao mesmo usuário local. O botão **Buscar e analisar** coloca o trabalho na fila da extensão. **Ver resultado** consulta a última tentativa, isolada por usuário.
+
+Primeiro piloto: Mercado Livre BR; recorte dos primeiros 20 cartões e até 10 referências relevantes, sem completar com itens de outra marca, acessórios não solicitados ou dados inventados. Posição é a do cartão observado. Selos de vendidos são rótulos publicados, não pedidos exatos; não misturar catálogos com desempenho do vendedor ou janelas diferentes. Dados ausentes não significam zero. Patrocínio só é mostrado quando encontrado.
+
+Ao abrir uma ficha reconhecida, lê título, texto visível da descrição, termos da busca presentes no título, contagem da galeria quando explícita, rótulos visuais públicos e sinal de clipe. A densidade descritiva usa grupos de informação identificados por 100 palavras nos textos de pelo menos 30 palavras. É um indicador editorial, não uma nota de SEO ou estimativa de conversão. Os estilos de foto só aparecem quando há rótulo; não há classificação visual das imagens nem verificação de todas as miniaturas. Se não confirmar a ficha completa, preserva apenas a evidência da busca. O link próprio não entra na lista de rivais nem é alterado. Comparações de texto são sugestões, não certeza de que variantes sejam idênticas.
+
+Não usa JoomPulse e não publica nem altera anúncios. Sem login automático, chamadas externas de IA ou contorno de verificação. As abas temporárias são fechadas ao terminar. O próximo passo é homologar em navegador com uma consulta comercial real, medir cobertura e acrescentar classificação visual de fotos quando houver evidência.

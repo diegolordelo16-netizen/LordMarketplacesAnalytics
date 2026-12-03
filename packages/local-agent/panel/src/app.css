@@ -813,3 +813,9 @@ body{font-family:var(--lord-font)}
 #autocomp-summary-out .kpi[aria-pressed="true"] { outline: 2px solid #36b8cf; outline-offset: -2px; }
 #autocomp-summary-out .kpi { text-align: start; cursor: pointer; }
 #autocomp-summary-out .kpi strong { display: block; font-size: 1.8rem; }
+
+.cockpit-benchmark-item {margin: 8px 0;}
+.cockpit-benchmark-item summary {padding: 12px;cursor:pointer;}
+.cockpit-benchmark-item dl {display:grid;grid-template-columns:minmax(7rem,14rem) 1fr;gap:8px;}
+.cockpit-benchmark-item dd {margin:0;white-space:pre-wrap;overflow-wrap:anywhere;}
+@media(max-width:650px){.cockpit-benchmark-item dl {display:block;}.cockpit-benchmark-item dt {font-weight:600;margin-top:8px;}}

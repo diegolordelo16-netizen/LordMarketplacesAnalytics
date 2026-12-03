@@ -63,6 +63,7 @@ export const TABLE_SPECS: TableSpec[] = [
   // ---------------------------------------------------------------- concorrência & mercado
   { name: 'competitor_content_observations', purpose: 'descrições, promoções e evidência visual comparável com origem e data', scope: ['account_id','own_product_id','candidate_id'], retention: 'permanente' },
   { name: 'competitor_autosheets', purpose: 'CSV imutável por ciclo autorizado da pesquisa competitiva', scope: ['job_id'], retention: 'permanente' },
+  { name: 'cockpit_benchmark_jobs', purpose: 'Pesquisa pública e laudo do Cockpit', scope: ['requested_by'], retention: 'permanente' },
   { name: 'competitor_store_batches', purpose: 'Lote de varredura criado explicitamente pelo usuário', scope: ['account_id','requested_by'], retention: 'permanente' },
   { name: 'competitor_store_batch_members', purpose: 'Conjunto congelado de anúncios selecionados e ignorados', scope: ['batch_id'], retention: 'permanente' },
   { name: 'competitor_store_batch_outcomes', purpose: 'Desfecho de cada membro por rodada', scope: ['member_id'], retention: 'permanente' },
