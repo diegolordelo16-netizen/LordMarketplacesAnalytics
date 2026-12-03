@@ -835,3 +835,23 @@ test('comando de bordo aceita intenções conhecidas, não ações arbitrárias'
   assert.deepEqual(resolveVoiceCommand('Fale o status'),{kind:'brief'});
   for(const phrase of ['execute código','mude o preço','abra estoque e publique anúncios','desabilitar segurança','abra constructor','https://example.org','JARVIS'])assert.equal(resolveVoiceCommand(phrase),null);
 });
+
+test('Director never invokes external vision even when both account fallbacks are enabled',async()=>{
+ const external=[],local=[];
+ const ctx=vm.createContext({visionRunning:false,automaticDiagnosisImage:async()=>({base64:'fixture'}),sameVisionContext:()=>true,visualContext:async()=>({}),callHttp:async(method)=>{if(method==='capture.vision.local'){local.push(method);return {ok:true,result:{ok:true,diagnosis:null,detectorStatus:'UNAVAILABLE'}};}external.push(method);throw Error('external call');},chrome:{storage:{local:{get:async()=>{external.push('storage');throw Error('external path');}}},tabs:{create:async()=>{external.push('tab');throw Error('external path');}}}});
+ vm.runInContext(worker.slice(worker.indexOf('async function automaticVisualDiagnosis('),worker.indexOf('function sameVisionContext(')),ctx);
+ const input={directorJobId:'job',accountId:'store-a',origin:root,pageKind:'seller_listings',layoutHash:'h',localOcr:true,automatic:true,apiFallback:true,diagnosis:'LABELS_CHANGED',rule:'SEMANTIC_GRID'};
+ ctx.input=input;
+ const result=await vm.runInContext('automaticVisualDiagnosis(input)',ctx);
+ assert.equal(result.diagnosis,null);assert.equal(result.rule,null);assert.equal(result.automatic,false);assert.equal(result.apiFallback,false);assert.deepEqual(local,['capture.vision.local']);assert.deepEqual(external,[]);
+ ctx.input={...input,localOcr:false};
+ const noOcr=await vm.runInContext('automaticVisualDiagnosis(input)',ctx);
+ assert.equal(noOcr.diagnosis,null);assert.deepEqual(external,[]);
+});
+test('Director visual hypothesis cannot enter commercial capture without independent confirmation',async()=>{
+ let attempts=0;const info={accountId:'store-a',url:root,filterSignature:'period-a',pageKind:'seller_listings'};
+ const ctx=vm.createContext({chrome:{tabs:{sendMessage:async()=>{attempts++;return {ok:true,snapshot:{...info,listings:[]}};}}},prepareVisualFallback:async()=>({...info}),automaticVisualDiagnosis:async()=>({diagnosis:'LABELS_CHANGED',rule:'SEMANTIC_GRID',directorAdvice:{state:'CONSULTED'}}),info});
+ vm.runInContext(visionPreview,ctx);
+ const result=await vm.runInContext("readCaptureWithVision(1,info,false,'job')",ctx);
+ assert.equal(result.snapshot.listings.length,0);assert.equal(result.visionRecovery,undefined);assert.equal(attempts,1);assert.equal(result.visual.directorAdvice.state,'CONSULTED');
+});
