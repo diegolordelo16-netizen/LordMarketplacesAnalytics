@@ -32,7 +32,7 @@ if (missing.length) {
 }
 
 // Fail the build if any browser script has invalid syntax.
-for(const file of [...new Set([...referenced.filter(rel=>rel.endsWith('.js')),'panel/panel.js'])]){
+for(const file of [...new Set([...referenced.filter(rel=>rel.endsWith('.js')),'panel/panel.js', 'panel/public-radar.js'])]){
   new Script(readFileSync(join(src,file),'utf8'),{filename:file});
 }
 

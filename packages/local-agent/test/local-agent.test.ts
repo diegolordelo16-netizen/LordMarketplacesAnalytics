@@ -544,6 +544,135 @@ describe('Rastreabilidade IPC — pesquisa competitiva autônoma',()=>{
     expect((await call('competitor.autonomous',{action:'list',accountId})).result).toEqual(expect.arrayContaining([expect.objectContaining({id:job.id,status:'OBSERVED'})]));
     expect((await call('competitor.autonomous',{action:'list',accountId:other})).result).toEqual([]);
   });
+
+  it('gera, persiste e devolve uma única planilha escopada ao concluir um ciclo autorizado',async()=>{
+    const accountId='autosheet-ipc-a',other='autosheet-ipc-b';seedImportAccount(accountId);seedImportAccount(other);
+    const created=await call('competitor.ownProduct.upsert',{accountId,marketplace:'mercado_livre',title:'Capacete próprio',
+      externalId:'MLB123456',url:'https://produto.mercadolivre.com.br/MLB-123456-proprio-_JM'});
+    const ownProductId=(created.result as {id:string}).id;
+    expect((await call('competitor.autonomous',{action:'enqueue',accountId,ownProductId,marketplaces:['mercado_livre'],cycles:2})).ok).toBe(true);
+    const job=(await call('competitor.autonomous',{action:'claim'})).result as {id:string;lease:string};
+    const observe=(externalId:string,title:string)=>({externalId,title,url:'https://produto.mercadolivre.com.br/MLB-'+externalId.slice(3)+'-cat-_JM',
+      observedOrder:1,priceCents:22000,soldEvidence:'+100 vendidos',soldLowerBound:100,rating:4.8,reviews:12,sponsored:null});
+    const capture={accountId,ownProductId,marketplace:'mercado_livre',sourceUrl:'https://lista.mercadolivre.com.br/capacete',
+      observedAt:new Date().toISOString(),candidates:[observe('MLB123457','=Candidato CI')]};
+    expect((await call('competitor.capturePublicSearch',capture)).ok).toBe(true);
+    const finish={action:'finish',id:job.id,lease:job.lease,outcomes:[{marketplace:'mercado_livre',status:'OBSERVED',observedCards:1}]};
+    const first=(await call('competitor.autonomous',finish)).result as {reportId:string;remaining:number;status:string};
+    expect(first).toMatchObject({reportId:expect.any(String),remaining:1,status:'QUEUED'});
+    expect((await call('competitor.autonomous',finish)).result).toMatchObject({reportId:first.reportId,replayed:true,remaining:1});
+    expect(db.rows('SELECT id FROM competitor_autosheets WHERE job_id=?',job.id)).toHaveLength(1);
+    expect((await call('competitor.autonomous',{action:'list',accountId})).result).toEqual(expect.arrayContaining([expect.objectContaining({report_id:first.reportId})]));
+    const request={action:'downloadReport',accountId,reportId:first.reportId};
+    expect((await call('competitor.autonomous',{...request,accountId:other})).ok).toBe(false);
+    expect((await call('competitor.autonomous',{...request},false)).ok).toBe(false);
+    const sheet=(await call('competitor.autonomous',request)).result as {csv:string;report_status:string};
+    expect(sheet.report_status).toBe('partial');
+    expect(sheet.csv.charCodeAt(0)).toBe(0xfeff);
+    expect(sheet.csv).not.toContain('"candidato_nao_comparado"');
+    expect(sheet.csv).not.toContain('Candidato CI');
+    expect(sheet.csv).not.toContain('"22000"');
+    expect(sheet.csv).toContain('"sem_equivalencia_comprovada";"1"');
+    expect(db.row('SELECT title,sold_lower_bound,price_cents FROM competitor_public_search_observations WHERE own_product_id=?',ownProductId))
+      .toMatchObject({title:'=Candidato CI',sold_lower_bound:100,price_cents:22000});
+    expect(sheet.csv).not.toContain('diferenca_preco_centavos');
+    db.close();
+    db=new LocalDatabase({file:join(dir,'test.db')});
+    db.migrate();
+    service=build();
+    expect((await call('competitor.autonomous',request)).result).toMatchObject({csv:sheet.csv,report_status:'partial'});
+    // A new cycle must not reuse the earlier window and a replay must not consume it.
+    db.db.prepare("UPDATE competitor_autonomous_jobs SET due_at='2000-01-01T00:00:00.000Z' WHERE id=?").run(job.id);
+    const next=(await call('competitor.autonomous',{action:'claim'})).result as {id:string;lease:string};
+    expect(next.id).toBe(job.id);
+    expect(next.lease).not.toBe(job.lease);
+    expect((await call('competitor.autonomous',finish)).result).toMatchObject({replayed:true,remaining:1});
+    expect(db.row('SELECT status FROM competitor_autonomous_jobs WHERE id=?',job.id)).toMatchObject({status:'RUNNING'});
+    expect((await call('competitor.autonomous',{...finish,lease:next.lease})).result).toMatchObject({status:'NOT_VERIFIED',remaining:1});
+  });
+});
+
+describe('Lote competitivo da loja',()=>{
+  it('consolida por rodada, preserva lacunas, congela escopo e isola o download',async()=>{
+    const accountId='store-batch-a',other='store-batch-b',at=new Date().toISOString();
+    seedImportAccount(accountId);seedImportAccount(other);
+    const products=new Map<string,string>();
+    for(const [key,title] of [['1','=Capacete "A"\r\nsegunda linha'],['2','@Capacete B'],['3','Capacete C já ativo'],['4','Capacete fora de venda']] as const){
+      const externalId='MLB345678'+key,listingId='batch-list-'+key,url='https://produto.mercadolivre.com.br/MLB-345678'+key+'-cap-_JM';
+      db.db.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,url,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)')
+        .run(listingId,accountId,'mercado_livre',externalId,title,url,key==='4'?'PAUSED':'ACTIVE',at,at);
+      const r=await call('competitor.ownProduct.upsert',{accountId,marketplace:'mercado_livre',listingId,externalId,title,url});
+      expect(r.ok).toBe(true);
+      products.set(key,(r.result as {id:string}).id);
+    }
+    const invoke=(payload:Record<string,unknown>)=>call('competitor.autonomous',payload);
+    expect((await invoke({action:'enqueue',accountId,ownProductId:products.get('3'),marketplaces:['mercado_livre']})).result).toEqual({queued:1,truncated:false});
+    const active=(await invoke({action:'claim'})).result as {id:string;lease:string};
+    await invoke({action:'finish',id:active.id,lease:active.lease,outcomes:[]});
+    await invoke({action:'pause',id:active.id,accountId});
+    const batch=(await invoke({action:'enqueueBatch',accountId,marketplaces:['mercado_livre'],cycles:2})).result as {batchId:string};
+    expect(batch).toMatchObject({batchId:expect.any(String),selected:3,queued:2,skipped:1,truncated:false});
+    expect((await invoke({action:'listBatches',accountId})).result).toMatchObject([{id:batch.batchId,reports:[]}]);
+    expect((await invoke({action:'listBatches',accountId:other})).result).toEqual([]);
+    let sequence=0;
+    const run=async(useCapture:(id:string)=>boolean,secondRound=false)=>{
+      const job=(await invoke({action:'claim'})).result as {id:string;lease:string;ownProductId:string};
+      expect(job).toMatchObject({id:expect.any(String),ownProductId:expect.any(String)});
+      if(useCapture(job.ownProductId)){
+        const id='MLB410000'+(++sequence),title=secondRound?'Rival da rodada seguinte':'=Rival "de teste"\r\nsegunda linha';
+        expect((await call('competitor.capturePublicSearch',{accountId,ownProductId:job.ownProductId,marketplace:'mercado_livre',
+          sourceUrl:'https://lista.mercadolivre.com.br/capacete',observedAt:new Date().toISOString(),
+          candidates:[{externalId:id,title,url:'https://produto.mercadolivre.com.br/MLB-'+id.slice(3)+'-rival-_JM',observedOrder:1,sponsored:null,priceCents:null}]})).ok).toBe(true);
+      }
+      const finish={action:'finish',id:job.id,lease:job.lease,outcomes:[{marketplace:'mercado_livre',status:'OBSERVED',observedCards:1}]};
+      const r=await invoke(finish);
+      expect(r.ok).toBe(true);
+      expect(r.result).toMatchObject({verified:useCapture(job.ownProductId)});
+      return {job,finish};
+    };
+    const success=(id:string)=>id===products.get('1');
+    const paused=db.row<{job_id:string}>('SELECT job_id FROM competitor_store_batch_members WHERE batch_id=? AND own_product_id=?',batch.batchId,products.get('2'))!;
+    expect((await invoke({action:'pause',accountId,id:paused.job_id})).ok).toBe(true);
+    const first=await run(success);
+    expect(db.rows('SELECT id FROM competitor_store_batch_reports')).toHaveLength(0);
+    expect((await invoke({action:'claim'})).result).toEqual({claimed:false});
+    expect((await invoke({action:'resume',accountId,id:paused.job_id})).ok).toBe(true);
+    const second=await run(success);
+    const batches=(await invoke({action:'listBatches',accountId})).result as {reports:{id:string;round:number;snapshots:number;status:string}[]}[];
+    expect(batches[0]?.reports).toEqual([expect.objectContaining({round:1,snapshots:1,status:'partial'})]);
+    const req={action:'downloadBatch',accountId,reportId:batches[0]!.reports[0]!.id};
+    expect((await invoke({...req,accountId:other})).ok).toBe(false);
+    expect((await call('competitor.autonomous',req,false)).ok).toBe(false);
+    const create=await call('user.upsert',{email:'store-batch-other@local.test',displayName:'Gerente',role:'super_admin',password:'senha-lote-123'});
+    expect(create.ok).toBe(true);
+    const login=await call('auth.login',{email:'store-batch-other@local.test',password:'senha-lote-123'},false);
+    const token=(login.result as {token:string}).token;
+    expect((await service.handle({id:'other-owner',method:'competitor.autonomous',protocolVersion:1,token,payload:req})).ok).toBe(false);
+    const csv=(await invoke(req)).result as {csv:string;filename:string};
+    expect(csv.filename).toContain('rodada-1');
+    expect(csv.csv).toContain('\uFEFF"lote";"rodada";"chave_produto"');
+    expect(csv.csv.match(/tipo_registro/g)).toHaveLength(1);
+    expect(csv.csv).not.toContain('MLB3456784');
+    for(const key of ['MLB3456781','MLB3456782','MLB3456783',"'@Capacete B","'=Capacete \"\"A\"\"\r\nsegunda linha",'"not_verified"','"already_active"'])expect(csv.csv).toContain(key);
+    const successful=success(first.job.ownProductId)?first:second;
+    const failed=success(first.job.ownProductId)?second:first;
+    expect((await invoke(successful.finish)).result).toMatchObject({replayed:true});
+    expect((await invoke({action:'resume',accountId,id:failed.job.id})).ok).toBe(true);
+    await run(()=>true,true);
+    expect((await invoke(req)).result).toMatchObject({csv:csv.csv});
+    db.db.prepare("UPDATE competitor_autonomous_jobs SET due_at='2001-01-01T00:00:00.000Z' WHERE id IN (?,?)").run(successful.job.id,failed.job.id);
+    await run(()=>true,true);
+    await run(()=>true,true);
+    const laterReports=(await invoke({action:'listBatches',accountId})).result as typeof batches;
+    expect(laterReports[0]?.reports).toEqual([expect.objectContaining({round:2,snapshots:2}),expect.objectContaining({round:1,snapshots:1})]);
+    const later=(await invoke({...req,reportId:laterReports[0]!.reports[0]!.id})).result as {csv:string};
+    expect(later.csv).not.toContain('MLB4100001');
+    expect(later.csv).not.toContain('MLB4100003');
+    expect(later.csv).not.toContain('Rival da rodada seguinte');
+    expect(later.csv).toContain('"sem_equivalencia_comprovada";"1"');
+    db.close();db=new LocalDatabase({file:join(dir,'test.db')});db.migrate();service=build();
+    expect((await invoke(req)).result).toMatchObject({csv:csv.csv});
+  });
 });
 
 describe('Plano de busca competitiva',()=>{

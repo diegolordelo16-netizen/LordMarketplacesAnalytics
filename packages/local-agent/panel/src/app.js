@@ -816,7 +816,14 @@ async function viewCompetition() {
   const rankingCard=card('Ranking competitivo — evidências públicas',
     '<p class="muted small">Selecione um produto ou referência de pesquisa. Os grupos separam marketplace e período informado. Ordenação por quantidade mínima vendida visível; quando ausente, por posição observada na busca. Não representa faturamento, participação de mercado ou ranking absoluto.</p>'+
     ([...rankGroups].map(([group,rows])=>'<h3>'+esc(group)+'</h3>'+table(['Ordem','Produto','Vendas exibidas','Preço','Avaliação','Avaliações','Posição observada','Patrocinado','Similaridade','Captura'],rows.map((r,index)=>'<tr><td>'+num(index+1)+'</td><td>'+esc(r.title)+(r.url?'<div class="small muted">'+esc(r.url)+'</div>':'')+'</td><td>'+esc(r.sold_evidence||'Não informado')+'</td><td>'+(r.price_cents==null?'—':brl(r.price_cents))+'</td><td>'+(r.rating==null?'—':num(r.rating,2))+'</td><td>'+(r.reviews==null?'—':num(r.reviews))+'</td><td>'+num(r.observed_order)+'</td><td>'+(r.sponsored===1?'Sim':'Não identificado')+'</td><td>'+(r.similarity_pct==null?'—':num(r.similarity_pct,1)+'%')+'</td><td>'+dt(r.observed_at)+'</td></tr>'),'Sem resultados.')).join('')||'<p>Nenhuma evidência pública coletada. Use a pesquisa de produto e marca ou a varredura do catálogo na extensão.</p>'));
-  const jobs=accountId?await api('competitor.autonomous',{action:'list',accountId}).catch(()=>[]):[];
+  const [jobs,batches]=accountId?await Promise.all([
+    api('competitor.autonomous',{action:'list',accountId}).catch(()=>[]),
+    api('competitor.autonomous',{action:'listBatches',accountId}).catch(()=>[])
+  ]):[[],[]];
+  const batchRows=(Array.isArray(batches)?batches:[]).flatMap(b=>[
+    ...b.reports.map(r=>'<tr><td>'+dt(b.created_at)+'</td><td>'+num(r.round)+' de '+num(b.cycles)+'</td><td>'+num(r.snapshots)+' de '+num(b.members)+'</td><td>'+esc(({generated:'Completa',partial:'Parcial',blocked:'Sem planilhas individuais'})[r.status]||r.status)+(b.truncated?' · seleção limitada':'')+'</td><td><button class="btn tiny" data-act="autocomp-report-download" data-batch="true" data-id="'+esc(r.id)+'" data-account="'+esc(accountId)+'">Baixar planilha da loja</button></td></tr>'),
+    ...(b.reports.length<b.cycles?['<tr><td>'+dt(b.created_at)+'</td><td colspan="3">Aguardando encerramento de '+num(b.cycles-b.reports.length)+' rodada(s).'+(b.truncated?' Seleção limitada.':'')+'</td><td></td></tr>']:[])
+  ]);
   const autonomousCard=card('Pesquisa e monitoramento autônomos', `
     <div class="form-grid">
       <label>Produto para pesquisa livre<input id="autocomp-title" maxlength="200"></label>
@@ -830,9 +837,12 @@ async function viewCompetition() {
       <button class="btn" data-act="autocomp-selected" ${ownProductId?'':'disabled'}>Pesquisar produto selecionado</button>
       <button class="btn" data-act="autocomp-catalog" ${accountId?'':'disabled'}>Varrer catálogo capturado</button>
       <button class="btn ghost" data-act="autocomp-refresh">Atualizar resultados</button>
-    </div><p class="muted small">A extensão executa as tarefas com o navegador aberto. A pesquisa não altera anúncios. Amazon exige permissão pública concedida na extensão. Ciclos falhos ficam disponíveis para revisão.</p>`
-    +table(['Produto','Estado','Ciclos restantes','Próxima execução','Resultado','Ações'],(Array.isArray(jobs)?jobs:[]).map(j=>'<tr><td>'+esc(products.find(p=>p.id===j.own_product_id)?.title||j.own_product_id)+'</td><td>'+esc(j.status)+'</td><td>'+num(j.cycles_remaining)+'</td><td>'+dt(j.due_at)+'</td><td>'+esc(j.result_json||'—')+'</td><td>'+(['QUEUED','NOT_VERIFIED','PAUSED'].includes(j.status)&&j.cycles_remaining>0?(j.status==='QUEUED'?'<button class="btn tiny" data-act="autocomp-pause" data-id="'+esc(j.id)+'">Pausar</button>':'<button class="btn tiny" data-act="autocomp-resume" data-id="'+esc(j.id)+'">Retomar</button>'):'')+'</td></tr>'),'Nenhuma tarefa registrada.'));
-  return autonomousCard + rankingCard + card('Meu produto', `
+    </div><p class="muted small">A extensão executa as tarefas com o navegador aberto. A pesquisa não altera anúncios. Amazon exige permissão pública concedida na extensão. Ciclos com evidência válida geram planilha local automaticamente. Ciclos falhos ficam disponíveis para revisão.</p>`
+    +table(['Produto','Estado','Ciclos restantes','Próxima execução','Resultado','Ações'],(Array.isArray(jobs)?jobs:[]).map(j=>'<tr><td>'+esc(products.find(p=>p.id===j.own_product_id)?.title||j.own_product_id)+'</td><td>'+esc(j.status)+'</td><td>'+num(j.cycles_remaining)+'</td><td>'+dt(j.due_at)+'</td><td>'+esc(j.result_json||'—')+'</td><td>'+(['QUEUED','NOT_VERIFIED','PAUSED'].includes(j.status)&&j.cycles_remaining>0?(j.status==='QUEUED'?'<button class="btn tiny" data-act="autocomp-pause" data-id="'+esc(j.id)+'">Pausar</button>':'<button class="btn tiny" data-act="autocomp-resume" data-id="'+esc(j.id)+'">Retomar</button>'):'')+(j.report_id?'<button class="btn tiny" data-act="autocomp-report-download" data-id="'+esc(j.report_id)+'" data-account="'+esc(accountId)+'">Baixar planilha</button>':'')+'</td></tr>'),'Nenhuma tarefa registrada.'));
+  const batchCard=card('Planilhas automáticas da loja',
+    '<p class="muted small">Cada rodada do catálogo capturado consolida somente as planilhas individuais desta loja e deste lote. Se faltarem dados, o arquivo mostra por quê. Tarefas pausadas ficam pendentes até a retomada.</p>'+
+    table(['Lote criado','Rodada','Anúncios com planilha','Cobertura','Ações'],batchRows,'Nenhum lote registrado.'));
+  return autonomousCard + batchCard + rankingCard + card('Meu produto', `
     <div class="form-grid">
       <label>Título <input id="op-title" placeholder="Capacete Norisk FF302 Fechado Fosco Preto"></label>
       <label>Marca <input id="op-brand" placeholder="Norisk"></label>
@@ -4144,12 +4154,21 @@ const ACTIONS = {
   },
   'autocomp-catalog':async()=>{
     const accountId=state.accountId,marketplaces=$$('.autocomp-mp').filter(c=>c.checked).map(c=>c.value);
-    const result=await api('competitor.autonomous',{action:'enqueue',accountId,marketplaces,maxProducts:Number($('#autocomp-limit').value),cycles:Number($('#autocomp-cycles').value),intervalMinutes:Number($('#autocomp-interval').value)});
-    toast(result.queued+' produtos na fila'+(result.truncated?' · limite atingido':''));await renderView();
+    const result=await api('competitor.autonomous',{action:'enqueueBatch',accountId,marketplaces,maxProducts:Number($('#autocomp-limit').value),cycles:Number($('#autocomp-cycles').value),intervalMinutes:Number($('#autocomp-interval').value)});
+    toast(result.queued+' produtos na fila'+(result.skipped?' · '+result.skipped+' já ativos não entraram na fila':'')+(result.truncated?' · limite atingido':''));await renderView();
   },
   'autocomp-pause':async(d)=>{await api('competitor.autonomous',{action:'pause',accountId:state.accountId,id:d.id});await renderView();},
   'autocomp-resume':async(d)=>{await api('competitor.autonomous',{action:'resume',accountId:state.accountId,id:d.id});await renderView();},
   'autocomp-refresh':renderView,
+  'autocomp-report-download':async(d)=>{
+    const generation=viewRenderSequence,accountId=state.accountId;
+    if(!accountId||accountId!==d.account)return;
+    const r=await api('competitor.autonomous',{action:d.batch==='true'?'downloadBatch':'downloadReport',accountId,reportId:d.id});
+    if(generation!==viewRenderSequence||state.accountId!==accountId)return;
+    const url=URL.createObjectURL(new Blob([r.csv],{type:'text/csv;charset=utf-8'}));
+    const a=document.createElement('a');a.href=url;a.download=r.filename;document.body.append(a);a.click();a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+  },
   'search-plan':async()=>{
     const accountId=state.accountId,ownProductId=state.ownProductId,generation=viewRenderSequence,host=$('#search-plan-out'),marketplaces=$$('.mp-chk').filter(c=>c.checked).map(c=>c.value);
     const r=await api('competitor.searchPlan',{accountId,ownProductId,marketplaces});
@@ -5214,7 +5233,7 @@ document.addEventListener('click', async (e) => {
   if (!el) return;
   const fn = ACTIONS[el.dataset.act];
   if (!fn || el.dataset.busy === 'true') return;
-  const protectedAction = ['ai-benchmark-schedule','ai-benchmark-remove','ai-adaptive-save','ai-score-save','ai-benchmark-run','debate','ai-monitor-save','ai-evidence-feedback','alert-ack','forecast-run','kpi-drilldown','browser-sync-request', 'browser-sync-advanced', 'browser-sync-schedule', 'browser-sync-retry','finance-realized-save','compare-detail','content-save','connector-configure','connector-test','connector-sync','connector-next','connector-toggle','connector-disconnect','trends-import','external-import','import','import-commit','report','limits-restore','audit-rollback','gemini-clear','ai-provider-add','ai-provider-remove','ai-provider-toggle','ai-provider-test','ai-provider-edit-save','ai-routing-save','ai-catalog-refresh','ai-catalog-use','assisted-limits-save','schedule-run-download'].includes(el.dataset.act);
+  const protectedAction = ['ai-benchmark-schedule','ai-benchmark-remove','ai-adaptive-save','ai-score-save','ai-benchmark-run','debate','ai-monitor-save','ai-evidence-feedback','alert-ack','forecast-run','kpi-drilldown','browser-sync-request', 'browser-sync-advanced', 'browser-sync-schedule', 'browser-sync-retry','finance-realized-save','compare-detail','content-save','connector-configure','connector-test','connector-sync','connector-next','connector-toggle','connector-disconnect','trends-import','external-import','import','import-commit','report','limits-restore','audit-rollback','gemini-clear','ai-provider-add','ai-provider-remove','ai-provider-toggle','ai-provider-test','ai-provider-edit-save','ai-routing-save','ai-catalog-refresh','ai-catalog-use','assisted-limits-save','schedule-run-download','autocomp-catalog','autocomp-report-download'].includes(el.dataset.act);
   if (protectedAction) { el.dataset.busy = 'true'; el.disabled = true; }
   try {
     await fn(el.dataset);
