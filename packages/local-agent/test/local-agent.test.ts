@@ -5244,6 +5244,43 @@ describe('Director collection — real SQLite and capture receipts',()=>{
   expect(detail.result).toMatchObject({collections:[{status:'RECONCILED',snapshot_id:expect.any(String),result:{analyses:[{contextEvidence:{windowVerified:true}}]}}]});
   expect(db.row<{n:number}>('SELECT COUNT(*) n FROM agent_runs WHERE account_id=?',accountId)?.n).toBe(2);
  });
+ it('records authorized Director learning from two closed primary capture windows and rejects replay conflicts',async()=>{
+  const {base,plan,job}=await setup();
+  const day=86400000,now=Date.now();
+  const date=(offset:number)=>new Date(now+offset*day).toISOString().slice(0,10);
+  const signature='start_date='+date(-30)+'|end_date='+date(-1);
+  const captureKey=(await import('node:crypto')).createHash('sha256').update(JSON.stringify([job.id,accountId,url,'seller_listings',signature])).digest('hex');
+  await new Promise(resolve=>setTimeout(resolve,5));
+  const at=new Date().toISOString();
+  expect((await call('capture.ingest',{...base,captureKey,filterSignature:signature,collectedAt:at,referenceAt:at,evidence:{filtersAndPeriod:signature},listings:[{listingId:external,price:100,visits:200,orders:20,gmv:2000,netRevenue:1800}]})).result).toMatchObject({ok:true});
+  expect((await call('director.collection.receipt',{jobId:job.id,accountId,origin,url,pageKind:'seller_listings',filterSignature:signature,captureKey,methods:['capture.ingest']})).ok).toBe(true);
+  const detail=await call('director.plan.get',{accountId,planId:plan.id});
+  const analysis=(detail.result as {collections:{result:{analyses:{recommendationRefs:{id:string}[];contextEvidence:{snapshotId:string}}[]}}[]}).collections[0]!.result.analyses[0]!;
+  const recommendationId=analysis.recommendationRefs[0]!.id,beforeSnapshotId=analysis.contextEvidence.snapshotId;
+  expect(beforeSnapshotId).toBeTruthy();
+  const policy={enabled:true,days:90,minObservations:3,minSampleSize:10,warnBelowPct:40,positiveAtPct:75,sources:['A_PRIMARY_UI']};
+  expect((await call('control.learning.set',{accountId,expectedRevision:null,policy,confirmed:true})).ok).toBe(true);
+  // Move the isolated fixture's clock history back 62 days, preserving the
+  // actual generated recommendation, receipt and baseline identity.
+  const beforeSignature='start_date='+date(-92)+'|end_date='+date(-63);
+  const beforeAt=new Date(now-62*day).toISOString(),appliedAt=new Date(now-61*day).toISOString();
+  const snapshot=db.row<{evidence_json:string}>('SELECT evidence_json FROM listing_snapshots WHERE id=?',beforeSnapshotId)!;
+  db.db.prepare('UPDATE listing_snapshots SET captured_at=?,evidence_json=? WHERE id=?').run(beforeAt,JSON.stringify({...JSON.parse(snapshot.evidence_json),filtersAndPeriod:beforeSignature}),beforeSnapshotId);
+  db.db.prepare('UPDATE agent_recommendations SET created_at=? WHERE id=?').run(beforeAt,recommendationId);
+  const afterKey='c'.repeat(64),afterAt=new Date().toISOString();
+  expect((await call('capture.ingest',{...base,captureKey:afterKey,filterSignature:signature,collectedAt:afterAt,referenceAt:afterAt,evidence:{filtersAndPeriod:signature},listings:[{listingId:external,price:100,visits:300,orders:30,gmv:3000,netRevenue:2700}]})).result).toMatchObject({ok:true});
+  const afterSnapshotId=db.rows<{id:string;evidence_json:string}>('SELECT id,evidence_json FROM listing_snapshots WHERE account_id=? AND listing_id=?',accountId,listingId).find(row=>JSON.parse(row.evidence_json).receiptCaptureKey===afterKey)?.id;
+  expect(afterSnapshotId).toBeTruthy();
+  const input={accountId,planId:plan.id,recommendationId,beforeSnapshotId,afterSnapshotId,appliedAt,metric:'orders',confirmed:true};
+  expect((await call('director.learning.observe',input,false)).ok).toBe(false);
+  expect((await call('director.learning.observe',{...input,afterSnapshotId:beforeSnapshotId})).ok).toBe(false);
+  const observed=await call('director.learning.observe',input);
+  expect(observed.ok,JSON.stringify(observed.error)).toBe(true);
+  expect(observed.result).toMatchObject({ok:true,replayed:false,causalProof:false,observation:{baseline:20,observed:30,sample:20,improved:true}});
+  expect((await call('director.learning.observe',input)).result).toMatchObject({ok:true,replayed:true,causalProof:false});
+  expect((await call('director.learning.observe',{...input,metric:'gmv'})).ok).toBe(false);
+  expect(db.row<{n:number}>('SELECT COUNT(*) n FROM director_verified_outcomes WHERE recommendation_id=?',recommendationId)?.n).toBe(1);
+ });
  it('blocks further navigation after policy revocation and does not re-dispatch an uncertain job',async()=>{
   const {job,revision,policy}=await setup();
   expect((await call('director.policy.set',{accountId,expectedRevision:revision,policy:{...policy,collectEvidence:false},confirmed:true})).ok).toBe(true);
