@@ -16,11 +16,21 @@ export function mlBenchmarkUrl(raw:string){
 }
 const brandKey=(x:string)=>x.normalize('NFD').replace(/\p{M}+/gu,'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 const url=z.string().max(2048).transform(mlBenchmarkUrl).pipe(z.string());
+const imageSource=z.string().max(300).refine(raw=>{
+  try{const u=new URL(raw);return u.protocol==='https:'&&!u.port&&!u.username&&!u.password&&!u.search&&!u.hash&&
+    ['http2.mlstatic.com','http.mlstatic.com'].includes(u.hostname)&&/^\/D_[A-Z0-9_-]+\.(?:webp|avif|jpe?g|png)$/i.test(u.pathname);}
+  catch{return false;}
+});
+const galleryEvidence=z.object({
+ largest:z.object({url:imageSource,width:z.number().int().min(160).max(16000),height:z.number().int().min(160).max(16000)}).strict(),
+ distinctLoaded:z.number().int().min(1).max(24)
+}).strict();
 const detail=z.object({
   url, title:z.string().max(500), brand:z.string().trim().min(1).max(100).nullable(),
   description:z.string().max(4500).nullable(),
   words:z.number().int().nonnegative().max(100000).nullable(),
   photos:z.number().int().min(1).max(100).nullable(), clip:z.literal('observed').nullable(),
+  galleryEvidence:galleryEvidence.optional(),
   fields:z.array(z.string().max(50)).max(12), photoHints:z.array(z.string().max(50)).max(8),
   seller:z.string().max(180).nullable(),
   soldBadge:z.string().max(100).nullable()

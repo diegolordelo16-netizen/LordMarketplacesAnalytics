@@ -409,16 +409,22 @@ function cockpitBenchmarkMarkup(r){
  if(r.status==='failed')return '<p role="status">'+esc(r.error||'Não foi possível verificar a busca.')+'</p>';
  const info=r.result;if(!info)return '<p>Sem dados verificados.</p>';
  const link=(raw,label)=>{try{const u=new URL(raw);if(u.protocol==='https:'&&['www.mercadolivre.com.br','produto.mercadolivre.com.br'].includes(u.hostname)&&!u.port&&!u.username&&!u.password)return '<a href="'+esc(u.href)+'" target="_blank" rel="noopener noreferrer">'+esc(label)+'</a>';}catch{}return esc(label);};
+ const photoSource=(raw)=>{
+   try{const u=new URL(raw);if(u.protocol==='https:'&&!u.port&&!u.username&&!u.password&&!u.search&&!u.hash&&['http2.mlstatic.com','http.mlstatic.com'].includes(u.hostname))return '<a href="'+esc(u.href)+'" target="_blank" rel="noopener noreferrer">Ver imagem</a>';}catch{}
+   return '';
+ };
  const count=n=>Number.isSafeInteger(n)?num(n):'Não verificado';
  const tokens=s=>String(s).toLowerCase().normalize('NFD').replace(/\p{M}/gu,'').match(/[a-z0-9]+/g)||[];
  const termCount=s=>{const a=new Set(tokens(s));return [...new Set(tokens(r.product+' '+r.brand).filter(t=>t.length>2))].filter(t=>a.has(t));};
  const format=(x,own=false)=>{
    if(!x)return '<p>Não consegui verificar a ficha. Não inferi a ausência de conteúdo.</p>';
    const present=termCount(x.title);
+   const image=x.galleryEvidence?.largest;
+   const quality=image?'<dt>Imagem carregada no recorte</dt><dd>'+num(image.width)+' × '+num(image.height)+' px (maior resolução observada) · '+num(x.galleryEvidence.distinctLoaded)+' arquivo(s) distinto(s) carregado(s). '+photoSource(image.url)+'</dd>':'';
    const fields=x.fields||[], density=Number.isSafeInteger(x.words)&&x.words>=30?(fields.length*100/x.words).toLocaleString('pt-BR',{maximumFractionDigits:1}):null;
    return '<dl><dt>Título e SEO</dt><dd>'+esc(x.title)+' · '+num(x.title.length)+' caracteres · '+esc(present.join(', ')||'termos pesquisados não localizados')+'</dd>'+
      '<dt>Marca na ficha</dt><dd>'+esc(x.brand||'Não confirmada')+'</dd>'+'<dt>Fotos</dt><dd>'+count(x.photos)+(x.photoHints?.length?' · Rótulos da galeria: '+esc(x.photoHints.join(', ')):' · Estilos não confirmados')+'</dd>'+
-     '<dt>Vídeo</dt><dd>'+(x.clip?'Sinal de clipe verificado':'Não confirmado')+'</dd>'+
+     quality+'<dt>Vídeo</dt><dd>'+(x.clip?'Sinal de clipe verificado':'Não confirmado')+'</dd>'+
      '<dt>Clareza da descrição</dt><dd>'+(fields.length?esc(fields.join(', ')):'Nenhum dos campos avaliados foi confirmado no texto')+'</dd>'+
      '<dt>Densidade de informação</dt><dd>'+count(x.words)+' palavras'+(density?' · '+density+' tipos de informação por 100 palavras':'')+' no trecho lido. Não é nota de SEO.</dd>'+
      (x.description?'<dt>Descrição</dt><dd>'+esc(x.description)+'</dd>':'')+

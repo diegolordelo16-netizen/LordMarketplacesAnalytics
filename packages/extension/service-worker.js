@@ -2262,6 +2262,22 @@ function collectCockpitBenchmarkDetail(){
  const pictures=parsed.length===1&&parsed[0]>=1&&parsed[0]<=100?parsed[0]:null;
  const clip=gallery&&visible(gallery)&&[...gallery.querySelectorAll('[aria-label],.clip-icon')].some(n=>
    visible(n)&&/reproduzir (vídeo|clipe)|ver (vídeo|clipe)|^clipe$|clip-icon/i.test(n.getAttribute('aria-label')||n.className?.toString()||''));
+ const allowedImage=raw=>{
+   try{
+     const u=new URL(raw);
+     if(u.protocol!=='https:'||u.username||u.password||u.port||!['http2.mlstatic.com','http.mlstatic.com'].includes(u.hostname)||!/^\/D_[A-Z0-9_-]+\.(?:webp|avif|jpe?g|png)$/i.test(u.pathname))return null;
+     u.search='';u.hash='';
+     return u.href;
+   }catch{return null;}
+ };
+ // Read only images in the active public gallery. Rejected tracking/thumbnail URL formats never leave the page.
+ const loaded=gallery&&visible(gallery)?[...gallery.querySelectorAll('img')].filter(visible).flatMap(img=>{
+    const url=allowedImage(img.currentSrc||img.src),width=img.naturalWidth,height=img.naturalHeight;
+    return url&&width>=160&&height>=160&&width<=16000&&height<=16000?[{url,width,height}]:[];
+ }).slice(0,24):[];
+ const byUrl=new Map(loaded.map(f=>[f.url,f]));
+ const cover=loaded.reduce((largest,f)=>!largest||f.width*f.height>largest.width*largest.height?f:largest,null);
+ const galleryEvidence=cover?{largest:cover,distinctLoaded:byUrl.size}:undefined;
  const labels=gallery?[...gallery.querySelectorAll('[alt],[aria-label]')].filter(visible)
    .map(n=>n.getAttribute('alt')||n.getAttribute('aria-label')||'').join(' '):'';
  const photoHints=[['guia de medidas',/guia de (medidas|tamanhos)/i],['frente',/vista frontal|foto frontal/i],
@@ -2280,7 +2296,7 @@ function collectCockpitBenchmarkDetail(){
  const badge=text(document.querySelector('.ui-pdp-subtitle'));
  const sold=badge.split('|').map(x=>x.trim()).find(t=>/^(?:\+|mais de\s+)?\s*\d[\d.,]*(?:\s*mil)?\s+vendid[oa]s?(?:\s+no mês passado)?$/i.test(t));
  return {title:title.slice(0,500),description:desc.slice(0,4500)||null,words:desc?desc.split(/\s+/).length:null,
-  photos:pictures,clip:clip?'observed':null,fields,photoHints,brand,seller:seller.slice(0,180)||null,soldBadge:sold?.slice(0,100)||null};
+  photos:pictures,clip:clip?'observed':null,fields,photoHints,brand,...(galleryEvidence?{galleryEvidence}:{}),seller:seller.slice(0,180)||null,soldBadge:sold?.slice(0,100)||null};
 }
 function chooseCockpitBenchmarkCandidates(cards,product,brand,ownUrl){
  const words=s=>String(s).toLowerCase().normalize('NFD').replace(/\p{M}/gu,'').match(/[a-z0-9]+/g)||[];
