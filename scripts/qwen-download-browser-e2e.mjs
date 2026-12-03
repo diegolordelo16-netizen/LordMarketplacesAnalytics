@@ -8,6 +8,8 @@ import {spawn} from 'node:child_process';
 import {setTimeout as sleep} from 'node:timers/promises';
 const data=process.env.LORD_QWEN_DATA_DIR;
 assert.ok(data&&process.env.LORD_PLAYWRIGHT_MODULE);
+assert.ok(!existsSync(join(data,'models','qwen35')),'pilot must start without optional package');
+assert.ok(!existsSync('dist/local-agent/vision/lord-qwen'),'no runtime in built app');
 mkdirSync(data,{recursive:true});
 const {chromium}=await import(pathToFileURL(process.env.LORD_PLAYWRIGHT_MODULE).href);
 const child=spawn(process.execPath,['dist/local-agent/main.js','--serve','--port=0','--data='+data],{env:{...process.env,MI_ADMIN_PASSWORD:'Temporary-CI-password-12345'},stdio:['ignore','pipe','pipe']});
@@ -27,6 +29,7 @@ try{
  await page.locator('#nav-result-items [data-view=controlCenter]').click();
  const button=page.locator('[data-act=qwen-download]');
  await button.waitFor();assert.ok(await button.isEnabled());
+ assert.ok(!existsSync(join(data,'models','qwen35')),'app must render without package');
  page.on('dialog',d=>d.accept());
  const response=page.waitForResponse(r=>r.url().endsWith('/api/ipc')&&r.request().postDataJSON()?.method==='qwen.model.download');
  await button.click();
@@ -41,8 +44,11 @@ try{
   assert.notEqual(status?.state,'FAILED','verified download failed');
  }
  assert.equal(status?.state,'READY');
- assert.equal(status.filesPresent,true);
+ assert.equal(status.filesPresent,true);assert.equal(status.runtime,true);
+ assert.ok(existsSync(join(data,'models','qwen35','runtime-b12024','llama-mtmd-cli.exe')));
+ assert.ok(existsSync(join(data,'models','qwen35','QWEN-LICENSE')));
  for(const [file,expected] of [
+  ['llama-b12024-bin-win-cpu-x64.zip','a8a1bc0167c594c377255e54aab617b288a38e09efb50f39ac5bd087e4398f72'],
   ['Qwen3.5-4B-Q4_K_M.gguf','217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14'],
   ['mmproj-Qwen3.5-4B-BF16.gguf','aebc8a348f0be53d0eb7efc28fd2a42aa224c800a6c83fc9d42d5b96c7fa47c0']
  ]){
@@ -51,5 +57,5 @@ try{
   assert.equal(hash.digest('hex'),expected);
  }
  assert.deepEqual(errors,[]);
- console.log(JSON.stringify({verifiedDownloadThroughUi:true,bytes:status.bytes,files:2}));
+ console.log(JSON.stringify({verifiedDownloadThroughUi:true,bytes:status.bytes,files:3,cleanInstall:true}));
 }finally{await browser?.close();child.kill();}
