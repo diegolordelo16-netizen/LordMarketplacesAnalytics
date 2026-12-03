@@ -511,7 +511,7 @@ async function ensureAccount(marketplace, accountId, snapshot) {
 
 /** Pede o snapshot ao content script da aba e envia ao serviço. */
 // Both previews and writes use the same locally validated selector profile.
-async function readCaptureWithVision(tabId,info,virtualized=false){
+async function readCaptureWithVision(tabId,info,virtualized=false,directorJobId=null){
  const args={type:'MI_CAPTURE_REQUEST',accountId:info.accountId,url:info.url,filterSignature:info.filterSignature,spaPage:info.spaPagination?.page,...(virtualized?{virtualized:true}:{})};
  const ordinary=await chrome.tabs.sendMessage(tabId,args).catch(()=>null);
  if(!ordinary?.ok||ordinary.snapshot?.pageKind!=='seller_listings'||ordinary.snapshot.listings?.length)return ordinary;
@@ -519,7 +519,7 @@ async function readCaptureWithVision(tabId,info,virtualized=false){
  try{
   const ctx=await prepareVisualFallback(tabId,false);
   if(!ctx||ctx.accountId!==info.accountId||ctx.url!==info.url||ctx.filterSignature!==info.filterSignature)return ordinary;
-  const visual=await automaticVisualDiagnosis(ctx);
+  const visual=await automaticVisualDiagnosis({...ctx,directorJobId});
   ordinary.visual=visual;
   if(!['TABLE_LAYOUT_CHANGED','LABELS_CHANGED'].includes(visual?.diagnosis))return ordinary;
   const profiles=['SEMANTIC_TABLE','SEMANTIC_GRID'];
@@ -554,7 +554,7 @@ async function captureTabCore(tabId, expected = {}, recovery=null) {
   }else if(!recovery){
     const info=await readCapturePageInfo(tabId).catch(()=>null);
     if(info?.ok&&info.pageKind==='seller_listings'&&!info.loginRequired&&!info.challenge&&!info.coverageWarnings?.includes('FILTRO_NAO_RECONHECIDO')){
-      response=await readCaptureWithVision(tabId,info,Boolean(expected.virtualized));
+      response=await readCaptureWithVision(tabId,info,Boolean(expected.virtualized),expected.directorJobId??null);
       if(response?.visionRecovery)recovery=response.visionRecovery;
     }
   }
@@ -681,7 +681,7 @@ async function captureTabWithRecovery(tabId,expected={}){
   try{
    const ctx=await prepareVisualFallback(tabId,false);
    if(!ctx||ctx.accountId!==captured.snapshot?.accountId||ctx.url!==captured.snapshot?.url||ctx.filterSignature!==captured.snapshot?.filterSignature)return captured;
-   const visual=captured.visual??await automaticVisualDiagnosis(ctx);
+   const visual=captured.visual??await automaticVisualDiagnosis({...ctx,directorJobId:expected.directorJobId??null});
    captured.visual=visual;
    if(!visual?.diagnosis||expected.virtualized||expected.spaRecordIds!==undefined||expected.listingFingerprint!==undefined||expected.excludedListingIds)return captured;
    const rule=(['EXPLICIT_LISTING_TABLE','RETRY_DOM'].includes(visual.rule)?visual.rule:null)??(visual.diagnosis==='EMPTY_OR_LOADING'?'RETRY_DOM':(['TABLE_LAYOUT_CHANGED','LABELS_CHANGED'].includes(visual.diagnosis)&&ctx.pageKind==='seller_listings'?'EXPLICIT_LISTING_TABLE':null));
@@ -1837,8 +1837,9 @@ async function automaticVisualDiagnosis(ctx){
    try{
     const localImage=await automaticDiagnosisImage({...ctx,screenshotAutomatic:true});
     if(localImage&&await sourceUnchanged()){
-     const local=await callHttp('capture.vision.local',{...payload,screenshotPng:localImage.base64,expectedRevision:ctx.revision},50000);
+     const local=await callHttp('capture.vision.local',{...payload,screenshotPng:localImage.base64,expectedRevision:ctx.revision,...(ctx.directorJobId?{director:{jobId:ctx.directorJobId,url:ctx.url,filterSignature:ctx.filterSignature}}:{})},ctx.directorJobId?120000:50000);
      const result=local?.result;
+     // Advisory output is never read as diagnosis, route, selector or recovery command.
      if(!await sourceUnchanged())return {...ctx,automaticResult:'Página alterada durante OCR local.'};
      // Visual detections are candidates only; intersect with live DOM and never click coordinates.
      let visualRoutes=[];
@@ -2746,7 +2747,7 @@ async function browserAgentTick(){
       for(const seed of j.seeds)if(seed!==url&&!j.seen.includes(seed)&&!j.queue.includes(seed))j.queue.unshift(seed);
       await browserAgentSave(s);
      };
-     const result=await captureTab(tab.id,{accountId:j.accountId,url:info.url,pageKind:info.pageKind,filterSignature:info.filterSignature,captureKey,onPrepared:checkpoint});
+     const result=await captureTab(tab.id,{accountId:j.accountId,url:info.url,pageKind:info.pageKind,filterSignature:info.filterSignature,captureKey,onPrepared:checkpoint,...(j.directorJob?{directorJobId:j.id}:{})});
      if(result.ok&&browserAgentReceipt(result,captureKey))confirmedReceipt={url,pageKind:info.pageKind,filterSignature:info.filterSignature,captureKey,methods:result.receiptMethods,hash:digest,controls:browserAgentControls(inspected.controls)};
      state=result.ok?'CAPTURED':result.queued?'CAPTURE_PENDING':'NO_DATA';
      if(result.ok&&Array.isArray(result.visual?.visualRoutes))visualRoutes=result.visual.visualRoutes.filter(u=>browserAgentUrl(u,s.sites,true)).slice(0,50);
