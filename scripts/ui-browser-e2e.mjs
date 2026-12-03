@@ -101,6 +101,20 @@ try{
   assert.ok(await page.locator('#nav-result-items [data-view=finance]').isVisible());
   await page.locator('#nav-result-items [data-view=finance]').click();
   await page.locator('#view-title').filter({hasText:'Financeiro'}).waitFor();
+  const profit=page.locator('lord-profit');
+  await profit.locator('[name=platform]').selectOption('tiktok');
+  await profit.locator('[name=mode]').selectOption('reference');
+  for(const [key,value] of Object.entries({price:'50',materials:'15',tax:'6',freight:'0'}))
+    await profit.locator('[name='+key+']').fill(value);
+  await profit.getByRole('button',{name:'Simular precificação'}).click();
+  assert.match(await profit.locator('[data-profit-output]').innerText(),/Lucro unitário com afiliado e Ads\s+R\$\s*20,00/);
+  const report=page.waitForEvent('download');
+  await profit.getByRole('button',{name:'Exportar relatório CSV'}).click();
+  assert.equal((await report).suggestedFilename(),'lord-profit-relatorio.csv');
+  await profit.locator('[name=platform]').selectOption('mercado');
+  assert.equal(await profit.locator('[name=mode]').inputValue(),'manual');
+  await profit.getByRole('button',{name:'Simular precificação'}).click();
+  assert.match(await profit.locator('[role=status]').innerText(),/Comissão/);
   await page.keyboard.press('Control+k');
   await page.locator('#nav-search').fill('visao executiva');
   await page.locator('#nav-result-items [data-view=exec]').click();
