@@ -1,0 +1,7 @@
+# Coleta do Director no Chromium
+
+- O teste `scripts/director-browser-pilot-e2e.mjs` (quando presente) sobe Chromium com a extensão compilada, painel/serviço e SQLite reais. As páginas do vendedor são sintéticas: seu sucesso não comprova uma loja comercial real.
+- `ACCOUNT_UNVERIFIED` antes da captura pode indicar que a nova aba ainda não devolveu uma identidade confiável, ou que loja, origem, conta vinculada ou sessão não batem. Compare o `accountId`/identidade esperado e observado antes/depois da abertura da nova aba. Confirme que navegador, serviço e recibo usam a mesma conta; não substitua a identidade por um valor fixo no código produtivo.
+- No teste, confirme o estado e o vínculo da aba sintética antes de enfileirar. Se o problema for DOM assíncrono, faça espera delimitada por um sinal verificável e teste separadamente a negação para conta divergente e login expirado. Não aceite captura sem identidade.
+- Sucesso exige recibo específico da conta, captura e filtros no SQLite, reinício completo do processo e replay sem duplicar. O modelo local é consultivo e não confirma conta, captura nem recibo.
+- Execute só o caso do Director enquanto corrige o problema, sem as dezenas de capturas do painel. Para usar Playwright, prepare o runner isolado definido em `.github/workflows/ci.yml` e informe `LORD_PLAYWRIGHT_MODULE` com o caminho absoluto do `index.mjs`. O script não toca em credenciais de produção.
