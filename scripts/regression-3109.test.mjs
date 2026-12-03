@@ -315,7 +315,7 @@ test('executivo usa os mesmos filtros em KPIs, histórico e diagnóstico sem mis
     comparisonPreset:()=>['2026-11-01','2026-11-07','2026-10-25','2026-10-31'],
     esc:String,brl:String,num:String,pct:String,dt:String,badge:String,card:(a,b)=>a+b,table:()=>'',historyMetricConfig:()=>({}),renderHistoryChart:()=>'',renderWorkspaceDirectory:()=>'',Array
   });
-  vm.runInContext(dashboard.slice(dashboard.indexOf('async function viewExec()'),dashboard.indexOf('// ------------------------------------------------------------------ ANÚNCIOS / CAPTURA')),ctx);
+  vm.runInContext(dashboard.slice(dashboard.indexOf('const COCKPIT_PATHS ='),dashboard.indexOf('// ------------------------------------------------------------------ ANÚNCIOS / CAPTURA')),ctx);
   const html=await vm.runInContext('viewExec()',ctx);
   const scope={accountId:'store-a',marketplace:'shopee',days:7,listingId:'L1',skuId:'S1'};
   for(const method of ['kpi.dashboard','kpi.history'])assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.method===method).payload)),scope);
@@ -736,7 +736,7 @@ test('preferências normalizam chaves e mantêm todos os widgets, com ordem aces
   const ctx = vm.createContext({});
   vm.runInContext(code,ctx);
   const result = JSON.parse(vm.runInContext('JSON.stringify(normalizeDashboardPrefs({theme:"invalid",order:["alerts","alerts","unknown"],hidden:["history","unknown"],compact:["forecast"]}))',ctx));
-  assert.equal(result.theme,'light');assert.equal(result.order.length,8);assert.equal(result.order[0],'alerts');
+  assert.equal(result.theme,'dark');assert.equal(vm.runInContext('normalizeDashboardPrefs({theme:"light"}).theme',ctx),'light');assert.equal(result.order.length,8);assert.equal(result.order[0],'alerts');
   assert.deepEqual(result.hidden,['history']);assert.deepEqual(result.compact,['forecast']);
   assert.equal(vm.runInContext('moveDashboardWidget(["history","alerts","forecast"],"history","forecast").join(",")',ctx),'alerts,forecast,history');
 });
@@ -809,4 +809,21 @@ test('specialized charts preserve unknown observations and do not synthesize sta
  assert.match(funnel,/Sem observação/);assert.match(funnel,/<strong>0<\/strong>/);assert.match(funnel,/<strong>3<\/strong>/);
  assert.equal(vm.runInContext('renderParticipationTreemap([{current:{metrics:{gmv:-10}}}],"gmv",String)',ctx),'');
  assert.equal(vm.runInContext('renderForecastVisual([{week:1,low:8,value:4,high:9}])',ctx),'');
+});
+
+test('voz de bordo prefere voz local pt-BR e nunca usa voz remota',async()=>{
+  const {chooseBrazilianVoice}=await import('../packages/local-agent/panel/src/cockpit-voice.js');
+  const remote={name:'Remota',lang:'pt-BR',localService:false,default:true};
+  const portugal={name:'Portugal',lang:'pt-PT',localService:true};
+  const brasil={name:'Brasil',lang:'pt_BR',localService:true};
+  assert.equal(chooseBrazilianVoice([remote,portugal]),null);
+  assert.equal(chooseBrazilianVoice([remote,portugal,brasil]),brasil);
+});
+
+test('voz de bordo distingue zero, dado ausente e consulta em andamento',async()=>{
+  const {buildBoardBrief}=await import('../packages/local-agent/panel/src/cockpit-voice.js');
+  assert.match(buildBoardBrief({health:'Crítico',extension:'Sem sinal',tasks:'0'}),/estado crítico.*sem sinal.*Não há tarefas/);
+  assert.doesNotMatch(buildBoardBrief({tasks:'—'}),/Não há tarefas/);
+  assert.match(buildBoardBrief({tasks:'1'}),/uma tarefa em execução/);
+  assert.match(buildBoardBrief({loading:true}),/Ainda estou consultando/);
 });
