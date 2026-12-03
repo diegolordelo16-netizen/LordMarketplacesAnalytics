@@ -597,7 +597,8 @@ function realizedPayload(read,accountId){
   return payload;
 }
 async function viewFinance() {
-  return card('Registrar lucro realizado', state.accountId?`
+  return card('Lord Profit · Precificação', '<lord-profit></lord-profit>')
+  + card('Registrar lucro realizado', state.accountId?`
     <p class="muted small">Informe valores efetivamente conciliados. Nenhum campo financeiro é preenchido automaticamente com zero. Não desconte duas vezes valores já incluídos na receita líquida.</p>
     <div class="form-grid"><label>Anúncio (ID interno, opcional)<input id="rp-listing" maxlength="200"></label><label>Início (UTC)<input type="date" id="rp-from"></label><label>Fim (UTC)<input type="date" id="rp-to"></label>
     ${REALIZED_FIELDS.map(([key,label])=>`<label>${esc(label)} (R$)<input id="rp-${key}" inputmode="decimal" placeholder="0,00"></label>`).join('')}</div>
