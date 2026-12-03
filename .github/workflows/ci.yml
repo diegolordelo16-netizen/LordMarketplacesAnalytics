@@ -90,7 +90,7 @@ jobs:
           LORD_PLAYWRIGHT_MODULE="$RUNNER_TEMP/lord-browser/node_modules/playwright/index.mjs" node scripts/ui-browser-e2e.mjs
           LORD_PLAYWRIGHT_MODULE="$RUNNER_TEMP/lord-browser/node_modules/playwright/index.mjs" node scripts/extension-browser-e2e.mjs
       - name: Director real browser collection on isolated synthetic seller
-        if: (github.head_ref == 'pilot/cockpit-director-compat' || github.ref_name == 'pilot/cockpit-director-compat')
+        if: (github.head_ref == 'pilot/cockpit-director-compat' || github.ref_name == 'pilot/cockpit-director-compat' || github.head_ref == 'validation/4.2.3-release-candidate' || github.ref_name == 'validation/4.2.3-release-candidate')
         run: LORD_PLAYWRIGHT_MODULE="$RUNNER_TEMP/lord-browser/node_modules/playwright/index.mjs" node scripts/director-browser-pilot-e2e.mjs
       - uses: actions/upload-artifact@v4
         if: always()
@@ -166,7 +166,7 @@ jobs:
         if: (github.head_ref == 'pilot/cockpit-director-compat' || github.ref_name == 'pilot/cockpit-director-compat')
         run: choco install innosetup --no-progress -y
       - name: Install isolated Chromium for installed cockpit validation
-        if: (github.head_ref == 'pilot/cockpit-director-compat' || github.ref_name == 'pilot/cockpit-director-compat')
+        if: (github.head_ref == 'pilot/cockpit-director-compat' || github.ref_name == 'pilot/cockpit-director-compat' || github.head_ref == 'validation/4.2.3-release-candidate' || github.ref_name == 'validation/4.2.3-release-candidate')
         shell: pwsh
         run: |
           npm install --prefix "$env:RUNNER_TEMP/lord-qwen-browser" --no-save --no-package-lock playwright@1.56.1
@@ -197,34 +197,6 @@ jobs:
         if: always() && (github.head_ref == 'pilot/cockpit-director-compat' || github.ref_name == 'pilot/cockpit-director-compat')
         shell: pwsh
         run: Remove-Item -LiteralPath installer/output/MarketplaceIntelligence-Setup.exe -Force -ErrorAction SilentlyContinue
-      - name: Real Windows model download via dashboard
-        if: (github.head_ref == 'pilot/cockpit-director-compat' || github.ref_name == 'pilot/cockpit-director-compat')
-        shell: pwsh
-        run: |
-          npm install --prefix "$env:RUNNER_TEMP/lord-qwen-browser" --no-save --no-package-lock playwright@1.56.1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $env:PLAYWRIGHT_BROWSERS_PATH = "$env:RUNNER_TEMP/lord-playwright-browsers"
-          & "$env:RUNNER_TEMP/lord-qwen-browser/node_modules/.bin/playwright.cmd" install chromium
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $env:LORD_PLAYWRIGHT_MODULE = "$env:RUNNER_TEMP/lord-qwen-browser/node_modules/playwright/index.mjs"
-          $env:LORD_QWEN_DATA_DIR = "$env:RUNNER_TEMP/lord-qwen-data"
-          node scripts/qwen-download-browser-e2e.mjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          "LORD_QWEN_DATA_DIR=$env:LORD_QWEN_DATA_DIR" >> $env:GITHUB_ENV
-      - name: Real Director selective Qwen benchmark on synthetic PT-BR screens
-        if: (github.head_ref == 'pilot/cockpit-director-compat' || github.ref_name == 'pilot/cockpit-director-compat')
-        shell: pwsh
-        run: |
-          python -m pip install psutil==7.0.0
-          npx --no-install esbuild scripts/director-qwen-benchmark.ts --bundle --platform=node --target=node22 --format=cjs --outfile=dist/local-agent/director-qwen-benchmark.cjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python scripts/director-qwen-benchmark.py
-      - uses: actions/upload-artifact@v4
-        if: always() && (github.head_ref == 'pilot/cockpit-director-compat' || github.ref_name == 'pilot/cockpit-director-compat')
-        with:
-          name: Lord-Director-Qwen-pilot-measured-benchmark
-          path: director-qwen-results.json
-          if-no-files-found: warn
       - name: Prepare complete Windows update payload with OCR runtime
         if: ${{ !startsWith(github.head_ref, 'pilot/') && !startsWith(github.ref_name, 'pilot/') }}
         shell: pwsh
@@ -257,3 +229,37 @@ jobs:
           name: MarketplaceIntelligence-Windows-candidate
           path: installer/output/MarketplaceIntelligence-Setup.exe
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always() && (github.head_ref == 'validation/4.2.3-release-candidate' || github.ref_name == 'validation/4.2.3-release-candidate')
+        with:
+          name: Lord-installed-cockpit-release-evidence
+          path: cockpit-windows-evidence/
+          if-no-files-found: warn
+      - name: Real Windows model download via dashboard
+        if: (github.head_ref == 'pilot/cockpit-director-compat' || github.ref_name == 'pilot/cockpit-director-compat' || github.head_ref == 'validation/4.2.3-release-candidate' || github.ref_name == 'validation/4.2.3-release-candidate')
+        shell: pwsh
+        run: |
+          npm install --prefix "$env:RUNNER_TEMP/lord-qwen-browser" --no-save --no-package-lock playwright@1.56.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PLAYWRIGHT_BROWSERS_PATH = "$env:RUNNER_TEMP/lord-playwright-browsers"
+          & "$env:RUNNER_TEMP/lord-qwen-browser/node_modules/.bin/playwright.cmd" install chromium
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:LORD_PLAYWRIGHT_MODULE = "$env:RUNNER_TEMP/lord-qwen-browser/node_modules/playwright/index.mjs"
+          $env:LORD_QWEN_DATA_DIR = "$env:RUNNER_TEMP/lord-qwen-data"
+          node scripts/qwen-download-browser-e2e.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "LORD_QWEN_DATA_DIR=$env:LORD_QWEN_DATA_DIR" >> $env:GITHUB_ENV
+      - name: Real Director selective Qwen benchmark on synthetic PT-BR screens
+        if: (github.head_ref == 'pilot/cockpit-director-compat' || github.ref_name == 'pilot/cockpit-director-compat' || github.head_ref == 'validation/4.2.3-release-candidate' || github.ref_name == 'validation/4.2.3-release-candidate')
+        shell: pwsh
+        run: |
+          python -m pip install psutil==7.0.0
+          npx --no-install esbuild scripts/director-qwen-benchmark.ts --bundle --platform=node --target=node22 --format=cjs --outfile=dist/local-agent/director-qwen-benchmark.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/director-qwen-benchmark.py
+      - uses: actions/upload-artifact@v4
+        if: always() && (github.head_ref == 'pilot/cockpit-director-compat' || github.ref_name == 'pilot/cockpit-director-compat' || github.head_ref == 'validation/4.2.3-release-candidate' || github.ref_name == 'validation/4.2.3-release-candidate')
+        with:
+          name: Lord-Director-Qwen-pilot-measured-benchmark
+          path: director-qwen-results.json
+          if-no-files-found: warn
