@@ -544,6 +544,50 @@ describe('Rastreabilidade IPC — pesquisa competitiva autônoma',()=>{
     expect((await call('competitor.autonomous',{action:'list',accountId})).result).toEqual(expect.arrayContaining([expect.objectContaining({id:job.id,status:'OBSERVED'})]));
     expect((await call('competitor.autonomous',{action:'list',accountId:other})).result).toEqual([]);
   });
+
+  it('gera, persiste e devolve uma única planilha escopada ao concluir um ciclo autorizado',async()=>{
+    const accountId='autosheet-ipc-a',other='autosheet-ipc-b';seedImportAccount(accountId);seedImportAccount(other);
+    const created=await call('competitor.ownProduct.upsert',{accountId,marketplace:'mercado_livre',title:'Capacete próprio',
+      externalId:'MLB123456',url:'https://produto.mercadolivre.com.br/MLB-123456-proprio-_JM'});
+    const ownProductId=(created.result as {id:string}).id;
+    expect((await call('competitor.autonomous',{action:'enqueue',accountId,ownProductId,marketplaces:['mercado_livre'],cycles:2})).ok).toBe(true);
+    const job=(await call('competitor.autonomous',{action:'claim'})).result as {id:string;lease:string};
+    const observe=(externalId:string,title:string)=>({externalId,title,url:'https://produto.mercadolivre.com.br/MLB-'+externalId.slice(3)+'-cat-_JM',
+      observedOrder:1,priceCents:22000,soldEvidence:'+100 vendidos',soldLowerBound:100,rating:4.8,reviews:12,sponsored:null});
+    const capture={accountId,ownProductId,marketplace:'mercado_livre',sourceUrl:'https://lista.mercadolivre.com.br/capacete',
+      observedAt:new Date().toISOString(),candidates:[observe('MLB123457','=Candidato CI')]};
+    expect((await call('competitor.capturePublicSearch',capture)).ok).toBe(true);
+    const finish={action:'finish',id:job.id,lease:job.lease,outcomes:[{marketplace:'mercado_livre',status:'OBSERVED',observedCards:1}]};
+    const first=(await call('competitor.autonomous',finish)).result as {reportId:string;remaining:number;status:string};
+    expect(first).toMatchObject({reportId:expect.any(String),remaining:1,status:'QUEUED'});
+    expect((await call('competitor.autonomous',finish)).result).toMatchObject({reportId:first.reportId,replayed:true,remaining:1});
+    expect(db.rows('SELECT id FROM competitor_autosheets WHERE job_id=?',job.id)).toHaveLength(1);
+    expect((await call('competitor.autonomous',{action:'list',accountId})).result).toEqual(expect.arrayContaining([expect.objectContaining({report_id:first.reportId})]));
+    const request={action:'downloadReport',accountId,reportId:first.reportId};
+    expect((await call('competitor.autonomous',{...request,accountId:other})).ok).toBe(false);
+    expect((await call('competitor.autonomous',{...request},false)).ok).toBe(false);
+    const sheet=(await call('competitor.autonomous',request)).result as {csv:string;report_status:string};
+    expect(sheet.report_status).toBe('partial');
+    expect(sheet.csv.charCodeAt(0)).toBe(0xfeff);
+    expect(sheet.csv).toContain('"candidato_nao_comparado"');
+    expect(sheet.csv).toContain("'=Candidato CI");
+    expect(sheet.csv).toContain('"vendas";"100";"lower_bound";"undisclosed"');
+    expect(sheet.csv).toContain('"preco_vitrine_centavos";"22000";"condicoes_nao_verificadas"');
+    expect(sheet.csv).not.toContain('diferenca_preco_centavos');
+    db.close();
+    db=new LocalDatabase({file:join(dir,'test.db')});
+    db.migrate();
+    service=build();
+    expect((await call('competitor.autonomous',request)).result).toMatchObject({csv:sheet.csv,report_status:'partial'});
+    // A new cycle must not reuse the earlier window and a replay must not consume it.
+    db.db.prepare("UPDATE competitor_autonomous_jobs SET due_at='2000-01-01T00:00:00.000Z' WHERE id=?").run(job.id);
+    const next=(await call('competitor.autonomous',{action:'claim'})).result as {id:string;lease:string};
+    expect(next.id).toBe(job.id);
+    expect(next.lease).not.toBe(job.lease);
+    expect((await call('competitor.autonomous',finish)).result).toMatchObject({replayed:true,remaining:1});
+    expect(db.row('SELECT status FROM competitor_autonomous_jobs WHERE id=?',job.id)).toMatchObject({status:'RUNNING'});
+    expect((await call('competitor.autonomous',{...finish,lease:next.lease})).result).toMatchObject({status:'NOT_VERIFIED',reportId:null,remaining:1});
+  });
 });
 
 describe('Plano de busca competitiva',()=>{

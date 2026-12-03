@@ -52,6 +52,7 @@ import type { KnowledgeBase } from './ai/knowledge-base';
 import type { AutoUpgradeEngine } from './ai/auto-upgrade';
 import type { CaptureService } from './capture/capture-service';
 import { CompetitorService } from './competitive/competitor-service';
+import { readCompetitorAutosheet, replayCompetitorAutosheet, saveCompetitorAutosheet } from './competitive/competitor-autosheet';
 import { MercadoLivreVariations, legacyVariationOption, legacyStockOption, upOfferOption } from './adapters/mercado-livre-variations';
 import { IMPLEMENTED_ADAPTERS, PLANNED_ADAPTERS } from './adapters';
 import { evaluateGuard, type GuardContext } from './guard/automation-guard';
@@ -3552,6 +3553,7 @@ export class LocalService {
       const i=z.discriminatedUnion('action',[
         z.object({action:z.literal('enqueue'),accountId:z.string().min(1),ownProductId:z.string().min(1).optional(),maxProducts:z.number().int().min(1).max(500).default(50),...schedule}).strict(),
         z.object({action:z.literal('list'),accountId:z.string().min(1)}).strict(),
+        z.object({action:z.literal('downloadReport'),accountId:z.string().min(1),reportId:z.string().uuid()}).strict(),
         z.object({action:z.literal('pause'),accountId:z.string().min(1),id:z.string().uuid()}).strict(),
         z.object({action:z.literal('resume'),accountId:z.string().min(1),id:z.string().uuid()}).strict(),
         z.object({action:z.literal('claim')}).strict(),
@@ -3566,19 +3568,31 @@ export class LocalService {
         return {claimed:true,id:row.id,accountId:row.account_id,ownProductId:row.own_product_id,marketplaces:JSON.parse(row.marketplaces_json),lease};
       }
       if(i.action==='finish'){
-        const row=db.row<{lease_hash:string;lease_until:string;cycles_remaining:number;interval_minutes:number;marketplaces_json:string;own_product_id:string;account_id:string;updated_at:string}>( "SELECT * FROM competitor_autonomous_jobs WHERE id=? AND requested_by=? AND status='RUNNING'",i.id,auth.userId);
-        if(!row||row.lease_until<now||row.lease_hash!==createHash('sha256').update(i.lease).digest('hex'))throw Error('reserva inválida');
+        const leaseHash=createHash('sha256').update(i.lease).digest('hex');
+        const prior=replayCompetitorAutosheet(db,i.id,auth.userId,leaseHash);
+        if(prior)return {status:prior.cycle_remaining>0?'QUEUED':'OBSERVED',remaining:prior.cycle_remaining,verified:true,replayed:true,reportId:prior.id,reportStatus:prior.report_status};
+        const row=db.row<{lease_hash:string;lease_until:string;cycles_remaining:number;interval_minutes:number;marketplaces_json:string;own_product_id:string;account_id:string;updated_at:string}>( "SELECT j.* FROM competitor_autonomous_jobs j JOIN accounts a ON a.id=j.account_id AND a.is_active=1 WHERE j.id=? AND j.requested_by=? AND j.status='RUNNING'",i.id,auth.userId);
+        if(!row||row.lease_until<now||row.lease_hash!==leaseHash)throw Error('reserva inválida');
         const requested=JSON.parse(row.marketplaces_json) as string[];
         if(new Set(i.outcomes.map(o=>o.marketplace)).size!==i.outcomes.length||i.outcomes.some(o=>!requested.includes(o.marketplace)))throw Error('resultado fora do escopo');
-        const verified=requested.every(m=>i.outcomes.some(o=>o.marketplace===m&&o.status==='OBSERVED'&&(o.observedCards??0)>0)&&Boolean(db.row('SELECT id FROM competitor_public_search_observations WHERE account_id=? AND own_product_id=? AND marketplace=? AND observed_at>=? LIMIT 1',row.account_id,row.own_product_id,m,row.updated_at)));
+        const verified=requested.every(m=>i.outcomes.some(o=>o.marketplace===m&&o.status==='OBSERVED'&&(o.observedCards??0)>0)&&Boolean(db.row('SELECT id FROM competitor_public_search_observations WHERE account_id=? AND own_product_id=? AND marketplace=? AND observed_at>=? AND observed_at<=? LIMIT 1',row.account_id,row.own_product_id,m,row.updated_at,now)));
         const remaining=verified?row.cycles_remaining-1:row.cycles_remaining;
         const status=verified?(remaining>0?'QUEUED':'OBSERVED'):'NOT_VERIFIED';
         db.db.prepare('UPDATE competitor_autonomous_jobs SET status=?,cycles_remaining=?,due_at=?,lease_hash=NULL,lease_until=NULL,result_json=?,updated_at=? WHERE id=?').run(status,remaining,new Date(Date.now()+row.interval_minutes*60000).toISOString(),JSON.stringify(i.outcomes),now,i.id);
+        const report=verified?saveCompetitorAutosheet(db,{jobId:i.id,accountId:row.account_id,ownProductId:row.own_product_id,
+          marketplaces:requested,startedAt:row.updated_at,finishedAt:now,remaining,leaseHash}):null;
         this.audit(auth,'COMPETITOR_AUTONOMOUS_FINISH','competitor_job',i.id,verified?'OK':'FAILED');
-        return {status,remaining,verified};
+        return {status,remaining,verified,reportId:report?.id??null,reportStatus:report?.status??null};
       }
       if(!db.row('SELECT id FROM accounts WHERE id=? AND is_active=1',i.accountId))throw Error('conta ativa necessária');
-      if(i.action==='list')return db.rows('SELECT id,own_product_id,status,cycles_remaining,interval_minutes,due_at,result_json,updated_at FROM competitor_autonomous_jobs WHERE account_id=? AND requested_by=? ORDER BY updated_at DESC LIMIT 500',i.accountId,auth.userId);
+      if(i.action==='downloadReport'){
+        const report=readCompetitorAutosheet(db,i.reportId,i.accountId,auth.userId);
+        if(!report)throw Error('planilha não encontrada nesta conta para o usuário');
+        return {...report,filename:'concorrencia-'+report.finished_at.slice(0,10)+'-'+report.id+'.csv'};
+      }
+      if(i.action==='list')return db.rows(`SELECT j.id,j.own_product_id,j.status,j.cycles_remaining,j.interval_minutes,j.due_at,j.result_json,j.updated_at,
+        (SELECT r.id FROM competitor_autosheets r WHERE r.job_id=j.id ORDER BY r.finished_at DESC,r.id DESC LIMIT 1) AS report_id
+        FROM competitor_autonomous_jobs j WHERE j.account_id=? AND j.requested_by=? ORDER BY j.updated_at DESC LIMIT 500`,i.accountId,auth.userId);
       if(i.action==='pause'||i.action==='resume'){
         const status=i.action==='pause'?'PAUSED':'QUEUED';
         const from=i.action==='pause'?"('QUEUED','NOT_VERIFIED')":"('PAUSED','NOT_VERIFIED')";

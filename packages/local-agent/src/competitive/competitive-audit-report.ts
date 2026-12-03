@@ -58,6 +58,8 @@ export type AuditSnapshot = {
   stars?: AuditFact<number>;
   reviews?: AuditFact<AuditCount>;
   price?: AuditFact<AuditPrice>;
+  /** Public card price without verified payment or variant terms; never used for a price delta. */
+  displayedPriceCents?: AuditFact<number>;
   listingStatus?: AuditFact<'active' | 'paused' | 'unavailable'>;
   delivery?: AuditFact<AuditDelivery>;
   buyBox?: AuditFact<'won' | 'lost' | 'listed' | 'not_applicable'>;
@@ -142,7 +144,7 @@ function cleanSnapshot(s: AuditSnapshot, ours: boolean): AuditSnapshot | undefin
     variant:fact(s.variant,v=>!!v && typeof v==='object'),
     sales:fact(s.sales,validCount), visits:fact(s.visits,validCount),hourly,
     stars:fact(s.stars,v=>Number.isFinite(v)&&v>=0&&v<=5),reviews:fact(s.reviews,validCount),
-    price:fact(s.price,validPrice),delivery:fact(s.delivery,validDelivery),
+    price:fact(s.price,validPrice),displayedPriceCents:fact(s.displayedPriceCents,positiveInt),delivery:fact(s.delivery,validDelivery),
     listingStatus:fact(s.listingStatus,v=>['active','paused','unavailable'].includes(v)),
     buyBox:fact(s.buyBox,v=>['won','lost','listed','not_applicable'].includes(v)),
     position:fact(s.position,v=>Number.isSafeInteger(v.order)&&v.order>0&&['organic','sponsored','unknown'].includes(v.sponsorship)),
@@ -284,6 +286,7 @@ function htmlSnapshot(s:AuditSnapshot, label:string):string {
     field('Variante',s.variant,v=>variantKeys.map(k=>v[k]).filter(Boolean).join(' · ') + (v.gtin?' · GTIN '+v.gtin:''))+
     field('Estado do anúncio',s.listingStatus,v=>({active:'Ativo',paused:'Pausado',unavailable:'Indisponível'})[v])+
     field('Preço',s.price,v=>mny(v.amountCents)+' · '+(v.payment==='pix'?'Pix':'outro pagamento')+' · '+({none:'sem condição promocional',public:'promoção pública',conditional:'promoção condicional'}[v.promotion]))+
+    field('Preço de vitrine (condições não verificadas)',s.displayedPriceCents,mny)+
     field('Frete no CEP consultado',s.delivery,v=>mny(v.freightCents)+(v.businessDays===undefined?'':' · '+v.businessDays+' dias úteis'))+
     field('Vendas',s.sales,countText)+field('Visitas',s.visits,countText)+field('Estrelas',s.stars,v=>v.toLocaleString('pt-BR'))+field('Avaliações',s.reviews,countText)+
     field('Posição observada',s.position,v=>v.order+' · '+({organic:'orgânico',sponsored:'patrocinado',unknown:'patrocínio não verificado'}[v.sponsorship]))+
@@ -348,10 +351,11 @@ export function renderCompetitiveAuditReportCsv(report:CompetitiveAuditReport):s
         const w=f?.value.window;
         add(name,f,x=>x.count,f?.value.certainty,w?.period,w?.period==='range'?w.start:undefined,w?.period==='range'?w.end:undefined);
       };
-      if(role==='candidato_nao_comparado'){lines.push([...prefix,'identidade','','','','','','','','']);return;}
+
       add('variante',s.variant,v=>[...variantKeys.map(k=>v[k]),v.gtin].filter(Boolean).join(' · '));
       add('estado_anuncio',s.listingStatus,v=>v);
       add('preco_centavos',s.price,v=>v.amountCents,s.price?('BRL|'+s.price.value.payment+'|'+s.price.value.promotion):'');
+      add('preco_vitrine_centavos',s.displayedPriceCents,v=>v,'condicoes_nao_verificadas');
       add('frete_centavos',s.delivery,v=>v.freightCents,s.delivery?.value.currency);
       add('prazo_dias_uteis',s.delivery?.value.businessDays!==undefined?s.delivery:undefined,v=>v.businessDays!);
       count('vendas',s.sales);
@@ -375,6 +379,7 @@ export function renderCompetitiveAuditReportCsv(report:CompetitiveAuditReport):s
     emit(listing.own,'proprio','observado','');
     for(const r of listing.rivals)emit(r.snapshot,'concorrente',r.match,r.reason,r);
     for(const r of listing.otherCandidates)emit(r.snapshot,'candidato_nao_comparado',r.match,r.reason);
+    for(const recommendation of listing.recommendations) lines.push(['recomendacao',listing.own.id,'proprio',marketLabel[listing.own.marketplace],'',listing.own.id,'',listing.own.title,listing.own.url,listing.own.observedAt,'','','orientacao','','','','','','','',recommendation]);
   }
   return '\uFEFF'+lines.map(line=>line.map(csvCell).join(';')).join('\r\n')+'\r\n';
 }
