@@ -346,6 +346,31 @@ function qualityBadge(q) {
 }
 
 // ------------------------------------------------------------------ VISÃO EXECUTIVA
+const COCKPIT_PATHS = {
+  core:'m12 2 9 5v10l-9 5-9-5V7z M8 12h8m-4-4v8',
+  coletas:'M4 5h16v13H4z M8 21h8m-4-3v3m-5-8 3-3 3 2 4-4',
+  cash:'M3 7h18v12H3z m2-3h14 M8 13a4 4 0 0 0 8 0 M3 11a4 4 0 0 0 4-4m10 0a4 4 0 0 0 4 4',
+  ads:'m3 13 5-2 11-6v14l-11-5-5-1zm5 1 2 6h3m7-8h2',
+  stock:'m3 7 9-4 9 4v10l-9 4-9-4z m0 0 9 4 9-4m-9 4v10M7 5l9 4',
+  ai:'M5 5h14v14H5z M9 9h6v6H9z M9 2v3m6-3v3M9 19v3m6-3v3m4-13h3m-3 6h3M2 9h3m-3 6h3',
+  radar:'M3 3v18h18M6 16l4-5 4 2 6-7m-4 0h4v4',
+  compare:'M4 4v16h16M8 16v-5m4 5V7m4 9v-7m4 7V5',
+};
+const COCKPIT_VIEW_ICONS = {exec:'core',browserSync:'coletas',finance:'cash',ads:'ads',inventory:'stock',agents:'ai',regionalIntelligence:'radar',compare:'compare'};
+function cockpitIcon(key){
+  return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${COCKPIT_PATHS[key]||COCKPIT_PATHS.core}"/></svg>`;
+}
+const COCKPIT_ALIASES = {
+  exec:'home inicial cockpit painel indicadores', browserSync:'extensao coletas captura navegador sincronizar ocr',
+  finance:'lord profit lucro margem comissao taxas custos producao simulador precificacao',
+  pricing:'precos ofertas promocoes cupom', inventory:'estoque ruptura reposicao inventario',
+  ads:'anuncios patrocinados campanha roas tacos publicidade', agents:'ia gemini modelos inteligencia artificial copiloto',
+  controlCenter:'autonomia automacao controles automacoes', observedLearning:'aprendizado memoria',
+  systemHealth:'diagnostico conexao logs saude', connectors:'api integracao conectar credencial',
+  accounts:'loja conta vendedor marketplace cadastro', growthOpportunities:'crescimento recomendacoes oportunidades',
+  tasks:'fila jobs execucoes tarefas', listings:'anuncio produto captura sku', compare:'comparacao lojas periodos',
+};
+
 async function viewExec() {
   const generation = viewRenderSequence;
   const selectedAccount = state.accountId;
@@ -427,13 +452,21 @@ async function viewExec() {
     <div class="executive">
       <section class="exec-hero" aria-labelledby="exec-heading">
         <div class="exec-hero-content">
+          <div class="lord-hero-eyebrow">${cockpitIcon('core')} Lord Analytics / Operação</div>
+          <h2 id="exec-heading">Cockpit de operação</h2>
+          <p>Vendas, estoque, campanhas e IA no mesmo painel.</p>
           <div class="exec-scope"><span aria-hidden="true"></span>${esc(account?.display_name || (selectedAccount ? 'Conta selecionada' : 'Nenhuma conta ativa'))}${account?.marketplace ? ' · ' + esc(marketNames[account.marketplace] || account.marketplace) : ''}</div>
-          <h2 id="exec-heading">Desempenho da operação</h2>
-          <p>Acompanhe suas vendas, a cobertura dos dados e as prioridades da loja.</p>
-          <button type="button" class="btn exec-hero-button" data-act="nav" data-view="${actionView}">${actionText} <span aria-hidden="true">→</span></button>
+          <div class="exec-hero-actions">
+            <button type="button" class="btn exec-hero-button" data-act="nav" data-view="${actionView}">${actionText} <span aria-hidden="true">→</span></button>
+            <a class="btn exec-hero-button" href="#workspace-directory-title">Explorar módulos</a>
+          </div>
         </div>
-        <div class="exec-hero-art" aria-hidden="true"><span></span><span></span><span></span><span></span><i></i><i></i></div>
+        <div class="exec-hero-art" aria-hidden="true"><img src="cockpit-core.svg" alt="" width="630" height="325"></div>
       </section>
+      <nav class="lord-cockpit-links" aria-label="Atalhos do cockpit">
+        ${[['finance','Financeiro','Margem, custos e precificação'],['inventory','Estoque','Disponibilidade e ruptura'],['ads','Publicidade','Campanhas e resultados'],['agents','IA operacional','Execuções, decisões e modelos']].map(([view,title,desc])=>`
+          <button type="button" class="lord-cockpit-link" data-act="nav" data-view="${view}"><span>${cockpitIcon(COCKPIT_VIEW_ICONS[view])}</span><span><strong>${title}</strong><small>${desc}</small></span><span aria-hidden="true">↗</span></button>`).join('')}
+      </nav>
 
       ${failures.length ? `<details class="exec-failures"><summary>${failures.length} ${failures.length === 1 ? 'fonte indisponível' : 'fontes indisponíveis'}</summary><ul>${failures.map(([name, value]) => `<li>${esc(name)} · ${esc(value.error)}</li>`).join('')}</ul></details>` : ''}
 
@@ -2527,7 +2560,7 @@ function renderWorkspaceDirectory() {
     <div class="workspace-grid">${keys.map(key => `<button type="button" class="exec-shortcut workspace-module" data-act="nav" data-view="${esc(key)}"><span class="exec-metric-icon blue" aria-hidden="true">${esc(VIEWS[key].icon)}</span><span><strong>${esc(VIEWS[key].label)}</strong><small>Abrir módulo</small></span><span class="exec-shortcut-arrow" aria-hidden="true">→</span></button>`).join('')}</div>
   </details>`).join('');
   return `<section class="card workspace-directory" aria-labelledby="workspace-directory-title">
-    <header><div><h2 id="workspace-directory-title">Todos os módulos</h2><p class="muted small">${count} telas disponíveis na navegação · expanda uma categoria para explorar.</p></div></header>
+    <header><div><h2 id="workspace-directory-title" tabindex="-1">Todos os módulos</h2><p class="muted small">${count} telas disponíveis na navegação · expanda uma categoria para explorar.</p></div></header>
     <div class="workspace-groups">${cards}</div>
   </section>`;
 }
@@ -2540,7 +2573,7 @@ function renderNav() {
     const view = VIEWS[key];
     const active = state.view === key;
     return `<button type="button" class="nav-item${active ? ' active' : ''}" data-act="nav" data-view="${key}" ${active ? 'aria-current="page"' : ''}>
-      <span class="nav-icon" aria-hidden="true">${view.icon === '↗' ? '<span class="icon-trend">→</span>' : view.icon}</span><span>${esc(view.label)}</span>
+      <span class="nav-icon" aria-hidden="true">${COCKPIT_VIEW_ICONS[key]?cockpitIcon(COCKPIT_VIEW_ICONS[key]):view.icon === '↗' ? '<span class="icon-trend">→</span>' : view.icon}</span><span>${esc(view.label)}</span>
     </button>`;
   };
   nav.innerHTML = `<div id="nav-groups"><div class="nav-label">Painel</div>${PRIMARY_VIEWS.map(item).join('')}
@@ -2566,14 +2599,16 @@ function filterNav() {
 
   const terms = query.split(/\s+/);
   const nameMatches = [];
+  const aliases = [];
   const groupMatches = [];
   for (const button of groups.querySelectorAll('.nav-item')) {
     const name = normalize(VIEWS[button.dataset.view].label);
     const group = button.closest('[data-group]')?.dataset.group || '';
     if (terms.every(term => name.includes(term))) nameMatches.push(button);
+    else if (terms.every(term => (name + ' ' + normalize(COCKPIT_ALIASES[button.dataset.view]||'')).includes(term))) aliases.push(button);
     else if (terms.every(term => (name + ' ' + normalize(group)).includes(term))) groupMatches.push(button);
   }
-  const matches = [...nameMatches, ...groupMatches];
+  const matches = [...nameMatches, ...aliases, ...groupMatches];
   $('#nav-search-status').textContent = matches.length
     ? `${matches.length} ${matches.length === 1 ? 'funcionalidade encontrada' : 'funcionalidades encontradas'}`
     : 'Nenhuma funcionalidade encontrada.';
@@ -2624,7 +2659,7 @@ function normalizeDashboardPrefs(raw) {
   const known = Object.keys(DASH_WIDGETS);
   const list = value => Array.isArray(value) ? [...new Set(value.filter(key => known.includes(key)))] : [];
   const order = list(raw?.order);
-  return { theme: ['light','dark','auto'].includes(raw?.theme) ? raw.theme : 'light',
+  return { theme: ['light','dark','auto'].includes(raw?.theme) ? raw.theme : 'dark',
     order: [...order, ...DASH_PRESETS.executive.filter(key => !order.includes(key))],
     hidden: list(raw?.hidden), compact: list(raw?.compact),
     accent:['indigo','teal','violet','blue'].includes(raw?.accent)?raw.accent:'indigo',
@@ -5237,13 +5272,17 @@ async function boot() {
   });
   const menu = $('.nav-toggle');
   menu.addEventListener('click', () => menu.setAttribute('aria-expanded', menu.getAttribute('aria-expanded') === 'false' ? 'true' : 'false'));
+  function openModuleSearch(){
+    setFocusMode(false);
+    if (window.matchMedia('(max-width: 920px)').matches) menu.setAttribute('aria-expanded', 'true');
+    search.focus();
+    search.select();
+  }
+  $('#cockpit-search')?.addEventListener('click',openModuleSearch);
   document.addEventListener('keydown', event => {
     if (!event.isComposing && !event.altKey && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
       event.preventDefault();
-      setFocusMode(false);
-      if (window.matchMedia('(max-width: 920px)').matches) menu.setAttribute('aria-expanded', 'true');
-      search.focus();
-      search.select();
+      openModuleSearch();
       return;
     }
     if (event.key === 'Escape' && document.body.classList.contains('lord-focus-mode')) { setFocusMode(false); focus?.focus(); return; }
