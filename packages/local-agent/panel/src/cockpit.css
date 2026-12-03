@@ -87,3 +87,8 @@ body{font-family:"Segoe UI",Inter,system-ui,sans-serif}
 :root[data-lord-theme=dark] .exec-kpi-grid .exec-metric-icon.violet{background:#332747;color:#d9b9ff}
 :root[data-lord-theme=dark] .exec-kpi-grid .exec-metric-icon.cyan{background:#173842;color:#8de5ed}
 :root[data-lord-theme=dark] .exec-kpi-grid .exec-metric-icon.green{background:#173830;color:#83e4bf}
+@media(max-width:680px){
+ .topbar{padding-block:8px;gap:5px}
+ .topbar-right{row-gap:5px}
+ .topbar-right .account{gap:2px}
+}
