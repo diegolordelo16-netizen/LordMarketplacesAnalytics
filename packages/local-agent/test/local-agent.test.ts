@@ -4163,6 +4163,28 @@ describe('Growth — importação de pedidos',()=>{
  });
 });
 
+describe('Qwen pilot — authenticated provisioning and per-store policy',()=>{
+ it('requires confirmation and authentication; does not download without a packaged runtime',async()=>{
+  expect((await call('qwen.model.status',{},false)).ok).toBe(false);
+  expect((await call('qwen.model.status',{})).result).toMatchObject({state:'IDLE',bytes:0});
+  expect((await call('qwen.model.download',{confirmed:false})).ok).toBe(false);
+  expect((await call('qwen.model.download',{confirmed:true},false)).ok).toBe(false);
+  expect((await call('qwen.model.download',{confirmed:true})).result).toMatchObject({ok:false,state:'UNSUPPORTED'});
+ });
+ it('is off by default, isolated per account, and leaves Gemini consent unchanged',async()=>{
+  const accountId='qwen-policy-a',other='qwen-policy-b',origin='https://vendedores.mercadolivre.com.br';seedImportAccount(accountId);seedImportAccount(other);
+  const scope={accountId,origin},before=await call('capture.vision.get',scope);
+  expect(before.result).toMatchObject({enabled:false,automatic:false,apiFallback:false});
+  expect((before.result as {localQwen?:boolean}).localQwen).toBeUndefined();
+  const set=await call('capture.vision.set',{...scope,expectedRevision:null,enabled:true,localQwen:true,confirmed:true});
+  expect(set.result).toMatchObject({localQwen:true,automatic:false,apiFallback:false,screenshotAutomatic:false});
+  expect((await call('capture.vision.get',{accountId:other,origin})).result).toMatchObject({enabled:false});
+  expect((await call('capture.vision.set',{...scope,expectedRevision:null,enabled:true,localQwen:false,confirmed:true})).ok).toBe(false);
+  const off=await call('capture.vision.set',{...scope,expectedRevision:(set.result as {revision:string}).revision,enabled:true,localQwen:false,confirmed:true});
+  expect(off.ok).toBe(true);expect((off.result as {localQwen?:boolean}).localQwen).toBeUndefined();
+ });
+});
+
 describe('Capture vision — memória de diagnóstico',()=>{
  it('exige conta confirmada, opt-in, autenticação e isola padrões por conta',async()=>{
  const accountId='vision-test-a',other='vision-test-b',origin='https://www.mercadolivre.com.br';seedImportAccount(accountId);seedImportAccount(other);
