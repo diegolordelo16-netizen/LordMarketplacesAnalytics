@@ -93,6 +93,13 @@ try{
  phase='login';const expired=await context.newPage();await expired.goto(url);
  const rejected=await worker.evaluate(async url=>{const tabs=await chrome.tabs.query({url});const tab=tabs.find(t=>t.active);const info=await readCapturePageInfo(tab.id);const capture=await chrome.tabs.sendMessage(tab.id,{type:'MI_CAPTURE_REQUEST'});return {loginRequired:info.loginRequired,captureOk:capture.ok};},url);
  assert.deepEqual(rejected,{loginRequired:true,captureOk:false});assert.deepEqual(counts(),before);
+ // Test the actual Director preflight on a newly opened inactive tab.
+ const blocked=await worker.evaluate(async ({url,accountId})=>{
+  const tab=await chrome.tabs.create({url,active:false});
+  try{await waitForTabComplete(tab.id,url);return await directorVerifiedPage({accountId},tab.id,url);}
+  finally{await chrome.tabs.remove(tab.id);}
+ },{url,accountId});
+ assert.equal(blocked.reason,'LOGIN_OR_CHALLENGE');assert.deepEqual(counts(),before);
  const report={fixture:'synthetic-seller-not-real-account',realChromium:true,realExtension:true,realServiceRestart:true,realSQLite:true,accountMatches:true,stock:15,receiptReconciled:true,replayed:true,noDuplicates:true,qwenDisabled:true,loginBlocked:true,counts:before};
  writeFileSync(join(output,'director-browser-pilot.json'),JSON.stringify(report,null,2));console.log('DIRECTOR_BROWSER_PILOT '+JSON.stringify(report));
 }finally{await context?.close();if(child?.exitCode===null){const exited=once(child,'exit');child.kill();await exited;}rmSync(profile,{recursive:true,force:true});rmSync(data,{recursive:true,force:true});}
