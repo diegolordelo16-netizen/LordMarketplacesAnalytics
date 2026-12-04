@@ -2316,12 +2316,7 @@ function collectCockpitBenchmarkDetail(){
  return {title:title.slice(0,500),description:desc.slice(0,4500)||null,words:desc?desc.split(/\s+/).length:null,
   photos:pictures,clip:clip?'observed':null,fields,photoHints,brand,seller:seller?.slice(0,180)||null,soldBadge:sold?.slice(0,100)||null,offer};
 }
-function chooseCockpitBenchmarkCandidates(cards,product,brand,ownUrl){
- const words=s=>String(s).toLowerCase().normalize('NFD').replace(/\p{M}/gu,'').match(/[a-z0-9]+/g)||[];
- const brands=words(brand), stop=new Set(['para','com','sem','por','das','dos','uma','modelo','original','tamanho']);
- const terms=[...new Set(words(product).filter(w=>w.length>2&&!brands.includes(w)&&!stop.has(w)))];
- const head=terms[0];
- const entryKey=raw=>{
+function cockpitListingKey(raw){
    try{
      const u=new URL(raw);
      if(u.protocol!=='https:'||u.username||u.password||u.port)return null;
@@ -2335,10 +2330,15 @@ function chooseCockpitBenchmarkCandidates(cards,product,brand,ownUrl){
      }
    }catch{}
    return null;
- };
- const ownKey=entryKey(ownUrl),seen=new Set();
+ }
+function chooseCockpitBenchmarkCandidates(cards,product,brand,ownUrl){
+ const words=s=>String(s).toLowerCase().normalize('NFD').replace(/\p{M}/gu,'').match(/[a-z0-9]+/g)||[];
+ const brands=words(brand), stop=new Set(['para','com','sem','por','das','dos','uma','modelo','original','tamanho']);
+ const terms=[...new Set(words(product).filter(w=>w.length>2&&!brands.includes(w)&&!stop.has(w)))];
+ const head=terms[0];
+ const ownKey=cockpitListingKey(ownUrl),seen=new Set();
  const all=cards.filter(c=>{
-   const key=entryKey(c.url);
+   const key=cockpitListingKey(c.url);
    if(!key||key===ownKey||seen.has(key))return false;
    const tokens=words(c.title), title=tokens.join(' ');
    const accessor=/^(viseira|forracao|pelicula|kit\s+(de\s+)?adesivo|bochecheira|peca)\b/.test(title);
@@ -2385,19 +2385,59 @@ async function cockpitBenchmarkTick(){
    const claim=await callService('competitor.cockpitBenchmark',{action:'claim'});
    if(!claim?.ok||!claim.result?.claimed)return;
    job=claim.result;
-   const scan=await visit(job.searchUrl,collectPublicCompetitorCards);
-   if(scan?.marketplace!=='mercado_livre'||!scan.candidates?.length)throw Error('A busca não exibiu cartões públicos reconhecidos. Confira o navegador e tente novamente.');
-   const candidates=[];let brandMismatch=0,brandUnverified=0;
+   const candidates=[];let brandMismatch=0,brandUnverified=0,inspected=0;
    const brandKey=x=>x.normalize('NFD').replace(/\p{M}+/gu,'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
-   for(const c of chooseCockpitBenchmarkCandidates(scan.candidates,job.product,job.brand,job.ownUrl)){
-     const d=await visit(c.url,collectCockpitBenchmarkDetail).catch(()=>null);
-     if(!d?.brand){brandUnverified++;continue;}
-     if(brandKey(d.brand)!==brandKey(job.brand)){brandMismatch++;continue;}
-     candidates.push({url:c.url,title:c.title,position:c.observedOrder,sponsored:c.sponsored,soldLabel:c.soldEvidence,detail:{url:c.url,...d}});
-   }
+   const valid=x=>{
+     const s=String(x??'');
+     if(!/^(?:\d{8}|\d{12,14})$/.test(s)||/^0+$/.test(s))return null;
+     return [...s].reverse().reduce((n,d,i)=>n+Number(d)*(i%2?3:1),0)%10===0?s:null;
+   };
+   const comparable=x=>valid(x)?.padStart(14,'0')??null;
    const own=job.ownUrl?await visit(job.ownUrl,collectCockpitBenchmarkDetail).catch(()=>null):null;
+   const ownCode=valid(own?.offer?.variant.gtin);
+   const suppliedCode=valid(job.gtin);
+   const code=suppliedCode||(own?.brand&&brandKey(own.brand)===brandKey(job.brand)&&own.offer?.variantSelectionUnclear===false?ownCode:null);
+   let gtinSearch;
+   const visited=new Map(),counted=new Set(),included=new Set();
+   const inspect=async(c,origin)=>{
+     const key=cockpitListingKey(c.url);
+     if(!key||key===cockpitListingKey(job.ownUrl)||included.has(key))return;
+     if(!visited.has(key)){
+       if(inspected>=10)return;
+       inspected++;
+       visited.set(key,{url:c.url,detail:await visit(c.url,collectCockpitBenchmarkDetail).catch(()=>null)});
+     }
+     const observed=visited.get(key);
+     if(observed.url!==c.url)return;
+     const d=observed.detail;
+     if(!d?.brand||brandKey(d.brand)!==brandKey(job.brand)){
+       if(!counted.has(key)){counted.add(key);if(!d?.brand)brandUnverified++;else brandMismatch++;}
+       return;
+     }
+     if(origin==='gtin'&&(comparable(d.offer?.variant.gtin)!==comparable(code)||d.offer?.variantSelectionUnclear!==false))return;
+     included.add(key);
+     candidates.push({url:c.url,title:c.title,position:c.observedOrder,sponsored:c.sponsored,soldLabel:c.soldEvidence,origin,detail:{url:c.url,...d}});
+   };
+   if(code){
+     if(ownCode&&comparable(ownCode)!==comparable(code))gtinSearch={code,status:'conflict',observed:0};
+     else{
+       const scan=await visit('https://lista.mercadolivre.com.br/'+encodeURIComponent(code),collectPublicCompetitorCards).catch(()=>null);
+       const cards=scan?.marketplace==='mercado_livre'&&Array.isArray(scan.candidates)?scan.candidates.slice(0,20):null;
+       gtinSearch={code,status:cards?'read':'unavailable',observed:cards?.length??0};
+       if(cards){
+         const seen=new Set();
+         const eanCandidates=cards.filter(c=>{const k=cockpitListingKey(c.url);if(!k||k===cockpitListingKey(job.ownUrl)||seen.has(k))return false;seen.add(k);return true;});
+         for(const c of eanCandidates.slice(0,5))await inspect(c,'gtin');
+       }
+     }
+   }
+   const scan=await visit(job.searchUrl,collectPublicCompetitorCards).catch(()=>null);
+   const cards=scan?.marketplace==='mercado_livre'&&Array.isArray(scan.candidates)?scan.candidates.slice(0,20):null;
+   if(!cards&&!gtinSearch)throw Error('A busca não exibiu cartões públicos reconhecidos. Confira o navegador e tente novamente.');
+   for(const c of chooseCockpitBenchmarkCandidates(cards??[],job.product,job.brand,job.ownUrl))await inspect(c,'title');
    const saved=await callService('competitor.cockpitBenchmark',{action:'finish',id:job.id,lease:job.lease,
-     result:{observed:scan.candidates.length,brandMismatch,brandUnverified,candidates,own:own?{url:job.ownUrl,...own}:null}});
+     result:{observed:cards?.length??0,brandMismatch,brandUnverified,candidates,own:own?{url:job.ownUrl,...own}:null,
+       ...(gtinSearch?{gtinSearch}:{}),...(!cards?{titleUnavailable:true}:{})}});
    if(!saved?.ok)throw Error('O painel não conseguiu salvar o resultado da busca. Tente novamente.');
  }catch(e){
    if(job)await callService('competitor.cockpitBenchmark',{action:'finish',id:job.id,lease:job.lease,error:String(e?.message||e).slice(0,300)}).catch(()=>{});

@@ -142,12 +142,23 @@ try{
  const benchRival='https://produto.mercadolivre.com.br/MLB-123465-capacete-norisk-_JM';
  const benchOwn='https://produto.mercadolivre.com.br/MLB-123466-capacete-proprio-_JM';
  const benchOwnAlias=benchOwn.replace('capacete-proprio','segundo-titulo');
- await context.route('https://lista.mercadolivre.com.br/capacete-norisk',route=>route.fulfill({status:200,contentType:'text/html; charset=UTF-8',body:
+ const titleOnly='https://produto.mercadolivre.com.br/MLB-123468-capacete-sem-ean-_JM';
+ const wrongCode='https://produto.mercadolivre.com.br/MLB-123469-capacete-ean-divergente-_JM';
+ const gtin='7891234567895', wrongGtin='7891234567888';
+ const order=[];
+ await context.route('https://lista.mercadolivre.com.br/'+gtin,route=>{
+   order.push('ean');
+   return route.fulfill({status:200,contentType:'text/html; charset=UTF-8',body:
+    '<ul><li class="ui-search-layout__item"><a href="'+benchRival+'"><h2 class="poly-component__title">Capacete Razor Rival</h2></a></li>'+
+    '<li class="ui-search-layout__item"><a href="'+wrongCode+'"><h2 class="poly-component__title">EAN divergente</h2></a></li></ul>'});
+ });
+ await context.route('https://lista.mercadolivre.com.br/capacete-norisk',route=>{order.push('title');return route.fulfill({status:200,contentType:'text/html; charset=UTF-8',body:
   '<ul><li class="ui-search-layout__item"><a href="'+benchRival+'"><h2 class="poly-component__title">Capacete Razor Rival</h2></a><span>+500 vendidos</span></li>'+
   '<li class="ui-search-layout__item"><a href="'+benchOwnAlias+'"><h2 class="poly-component__title">Capacete Norisk duplicado</h2></a><span>+1000 vendidos</span></li>'+
-  '<li class="ui-search-layout__item"><a href="https://produto.mercadolivre.com.br/MLB-123467-outro-_JM"><h2 class="poly-component__title">Capacete anunciado como Norisk</h2></a><span>+900 vendidos</span></li></ul>'}));
+  '<li class="ui-search-layout__item"><a href="https://produto.mercadolivre.com.br/MLB-123467-outro-_JM"><h2 class="poly-component__title">Capacete anunciado como Norisk</h2></a><span>+900 vendidos</span></li>'+
+  '<li class="ui-search-layout__item"><a href="'+titleOnly+'"><h2 class="poly-component__title">Capacete sem EAN</h2></a></li></ul>'});});
  const falseNorisk='https://produto.mercadolivre.com.br/MLB-123467-outro-_JM';
- for(const [uri,title,desc,brand] of [[benchRival,'Capacete Razor Rival','Como medir com fita métrica. Acompanha viseira.','Norisk'],[benchOwn,'Capacete Norisk próprio','Capacete com fecho.','Norisk'],[benchOwnAlias,'Capacete Norisk duplicado','Capacete com fecho.','Norisk'],[falseNorisk,'Capacete anunciado como Norisk','Capacete outra marca.','LS2']]){
+ for(const [uri,title,desc,brand] of [[benchRival,'Capacete Razor Rival','Como medir com fita métrica. Acompanha viseira.','Norisk'],[benchOwn,'Capacete Norisk próprio','Capacete com fecho.','Norisk'],[benchOwnAlias,'Capacete Norisk duplicado','Capacete com fecho.','Norisk'],[falseNorisk,'Capacete anunciado como Norisk','Capacete outra marca.','LS2'],[titleOnly,'Capacete sem EAN','Outra referência.','Norisk'],[wrongCode,'EAN divergente','Outro código.','Norisk']]){
    await context.route(uri,route=>route.fulfill({status:200,contentType:'text/html; charset=UTF-8',body:
     '<main id="root-app"><section class="ui-pdp-main-container"><h1 class="ui-pdp-title">'+title+'</h1>'+
     '<p class="ui-pdp-description__content">'+desc+'</p><section class="ui-pdp-gallery"><button aria-label="Imagem 1 de 4">Foto</button>'+
@@ -158,19 +169,26 @@ try{
     '<div class="ui-pdp-price"><div class="ui-pdp-price__second-line">R$ 649,90</div><div class="ui-pdp-price__subtitles">R$ '+
     (uri===benchRival?'589,90':'599,90')+' no Pix</div></div>'+
     '<table><tr><th>Marca</th><td>'+brand+'</td></tr><tr><th>Modelo</th><td>Razor Monocolor</td></tr>'+
-    '<tr><th>Cor</th><td>Preto Fosco</td></tr><tr><th>Tamanho</th><td>58</td></tr><tr><th>Grafismo</th><td>Monocolor</td></tr><tr><th>Formato de venda</th><td>Unidade</td></tr></table></section></main>'}));
+    '<tr><th>Cor</th><td>Preto Fosco</td></tr><tr><th>Tamanho</th><td>58</td></tr><tr><th>Grafismo</th><td>Monocolor</td></tr><tr><th>Formato de venda</th><td>Unidade</td></tr>'+
+    ([benchOwn,benchRival,wrongCode].includes(uri)?'<tr><th>Código universal</th><td>'+(uri===wrongCode?wrongGtin:gtin)+'</td></tr>':'')+'</table></section></main>'}));
  }
  await dashboard.keyboard.press('Control+k');
  await dashboard.locator('#nav-search').fill('cockpit');
  await dashboard.locator('#nav-result-items [data-view=exec]').click();
  await dashboard.locator('#cockpit-bench-product').fill('Capacete Norisk | marca: Norisk');
  await dashboard.locator('#cockpit-bench-own').fill(benchOwn);
+ await dashboard.locator('#cockpit-bench-gtin').fill(gtin);
  await dashboard.getByRole('button',{name:'Buscar e analisar',exact:true}).click();
  await dashboard.getByText('Na fila.',{exact:false}).waitFor({timeout:10000});
  await context.serviceWorkers()[0].evaluate(()=>cockpitBenchmarkTick());
  const bench=dashboard.locator('#cockpit-benchmark-out');
  await bench.getByText('O que revisar primeiro',{exact:true}).waitFor({timeout:15000});
- assert.match(await bench.innerText(),/1 de até 3 cartões/);
+ assert.deepEqual(order,['ean','title']);
+ assert.match(await bench.innerText(),/2 fichas confirmadas/);
+ assert.match(await bench.innerText(),/1 ficha confirmou o código/);
+ assert.match(await bench.innerText(),/Capacete sem EAN/);
+ assert.doesNotMatch(await bench.innerText(),/EAN divergente/);
+ assert.equal(await bench.locator('summary').filter({hasText:'Capacete Razor Rival'}).count(),1);
  assert.match(await bench.innerText(),/Capacete Razor Rival/);
  assert.doesNotMatch(await bench.innerText(),/Capacete anunciado como Norisk|Capacete Norisk duplicado/);
  assert.match(await bench.innerText(),/1 de outra marca; 0 sem confirmação de marca/);

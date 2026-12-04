@@ -487,6 +487,7 @@ function cockpitBenchmarkMarkup(r){
  };
  const priceComparison=(other,url)=>{
    if(!info.own)return '';
+   if(info.gtinSearch?.status==='conflict')return '<p>Preço não comparado: o EAN informado diverge da ficha própria.</p>';
    const m=cockpitOfferComparison(info.own,other,r.ownUrl,url);
    if(m.state==='different')return '<p>Variante diferente: referência de conteúdo, fora da comparação de preço.</p>';
    if(m.state==='unconfirmed')return '<p>Não comparei preços: vendedor, variante, grafismo ou formato de venda sem confirmação suficiente.</p>';
@@ -525,7 +526,8 @@ function cockpitBenchmarkMarkup(r){
    const more=members.find(c=>Number.isSafeInteger(c.detail.photos)&&Number.isSafeInteger(own.photos)&&c.detail.photos>own.photos);
    if(more)gaps.push('Uma das referências exibe mais imagens. Compare os ângulos e os detalhes úteis, não apenas a quantidade.');
  }
- const positions=[...info.candidates].sort((a,b)=>a.position-b.position);
+ const origin=c=>c.origin==='gtin'?'Busca por EAN':'Busca por título';
+ const positions=[...info.candidates].sort((a,b)=>Number(b.origin==='gtin')-Number(a.origin==='gtin')||a.position-b.position);
  const publicSales=c=>c.detail?.soldBadge||c.soldLabel;
  const group=(c)=>{
    const label=publicSales(c);
@@ -540,17 +542,22 @@ function cockpitBenchmarkMarkup(r){
  const grouped=new Map();
  for(const c of positions){const k=group(c);if(!k)continue;const g=grouped.get(k)??[];g.push(c);grouped.set(k,g);}
  const summary='<details class="card cockpit-benchmark-item"><summary>Posições observadas e vendas públicas</summary><div class="card-body">'+
-   '<h4>Posições dos anúncios analisados</h4><ol>'+positions.map(c=>'<li>Posição '+num(c.position)+': '+link(c.url,c.title)+(c.sponsored?' (patrocinado)':'')+'</li>').join('')+'</ol>'+
+   '<h4>Posições dos anúncios analisados</h4><ol>'+positions.map(c=>'<li>'+origin(c)+' · posição '+num(c.position)+': '+link(c.url,c.title)+(c.sponsored?' (patrocinado)':'')+'</li>').join('')+'</ol>'+
    ([...grouped].map(([k,a])=>'<h4>'+esc(k)+'</h4><ol>'+a.sort((x,y)=>soldFloor(y)-soldFloor(x)||x.position-y.position).map(c=>'<li>'+link(c.url,c.title)+' · '+esc(publicSales(c))+'</li>').join('')+'</ol>').join('')||'<p>Sem vendas públicas para ordenar neste recorte.</p>')+'</div></details>';
  const cards=positions.map(c=>{
    const catalog=c.url.includes('www.mercadolivre.com.br/');
-   return '<details class="card cockpit-benchmark-item"><summary><b>'+esc(c.title)+'</b> · posição '+num(c.position)+' · '+
+   return '<details class="card cockpit-benchmark-item"><summary><b>'+esc(c.title)+'</b> · '+origin(c)+' · posição '+num(c.position)+' · '+
     esc(publicSales(c)||'vendas não exibidas')+(c.sponsored?' · Patrocinado':'')+'</summary><div class="card-body">'+
     '<p>'+link(c.url,'Abrir fonte')+' · '+(catalog?'Catálogo: volumes podem ser compartilhados.':'Anúncio individual.')+'</p>'+format(c.detail)+priceComparison(c.detail,c.url)+'</div></details>';
  }).join('');
  const started=new Date(r.createdAt);
  const captured=Number.isFinite(started.getTime())?'<p>Busca iniciada em '+esc(new Intl.DateTimeFormat('pt-BR',{dateStyle:'short',timeStyle:'short',timeZone:'America/Sao_Paulo'}).format(started))+' (Brasília).</p>':'';
- return '<section data-cockpit-report>'+captured+'<p>'+esc(r.product+' · '+r.brand)+' · '+num(info.candidates.length)+' de até '+num(info.observed)+' cartões no recorte. Posição observada e selo de vendas não provam ranking geral.</p>'+
+ const e=info.gtinSearch;
+ const matchedEan=info.candidates.filter(c=>c.origin==='gtin').length;
+ const coverage=e?'<p>EAN '+esc(e.code)+': '+(e.status==='conflict'?'difere do código exibido no seu anúncio; pesquisa por EAN não realizada.':
+   e.status==='unavailable'?'a busca por EAN não pôde ser lida.':num(e.observed)+' cartões encontrados; '+num(matchedEan)+(matchedEan===1?' ficha confirmou o código.':' fichas confirmaram o código.'))+'</p>':'';
+ return '<section data-cockpit-report>'+captured+'<p>'+esc(r.product+' · '+r.brand)+' · '+(e?num(info.candidates.length)+' fichas confirmadas. Busca por título: '+(info.titleUnavailable?'não pôde ser lida.':num(info.observed)+' cartões no recorte.') :
+   num(info.candidates.length)+' de até '+num(info.observed)+' cartões no recorte.')+' Posição observada e selo de vendas não provam ranking geral.</p>'+coverage+
    '<p>Marca obrigatória na ficha: <b>'+esc(r.brand)+'</b>. '+num(info.brandMismatch||0)+' de outra marca; '+num(info.brandUnverified||0)+' sem confirmação de marca.</p>'+
    (r.ownUrl?'<details class="card cockpit-benchmark-item" open><summary><b>Meu anúncio</b></summary><div class="card-body">'+link(r.ownUrl,'Abrir meu anúncio')+
    format(own)+(gaps.length?'<h3>O que revisar primeiro</h3><ul>'+gaps.map(g=>'<li>'+esc(g)+'</li>').join('')+'</ul>':'')+'</div></details>':'')+
@@ -659,7 +666,8 @@ async function viewExec() {
       ${card('Busca de mercado',`<p class="muted">Compare anúncios públicos do Mercado Livre. Não altera anúncios nem usa estimativas externas.</p>
         <div class="form-grid"><label>Título ou busca completa<input id="cockpit-bench-product" maxlength="195" placeholder="Capacete Razor Monocolor 58 | marca: Norisk"></label>
         <label>Marca (se não estiver na busca)<input id="cockpit-bench-brand" maxlength="80" placeholder="Norisk"></label>
-        <label class="wide">Link do meu anúncio (opcional)<input id="cockpit-bench-own" type="url" maxlength="2048"></label></div>
+        <label class="wide">Link do meu anúncio (opcional)<input id="cockpit-bench-own" type="url" maxlength="2048"></label>
+        <label>EAN / GTIN da variante (opcional)<input id="cockpit-bench-gtin" inputmode="numeric" maxlength="32"></label></div>
         <div class="actions"><button type="button" class="btn primary" data-act="cockpit-benchmark-start">Buscar e analisar</button>
         <button type="button" class="btn" data-act="cockpit-benchmark-refresh">Ver resultado</button>
         <button type="button" class="btn" data-act="cockpit-benchmark-print">Imprimir / Salvar PDF</button></div>
@@ -4341,7 +4349,8 @@ const ACTIONS = {
     if(!host)return;
     const {product,brand}=readCockpitBenchmarkQuery($('#cockpit-bench-product').value,$('#cockpit-bench-brand').value);
     const ownUrl=$('#cockpit-bench-own').value.trim();
-    const r=await api('competitor.cockpitBenchmark',{action:'request',product,brand,...(ownUrl?{ownUrl}:{})});
+    const gtin=$('#cockpit-bench-gtin')?.value.trim();
+    const r=await api('competitor.cockpitBenchmark',{action:'request',product,brand,...(ownUrl?{ownUrl}:{}),...(gtin?{gtin}:{})});
     if(generation!==viewRenderSequence||host!==$('#cockpit-benchmark-out'))return;
     host.innerHTML=cockpitBenchmarkMarkup({status:'queued',brand});
     void watchCockpitBenchmark(host,r.id);
