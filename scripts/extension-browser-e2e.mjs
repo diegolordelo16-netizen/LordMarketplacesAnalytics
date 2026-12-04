@@ -151,7 +151,14 @@ try{
    await context.route(uri,route=>route.fulfill({status:200,contentType:'text/html; charset=UTF-8',body:
     '<main id="root-app"><section class="ui-pdp-main-container"><h1 class="ui-pdp-title">'+title+'</h1>'+
     '<p class="ui-pdp-description__content">'+desc+'</p><section class="ui-pdp-gallery"><button aria-label="Imagem 1 de 4">Foto</button>'+
-    (uri===benchRival?'<button aria-label="Reproduzir vídeo">Clipe</button>':'')+'</section><table><tr><th>Marca</th><td>'+brand+'</td></tr></table></section></main>'}));
+    (uri===benchRival?'<button aria-label="Reproduzir vídeo">Clipe</button>':'')+'</section>'+
+    '<div class="ui-pdp-subtitle">Novo | '+(uri===benchRival?'+500':'+100')+' vendidos</div>'+
+    '<a class="ui-pdp-seller-summary__link">'+(uri===benchRival?'Vendido por Moto Exemplo':'Minha Loja')+'</a>'+
+    '<div class="ui-pdp-review__rating">4,8</div><div class="ui-pdp-review__amount">(1.234)</div>'+
+    '<div class="ui-pdp-price"><div class="ui-pdp-price__second-line">R$ 649,90</div><div class="ui-pdp-price__subtitles">R$ '+
+    (uri===benchRival?'589,90':'599,90')+' no Pix</div></div>'+
+    '<table><tr><th>Marca</th><td>'+brand+'</td></tr><tr><th>Modelo</th><td>Razor Monocolor</td></tr>'+
+    '<tr><th>Cor</th><td>Preto Fosco</td></tr><tr><th>Tamanho</th><td>58</td></tr></table></section></main>'}));
  }
  await dashboard.keyboard.press('Control+k');
  await dashboard.locator('#nav-search').fill('cockpit');
@@ -170,6 +177,12 @@ try{
  await bench.locator('summary').filter({hasText:'Capacete Razor Rival'}).click();
  assert.match(await bench.innerText(),/Sinal de clipe verificado/);
  assert.match(await bench.innerText(),/fita métrica/);
+ assert.match(await bench.innerText(),/Moto Exemplo/);
+ assert.match(await bench.innerText(),/Minha Loja/);
+ assert.match(await bench.innerText(),/Mais barato só no Pix/);
+ assert.match(await bench.innerText(),/1.234 avaliações/);
+ assert.match(await bench.innerText(),/\+100 vendidos/);
+ assert.equal(await bench.locator('.cockpit-offer-alert').count(),0);
  await bench.screenshot({path:join(output,'cockpit-benchmark.png')});
  console.log('COCKPIT_BENCHMARK_EVIDENCE actual browser, packaged extension, public fixtures, comparison and SQLite PASS');
  await dashboard.close();
