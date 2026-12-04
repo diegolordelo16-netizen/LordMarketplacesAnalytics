@@ -28,7 +28,7 @@ const url=z.string().max(2048).transform(mlBenchmarkUrl).pipe(z.string());
 const price=z.number().int().min(1).max(100000000).nullable();
 const variantText=z.string().trim().min(1).max(120).nullable();
 const offer=z.object({
-  variant:z.object({model:variantText,color:variantText,size:variantText,finish:variantText,
+  variant:z.object({model:variantText,color:variantText,size:variantText,finish:variantText,graphic:variantText.optional(),packageType:variantText.optional(),
     gtin:z.string().regex(/^(?:\d{8}|\d{12,14})$/).nullable()}).strict(),
   regularCents:price,pixCents:price,promotion:z.boolean(),variantSelectionUnclear:z.boolean(),
   stars:z.number().min(0).max(5).nullable(),reviews:z.number().int().min(0).max(100000000).nullable()

@@ -418,7 +418,33 @@ function cockpitOfferComparison(own,rival,ownUrl,rivalUrl){
  const required=['model','color','size'];
  if(required.some(k=>!verified(x[k])||!verified(y[k]))||
    (Boolean(x.finish)!==Boolean(y.finish))||a.variantSelectionUnclear!==false||b.variantSelectionUnclear!==false)return result;
- // A matching listing title, thumbnail or GTIN alone does not confirm the selected variant.
+ const validGtin=raw=>{
+   const s=String(raw||'');
+   if(!/^(?:\d{8}|\d{12,14})$/.test(s)||/^0+$/.test(s))return null;
+   const digits=[...s].map(Number);
+   const sum=digits.reverse().reduce((total,n,i)=>total+n*(i%2?3:1),0);
+   return sum%10===0?s.padStart(14,'0'):null;
+ };
+ const graphic=(detail,v)=>{
+   const stated=normalize(v.graphic);
+   const label=String(detail.title||'').match(/\b(?:grafismo|estampa)\s*:?\s*([^|;,()]{1,80}?)(?=\s+(?:tam(?:anho)?\.?\s*\d|\d{2}\b|kit\b)|[|;,()]|$)/i);
+   const inTitle=label&&normalize(label[1]);
+   if(verified(stated)&&verified(inTitle)&&stated!==inTitle)return {conflict:true,value:null};
+   return {conflict:false,value:verified(stated)?stated:verified(inTitle)?inTitle:null};
+ };
+ const gA=graphic(own,x),gB=graphic(rival,y);
+ if(gA.conflict||gB.conflict)return result;
+ if(gA.value&&gB.value&&gA.value!==gB.value)return {...result,state:'different'};
+ const single=v=>/^(?:unidade|unitario|unitaria|1 unidade)$/.test(normalize(v.packageType));
+ const kit=(d,v)=>/\b(?:kit|combo|pacote|lote|par|\d+\s+unidades|\d+\s+capacetes|mais\s+viseira|com\s+viseira\s+extra)\b|\+\s*(?:viseira|pinlock|forracao|intercomunicador)\b/.test(
+   String(d.title||'').normalize('NFD').replace(/\p{M}/gu,'').toLowerCase()+' '+normalize(v.packageType));
+ const kitA=kit(own,x),kitB=kit(rival,y);
+ if(kitA!==kitB)return {...result,state:'different'};
+ if(kitA&&kitB)return result; // A kit label does not prove identical contents.
+ const gx=validGtin(x.gtin),gy=validGtin(y.gtin);
+ const sameGtin=Boolean(gx&&gy&&gx===gy);
+ // Never infer a matching graphic or a unit package from only the same base colour.
+ if(!sameGtin&&(!gA.value||!gB.value||!single(x)||!single(y)))return result;
  if(a.promotion!==false||b.promotion!==false)return {...result,state:'conditional'};
  const delta=k=>Number.isSafeInteger(a[k])&&a[k]>0&&Number.isSafeInteger(b[k])&&b[k]>0?b[k]-a[k]:null;
  return {state:'matched',regular:delta('regularCents'),pix:delta('pixCents')};
@@ -452,6 +478,8 @@ function cockpitBenchmarkMarkup(r){
    const o=x.offer,v=o?.variant;
    if(!o)return '';
    return '<dt>Modelo · cor · tamanho</dt><dd>'+[v?.model,v?.color,v?.size,v?.finish].map(x=>esc(x||'Não confirmado')).join(' · ')+'</dd>'+
+     (v?.graphic?'<dt>Grafismo na ficha</dt><dd>'+esc(v.graphic)+'</dd>':'')+
+     (v?.packageType?'<dt>Formato de venda na ficha</dt><dd>'+esc(v.packageType)+'</dd>':'')+
      (v?.gtin?'<dt>Código universal exibido</dt><dd>'+esc(v.gtin)+'</dd>':'')+
      '<dt>Preço anunciado</dt><dd>'+money(o.regularCents)+'</dd><dt>Preço explícito no Pix</dt><dd>'+money(o.pixCents)+'</dd>'+
      '<dt>Estrelas e avaliações exibidas na ficha</dt><dd>'+(Number.isFinite(o.stars)?num(o.stars,1)+' / 5':'Não verificadas')+' · '+count(o.reviews)+' avaliações</dd>'+
@@ -461,7 +489,7 @@ function cockpitBenchmarkMarkup(r){
    if(!info.own)return '';
    const m=cockpitOfferComparison(info.own,other,r.ownUrl,url);
    if(m.state==='different')return '<p>Variante diferente: referência de conteúdo, fora da comparação de preço.</p>';
-   if(m.state==='unconfirmed')return '<p>Não comparei preços: vendedor, tipo de anúncio ou variante sem confirmação suficiente.</p>';
+   if(m.state==='unconfirmed')return '<p>Não comparei preços: vendedor, variante, grafismo ou formato de venda sem confirmação suficiente.</p>';
    if(m.state==='conditional')return '<p>Condição promocional adicional: não tratei como diferença de preço equivalente.</p>';
    if(m.regular<0)return '<p class="cockpit-offer-alert"><strong>Preço anunciado menor: '+money(-m.regular)+'</strong>'+(m.pix<0?' · também '+money(-m.pix)+' menor no Pix':'')+'.</p>';
    if(m.pix<0&&m.regular!==null)return '<p><strong>Mais barato só no Pix: '+money(-m.pix)+'.</strong> Preço anunciado sem vantagem; condição Pix exibida na ficha.</p>';

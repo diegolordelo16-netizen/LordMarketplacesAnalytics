@@ -158,7 +158,7 @@ try{
     '<div class="ui-pdp-price"><div class="ui-pdp-price__second-line">R$ 649,90</div><div class="ui-pdp-price__subtitles">R$ '+
     (uri===benchRival?'589,90':'599,90')+' no Pix</div></div>'+
     '<table><tr><th>Marca</th><td>'+brand+'</td></tr><tr><th>Modelo</th><td>Razor Monocolor</td></tr>'+
-    '<tr><th>Cor</th><td>Preto Fosco</td></tr><tr><th>Tamanho</th><td>58</td></tr></table></section></main>'}));
+    '<tr><th>Cor</th><td>Preto Fosco</td></tr><tr><th>Tamanho</th><td>58</td></tr><tr><th>Grafismo</th><td>Monocolor</td></tr><tr><th>Formato de venda</th><td>Unidade</td></tr></table></section></main>'}));
  }
  await dashboard.keyboard.press('Control+k');
  await dashboard.locator('#nav-search').fill('cockpit');

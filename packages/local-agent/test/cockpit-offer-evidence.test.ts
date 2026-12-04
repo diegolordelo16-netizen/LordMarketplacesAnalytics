@@ -11,15 +11,15 @@ type Node={innerText:string;getClientRects:()=>number[];querySelectorAll:(s:stri
 const node=(innerText:string,children:Node[]=[],attrs:Record<string,string>={}):Node=>({
  innerText,getClientRects:()=>[1],querySelectorAll:()=>children,querySelector:()=>children[0]??null,getAttribute:s=>attrs[s]??null
 });
-function collect(overrides:{ color?:string; pix?:string; other?:string; sellers?:string[]; selectable?:boolean }={}){
+function collect(overrides:{ color?:string; pix?:string; other?:string; sellers?:string[]; selectable?:boolean; graphic?:string|null; packageType?:string|null; title?:string }={}){
  const other=node(overrides.other??'R$ 649,90'),pix=node(overrides.pix??'R$ 589,90 no Pix');
  const price=node(other.innerText+'\n'+pix.innerText,[other,pix]);
- const all=(s:string)=>s.includes(' tr')?Object.entries({Marca:'Norisk',Modelo:'Razor Monocolor',Cor:overrides.color??'Preto Fosco',Tamanho:'58',Acabamento:'Fosco'}).map(([k,v])=>node('',[node(k),node(v)])):
+ const all=(s:string)=>s.includes(' tr')?Object.entries({Marca:'Norisk',Modelo:'Razor Monocolor',Cor:overrides.color??'Preto Fosco',Tamanho:'58',Acabamento:'Fosco',Grafismo:overrides.graphic===null?'':overrides.graphic??'Monocolor','Formato de venda':overrides.packageType===null?'':overrides.packageType??'Unidade'}).map(([k,v])=>node('',[node(k),node(v)])):
   s.startsWith('.ui-pdp-seller')?(overrides.sellers??['Vendido por Moto Exemplo']).map(n=>node(n)):
   s.startsWith('.ui-pdp-review__amount')?[node('(1.234)')]:
   s.startsWith('.ui-pdp-variations')&&overrides.selectable?[node('58',[node('60')])]:[];
  const one=(s:string)=>({
-  'h1.ui-pdp-title':node('Capacete Norisk Razor Monocolor Preto Fosco 58'),
+  'h1.ui-pdp-title':node(overrides.title??'Capacete Norisk Razor Monocolor Preto Fosco 58'),
   '.ui-pdp-main-container,#root-app .ui-pdp-header':node(''),'.ui-pdp-price':price,
   '.ui-pdp-review__rating':node('4,8'),'.ui-pdp-subtitle':node('Novo | +100 vendidos no mês passado')
  } as Record<string,Node>)[s]??null;
@@ -49,6 +49,24 @@ describe('Evidências da oferta no Cockpit',()=>{
   expect(compare(collect(),collect(),'https://www.mercadolivre.com.br/norisk/p/MLB123456')).toMatchObject({state:'unconfirmed'});
   expect(compare(collect(),collect({selectable:true}))).toMatchObject({state:'unconfirmed'});
   expect(compare(collect(),collect({pix:'R$ 579,90 no Pix com cupom'}))).toMatchObject({state:'conditional'});
+ });
+ it('rejeita grafismos distintos mesmo sem GTIN e mantém grafismo incerto como referência',()=>{
+  const a=collect({graphic:null,title:'Norisk Razor | Grafismo A | Preto Fosco 58'});
+  const b=collect({graphic:null,title:'Norisk Razor | Grafismo B | Preto Fosco 58',other:'R$ 599,90'});
+  expect(compare(a,b)).toMatchObject({state:'different',regular:null,pix:null});
+  expect(compare(a,collect({graphic:null}))).toMatchObject({state:'unconfirmed'});
+  expect(compare(a,collect({graphic:null,title:'Norisk Razor | Grafismo A | Preto Fosco 58',other:'R$ 599,90'})))
+   .toMatchObject({state:'matched',regular:-5000});
+ });
+ it('não usa kit com viseira como equivalente nem confia em dígito inválido',()=>{
+  const a=collect({graphic:null,packageType:null});
+  const b=collect({graphic:null,packageType:null,other:'R$ 599,90'});
+  a.offer.variant.gtin=b.offer.variant.gtin='7891234567895';
+  expect(compare(a,b)).toMatchObject({state:'matched',regular:-5000});
+  expect(compare(a,{...b,title:b.title+' + viseira'})).toMatchObject({state:'different'});
+  expect(compare({...a,title:a.title+' kit'},{...b,title:b.title+' kit'})).toMatchObject({state:'unconfirmed'});
+  a.offer.variant.gtin=b.offer.variant.gtin='7891234567890';
+  expect(compare(a,b)).toMatchObject({state:'unconfirmed'});
  });
  it('não permite alerta com versão antiga da extensão ou se não conhece a condição do pagamento',()=>{
   expect(compare(collect(),{brand:'Norisk',seller:'Loja'})).toMatchObject({state:'unconfirmed',pix:null});
