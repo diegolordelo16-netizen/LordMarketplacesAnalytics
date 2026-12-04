@@ -36,8 +36,13 @@ describe('Busca de mercado no Cockpit',()=>{
     expect(()=>call({...completed,result:{...completed.result,candidates:[candidate,candidate]}})).toThrow('Vínculo');
     expect(()=>call({...completed,result:{...completed.result,candidates:[{...candidate,title:'Capacete Norisk',detail:{...candidate.detail,brand:'LS2'}}]}})).toThrow('marca solicitada');
     expect(()=>call({...completed,result:{...completed.result,candidates:[{...candidate,detail:{...candidate.detail,brand:null}}]}})).toThrow('marca solicitada');
-    expect(call(completed)).toEqual({status:'completed'});
-    expect(call({action:'latest'})).toMatchObject({brand:'Norisk',ownUrl:own,status:'completed',result:{candidates:[candidate],own:null}});
+    const offer={variant:{model:'Razor Monocolor',color:'Preto Fosco',size:'58',finish:'Fosco',gtin:null},regularCents:64990,pixCents:58990,promotion:false,variantSelectionUnclear:false,stars:4.8,reviews:1234};
+    const enriched={...candidate,detail:{...candidate.detail,seller:'Moto Exemplo',offer}};
+    const finish=(detail:unknown)=>({...completed,result:{...completed.result,candidates:[{...enriched,detail}]}});
+    expect(()=>call(finish({...enriched.detail,offer:{...offer,pixCents:-1}}))).toThrow();
+    expect(()=>call(finish({...enriched.detail,offer:{...offer,stars:6}}))).toThrow();
+    expect(call(finish(enriched.detail))).toEqual({status:'completed'});
+    expect(call({action:'latest'})).toMatchObject({brand:'Norisk',ownUrl:own,status:'completed',result:{candidates:[enriched],own:null}});
     expect(()=>call(completed)).toThrow('Reserva');
    } finally {db.close();rmSync(dir,{recursive:true,force:true});}
  });
