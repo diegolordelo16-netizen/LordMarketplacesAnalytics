@@ -2279,7 +2279,7 @@ function collectCockpitBenchmarkDetail(){
  const seller=unique([...document.querySelectorAll('.ui-pdp-seller-summary__link,.ui-pdp-seller__link-trigger,.ui-pdp-seller__header__title,[class*="ui-pdp-seller"] a[href*="/loja/"]')]
    .map(text).map(t=>t.replace(/^(?:vendido|vendida)\s+por\s+|^por\s+/i,'').trim()).filter(t=>t&& !/^(?:ver|ir para|visitar|mais anunci)/i.test(t)));
  const variant={model:attr('modelo'),color:attr('cor','cor principal'),size:attr('tamanho','tamanho do capacete'),
-   finish:attr('acabamento'),gtin:attr('codigo universal de produto','codigo universal','ean','gtin')};
+   finish:attr('acabamento'),graphic:attr('grafismo','design','estampa'),packageType:attr('formato de venda','tipo de pacote'),gtin:attr('codigo universal de produto','codigo universal','ean','gtin')};
  if(variant.gtin&&!/^\d{8}$|^\d{12,14}$/.test(variant.gtin))variant.gtin=null;
  const section=document.querySelector('.ui-pdp-price');
  const priceText=text(section);
