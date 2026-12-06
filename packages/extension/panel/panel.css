@@ -149,3 +149,9 @@ body{font-family:var(--lord-font)}
 button.primary{background:var(--lord-primary-bg);border-color:var(--lord-primary-bg);color:var(--lord-primary-text)}
 button.primary:not(:disabled):hover{background:var(--lord-primary-hover);border-color:var(--lord-primary-hover)}
 :is(button,input:not([type=radio]):not([type=checkbox]),select,textarea){border-radius:var(--lord-radius-control)}
+
+/* Radar público: keep the product links and controls legible in narrow side panels. */
+.radar-public-item { border-top: 1px solid currentColor; margin: 10px 0; padding: 9px 0; overflow-wrap: anywhere; }
+.radar-public-item p { margin: 3px 0; }
+.radar-public-item button { margin: 5px 4px 0 0; }
+#public-radar-comparison { padding: 8px; border: 1px solid currentColor; margin-bottom: 8px; }
