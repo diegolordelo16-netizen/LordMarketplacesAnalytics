@@ -828,6 +828,22 @@ test('voz de bordo distingue zero, dado ausente e consulta em andamento',async()
   assert.match(buildBoardBrief({loading:true}),/Ainda estou consultando/);
 });
 
+test('mascote do cockpit anima apenas durante atividade e respeita a preferência de movimento',async()=>{
+ const {mascotState}=await import('../packages/local-agent/panel/src/cockpit-mascot.js');
+ assert.deepEqual(mascotState({activity:'idle'}),{label:'Em espera',animated:false});
+ assert.deepEqual(mascotState({activity:'unknown'}),{label:'Status das tarefas indisponível',animated:false});
+ assert.deepEqual(mascotState({activity:'checking'}),{label:'Consultando o painel',animated:true});
+ assert.deepEqual(mascotState({activity:'working'}),{label:'Tarefas em execução',animated:true});
+ assert.deepEqual(mascotState({activity:'idle',speaking:true}),{label:'Jarvis narrando',animated:true});
+ for(const flag of ['hidden','paused','reducedMotion']){
+  assert.equal(mascotState({activity:'working',[flag]:true}).animated,false);
+ }
+ const atlas=readFileSync(new URL('../packages/local-agent/panel/src/mini-zeus.webp',import.meta.url));
+ assert.equal(atlas.toString('ascii',0,4),'RIFF');
+ assert.equal(atlas.toString('ascii',8,12),'WEBP');
+ assert.ok(atlas.length<300*1024,'mascote não deve inchar o instalador');
+});
+
 test('comando de bordo aceita intenções conhecidas, não ações arbitrárias',async()=>{
   const {resolveVoiceCommand}=await import('../packages/local-agent/panel/src/cockpit-voice.js');
   assert.deepEqual(resolveVoiceCommand('Jarvis, abra o estoque, por favor.'),{kind:'navigate',view:'inventory'});

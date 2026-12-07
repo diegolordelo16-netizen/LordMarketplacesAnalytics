@@ -94,7 +94,7 @@ try{
   }
   console.log('INSTALLED_PREMIUM_LAYOUT_EVIDENCE exact HTML, CSS, JS and prestart assets PASS');
   if(process.env.LORD_COCKPIT_INSTALLED_TEST==='1'){
-    for(const name of ['cockpit-core.svg','cockpit.css','cockpit-voice.css','cockpit-voice.js']){
+    for(const name of ['cockpit-core.svg','cockpit.css','cockpit-voice.css','cockpit-voice.js','cockpit-mascot.css','cockpit-mascot.js','mini-zeus.webp']){
       const response=await fetch(base+'/'+name,{headers:{Connection:'close'},signal:AbortSignal.timeout(5000)});
       assert.equal(response.status,200,'Installed cockpit route '+name);
       assert.ok(Buffer.from(await response.arrayBuffer()).equals(readFileSync(join('packages','local-agent','panel','src',name))),'Installed cockpit asset differs: '+name);

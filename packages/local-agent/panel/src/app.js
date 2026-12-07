@@ -461,7 +461,17 @@ async function viewExec() {
             <a class="btn exec-hero-button" href="#workspace-directory-title">Explorar módulos</a>
           </div>
         </div>
-        <div class="exec-hero-art" aria-hidden="true"><img src="cockpit-core.svg" alt="" width="630" height="325"></div>
+        <div class="exec-hero-stage">
+          <div class="exec-hero-art" aria-hidden="true"><img src="cockpit-core.svg" alt="" width="630" height="325"></div>
+          <figure class="lord-zeus" data-zeus data-activity="checking" data-motion="rest">
+            <div class="lord-zeus-sprite" aria-hidden="true"></div>
+            <figcaption>
+              <strong>Mini Zeus Black</strong>
+              <small data-zeus-status>Consultando o painel</small>
+              <button type="button" class="lord-zeus-toggle" data-zeus-toggle aria-pressed="false" hidden>Pausar animação</button>
+            </figcaption>
+          </figure>
+        </div>
       </section>
       <nav class="lord-cockpit-links" aria-label="Atalhos do cockpit">
         ${[['finance','Financeiro','Margem, custos e precificação'],['inventory','Estoque','Disponibilidade e ruptura'],['ads','Publicidade','Campanhas e resultados'],['agents','IA operacional','Execuções, decisões e modelos']].map(([view,title,desc])=>`
@@ -2921,6 +2931,8 @@ async function refreshExecutivePulse(host) {
   const scope = accountId ? {accountId} : {};
   const grid = panel.querySelector('.lord-pulse-grid'), button = panel.querySelector('[data-pulse-refresh]');
   const caption = panel.querySelector('.lord-pulse-caption');
+  const mascot = host.querySelector('[data-zeus]');
+  if (mascot) mascot.dataset.activity = 'checking';
   panel.dataset.loading = 'true'; grid.setAttribute('aria-busy','true'); button.disabled = true;
   const read = promise => Promise.resolve(promise).then(value => ({value}), error => ({error: error.message || 'Consulta indisponível'}));
   try {
@@ -2931,6 +2943,11 @@ async function refreshExecutivePulse(host) {
       accountId ? read(api('navigation.summary',scope)) : Promise.resolve({error:'Selecione uma loja verificada'}),
     ]);
     if (!panel.isConnected || state.view !== 'exec' || state.accountId !== accountId || state.token !== sessionAtStart) return;
+    const taskSummary = tasks.value;
+    const runningRow = Array.isArray(taskSummary) ? taskSummary.find(t => t?.status === 'RUNNING') : null;
+    const runningTasks = Array.isArray(taskSummary) ? (runningRow ? runningRow.total : 0) : null;
+    const verifiedRunning = Number.isSafeInteger(runningTasks) && runningTasks >= 0 ? runningTasks : null;
+    if (mascot) mascot.dataset.activity = verifiedRunning === null ? 'unknown' : verifiedRunning > 0 ? 'working' : 'idle';
     const count = (row, filter) => Array.isArray(row?.value) ? num(filter ? row.value.filter(filter).length : row.value.length) : '—';
     const items = [
       ['Saúde do sistema',({NO_DETECTED_ISSUES:'Sem alertas locais',WARNING:'Atenção',CRITICAL:'Crítico'})[health.value?.overall] || '—',health.error || 'Diagnóstico local, não comprova APIs externas','systemHealth'],
@@ -2938,13 +2955,14 @@ async function refreshExecutivePulse(host) {
       ['Chamadas Gemini',num(budget.value?.callsToday),budget.error || 'Chamadas registradas nas últimas 24 h','agents'],
       ['Execuções de IA',count(runs),runs.error || 'Até 100 execuções recentes registradas','agents'],
       ['Recomendações',count(recs),recs.error || 'Até 100 recomendações recentes, não total histórico','agents'],
-      ['Tarefas em execução',Array.isArray(tasks.value)?num(tasks.value.find(t=>t.status==='RUNNING')?.total??0):'—',tasks.error || 'Estado RUNNING na fila local','tasks'],
+      ['Tarefas em execução',verifiedRunning===null?'—':num(verifiedRunning),tasks.error || 'Estado RUNNING na fila local','tasks'],
       ['Rotas aprendidas',Array.isArray(nav.value?.routes) ? num(nav.value.routes.length) : '—',nav.error || 'Até 100 rotas registradas da loja','browserSync'],
     ];
     grid.innerHTML = items.map(([label,value,detail,view]) => `<button type="button" class="kpi kpi-drill lord-pulse-item" data-act="nav" data-view="${view}"><span class="l">${esc(label)}</span><span class="v">${esc(value)}</span><span class="muted small">${esc(detail)}</span><span class="kpi-hint">Abrir detalhes →</span></button>`).join('');
     if(!panel.querySelector('[data-opp-classification]:focus-within'))mountOpportunityPreview(panel,recs);
     caption.textContent = 'Consultado em '+new Date().toLocaleTimeString('pt-BR')+' · '+(accountId ? 'Escopo da loja ativa (saúde e conexão são locais).' : 'Todas as lojas (saúde e conexão são locais).');
   } catch (error) {
+    if (mascot?.isConnected) mascot.dataset.activity = 'unknown';
     if (panel.isConnected) caption.textContent = 'Falha na atualização: '+error.message;
   } finally {
     panel.dataset.loading = 'false'; grid.setAttribute('aria-busy','false'); button.disabled = false;
