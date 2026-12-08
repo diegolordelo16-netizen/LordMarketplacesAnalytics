@@ -362,7 +362,7 @@ function cockpitIcon(key){
 }
 const COCKPIT_ALIASES = {
   exec:'home inicial cockpit painel indicadores', browserSync:'extensao coletas captura navegador sincronizar ocr',
-  finance:'lord profit lucro margem comissao taxas custos producao simulador precificacao',
+  finance:'lord profit lucro margem comissao taxas custos producao simulador precificacao cupom afiliado roas acos breakeven equilibrio',
   pricing:'precos ofertas promocoes cupom', inventory:'estoque ruptura reposicao inventario',
   ads:'anuncios patrocinados campanha roas tacos publicidade', agents:'ia gemini modelos inteligencia artificial copiloto',
   controlCenter:'autonomia automacao controles automacoes', observedLearning:'aprendizado memoria',
@@ -630,7 +630,8 @@ function realizedPayload(read,accountId){
   return payload;
 }
 async function viewFinance() {
-  return card('Registrar lucro realizado', state.accountId?`
+  return card('Lord Profit — precificação e margem', globalThis.LordProfit.markup())
+  + card('Registrar lucro realizado', state.accountId?`
     <p class="muted small">Informe valores efetivamente conciliados. Nenhum campo financeiro é preenchido automaticamente com zero. Não desconte duas vezes valores já incluídos na receita líquida.</p>
     <div class="form-grid"><label>Anúncio (ID interno, opcional)<input id="rp-listing" maxlength="200"></label><label>Início (UTC)<input type="date" id="rp-from"></label><label>Fim (UTC)<input type="date" id="rp-to"></label>
     ${REALIZED_FIELDS.map(([key,label])=>`<label>${esc(label)} (R$)<input id="rp-${key}" inputmode="decimal" placeholder="0,00"></label>`).join('')}</div>
@@ -5350,3 +5351,6 @@ async function boot() {
 boot().catch((err) => {
   $('#view').innerHTML = `<div class="empty bad-text">Falha ao inicializar o painel: ${esc(err.message)}</div>`;
 });
+
+// Local-only Lord Profit simulator; state never enters a marketplace IPC.
+globalThis.LordProfit?.bind(document, () => state.accountId);

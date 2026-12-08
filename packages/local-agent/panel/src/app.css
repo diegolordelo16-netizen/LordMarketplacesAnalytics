@@ -808,3 +808,10 @@ body{font-family:var(--lord-font)}
   #view[data-render-view="competition"] :is(.actions,.tabs,.checks,.rel-head){flex-wrap:wrap}
   #view[data-render-view="competition"] .kpi-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,158px),1fr))}
 }
+
+/* Simulador local Lord Profit: sempre exibe valores junto às barras. */
+.lord-profit-comparison { list-style:none; padding:0; display:grid; gap:.5rem; }
+.lord-profit-comparison li { display:grid; grid-template-columns:minmax(6rem, 1fr) minmax(3rem, 3fr) minmax(6rem, 1fr); align-items:center; gap:.6rem; }
+.lord-profit-comparison progress { width:100%; accent-color:var(--brand); }
+.lord-profit-comparison progress.is-loss { accent-color:var(--bad); }
+.lord-profit-comparison strong { text-align:right; }
