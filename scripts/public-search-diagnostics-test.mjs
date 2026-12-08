@@ -25,3 +25,51 @@ assert.equal(ok.candidates[0].url,'https://produto.mercadolivre.com.br/MLB-12345
 assert.equal(Object.hasOwn(ok,'emptyReason'),false);
 assert.match(scan('Página qualquer',[],'https://www.mercadolivre.com.br/').error,/não é uma busca pública/);
 console.log('9 asserções de regressão passaram.');
+
+const start=code.indexOf('async function executePublicCompetitorPlan(');
+const end=code.indexOf('// A bounded catalogue queue',start);
+const planExecutor=code.slice(start,end);
+async function runPlan({scans,redirect=false}){
+  let readCount=0;
+  let captures=0;
+  let closed=0;
+  const observed={marketplace:'mercado_livre',sourceUrl:url,candidates:[{externalId:'MLB123456789'}]};
+  const result=await runInNewContext('let publicPlanBusy=false;\n'+planExecutor+
+    '\nexecutePublicCompetitorPlan({confirmed:true,marketplaces:["mercado_livre"],kind:"TITLE",accountId:"synthetic-account",ownProductId:"synthetic-product"})',{
+      URL,
+      setTimeout:(resolve)=>queueMicrotask(resolve),
+      collectPublicCompetitorCards:()=>{},
+      waitForTabComplete:async()=>{},
+      callService:async method=>{
+        if(method==='competitor.searchPlan')return {ok:true,result:{links:[{marketplace:'mercado_livre',kind:'TITLE',url}]}};
+        assert.equal(method,'competitor.capturePublicSearch');
+        captures++;
+        return {ok:true,result:{observedCards:1}};
+      },
+      chrome:{
+        tabs:{create:async()=>({id:7}),update:async()=>{},get:async()=>({url:redirect?'https://www.mercadolivre.com.br/':url}),remove:async()=>{closed++;}},
+        scripting:{executeScript:async()=>[{result:scans[readCount++]==='observed'?observed:scans[readCount-1]}]}
+      }
+    });
+  return {...result.outcomes[0],readCount,captures,closed};
+}
+const empty={candidates:[],emptyReason:'A página terminou de carregar sem cartões de produto reconhecidos.'};
+const delayed=await runPlan({scans:[empty,empty,'observed']});
+assert.equal(delayed.status,'OBSERVED');
+assert.equal(delayed.readCount,3);
+assert.equal(delayed.captures,1);
+assert.equal(delayed.closed,1);
+
+const gated=await runPlan({scans:[{error:'Verificação de acesso.'}]});
+assert.equal(gated.status,'NOT_VERIFIED');
+assert.equal(gated.readCount,1);
+assert.equal(gated.captures,0);
+assert.equal(gated.closed,1);
+
+const moved=await runPlan({scans:['observed'],redirect:true});
+assert.equal(moved.status,'NOT_VERIFIED');
+assert.match(moved.reason,/endereço da busca mudou/);
+assert.equal(moved.captures,0);
+assert.equal(moved.closed,1);
+
+console.log('Fluxo simulado: 12 asserções passaram; aba limpa e sem gravação de resultado inválido.');
