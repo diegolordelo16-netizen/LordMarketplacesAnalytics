@@ -25,5 +25,5 @@ export function directorPriority(i:DirectorPriorityInput,now=Date.now()){
   !fresh||confidence<0.7?'COLLECT_EVIDENCE':
   !financialVerified?'RECONCILE_FINANCE':
   i.summary.finalAction?'REVIEW_RECOMMENDATIONS':'NO_ACTION';
- return {tier,rank:priorityOrder.indexOf(tier),evidence:{snapshotId:fresh?i.snapshotId:null,capturedAt:fresh?i.capturedAt:null,windowVerified:fresh,confidence},historical,stockDays,effort:'UNKNOWN' as const,projectedGainCents:null,mode:'RECOMMENDATION_ONLY' as const,finalActionEligible:tier==='REVIEW_RECOMMENDATIONS',requiresHumanReview:true,missingData:c.missingData};
+ return {tier,rank:priorityOrder.indexOf(tier),evidence:{snapshotId:fresh?i.snapshotId:null,capturedAt:fresh?i.capturedAt:null,windowVerified:fresh,confidence},historical,stockDays,effort:'UNKNOWN' as const,projectedGainCents:null,mode:'RECOMMENDATION_ONLY' as const,finalActionEligible:tier==='REVIEW_RECOMMENDATIONS',recommendationForReview:tier==='REVIEW_RECOMMENDATIONS'?i.summary.finalAction?.actionProposed??null:null,requiresHumanReview:true,missingData:c.missingData};
 }

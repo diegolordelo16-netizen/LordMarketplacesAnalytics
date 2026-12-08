@@ -638,6 +638,7 @@ export function runAgents(agents: AgentKey[], ctx: AgentContext): AgentRecommend
 export function synthesize(
   recommendations: AgentRecommendation[],
   ctx: AgentContext,
+  options: { deferAction?: (recommendation: AgentRecommendation) => boolean } = {},
 ): DirectorSynthesis {
   const notes: string[] = [];
   const conflicts: DirectorSynthesis['conflicts'] = [];
@@ -670,10 +671,29 @@ export function synthesize(
     return bi - ai || b.confidence - a.confidence;
   });
 
+  let finalAction: AgentRecommendation | null = null;
+  if (Number.isFinite(ctx.dataConfidence) && ctx.dataConfidence >= 0.7 && ctx.dataConfidence <= 1) {
+    let deferred = 0;
+    for (const rec of ranked) {
+      if (!Number.isFinite(rec.confidence) || rec.confidence < 0.7 || rec.confidence > 1 ||
+          (marginUnknown && trafficIncreasing.includes(rec))) continue;
+      if (options.deferAction?.(rec)) {
+        deferred++;
+        continue;
+      }
+      finalAction = rec;
+      break;
+    }
+    if (deferred) {
+      notes.push(finalAction
+        ? 'Candidata prioritária adiada por histórico observacional desfavorável; a próxima alternativa elegível é para revisão humana.'
+        : 'Ação final suspensa para revisão humana por histórico observacional desfavorável.');
+    }
+  }
   return {
     recommendations: filtered,
     conflicts,
-    finalAction: !Number.isFinite(ctx.dataConfidence)||ctx.dataConfidence<0.7?null:ranked.find(r=>r.confidence>=0.7&&(!marginUnknown||!trafficIncreasing.includes(r)))??null,
+    finalAction,
     notes,
   };
 }
