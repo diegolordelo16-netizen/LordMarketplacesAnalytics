@@ -36,9 +36,45 @@ describe('Busca de mercado no Cockpit',()=>{
     expect(()=>call({...completed,result:{...completed.result,candidates:[candidate,candidate]}})).toThrow('Vínculo');
     expect(()=>call({...completed,result:{...completed.result,candidates:[{...candidate,title:'Capacete Norisk',detail:{...candidate.detail,brand:'LS2'}}]}})).toThrow('marca solicitada');
     expect(()=>call({...completed,result:{...completed.result,candidates:[{...candidate,detail:{...candidate.detail,brand:null}}]}})).toThrow('marca solicitada');
-    expect(call(completed)).toEqual({status:'completed'});
-    expect(call({action:'latest'})).toMatchObject({brand:'Norisk',ownUrl:own,status:'completed',result:{candidates:[candidate],own:null}});
+    const offer={variant:{model:'Razor Monocolor',color:'Preto Fosco',size:'58',finish:'Fosco',gtin:null},regularCents:64990,pixCents:58990,promotion:false,variantSelectionUnclear:false,stars:4.8,reviews:1234};
+    const enriched={...candidate,detail:{...candidate.detail,seller:'Moto Exemplo',offer}};
+    const finish=(detail:unknown)=>({...completed,result:{...completed.result,candidates:[{...enriched,detail}]}});
+    expect(()=>call(finish({...enriched.detail,offer:{...offer,pixCents:-1}}))).toThrow();
+    expect(()=>call(finish({...enriched.detail,offer:{...offer,stars:6}}))).toThrow();
+    expect(call(finish(enriched.detail))).toEqual({status:'completed'});
+    expect(call({action:'latest'})).toMatchObject({brand:'Norisk',ownUrl:own,status:'completed',result:{candidates:[enriched],own:null}});
     expect(()=>call(completed)).toThrow('Reserva');
    } finally {db.close();rmSync(dir,{recursive:true,force:true});}
  });
+});
+
+it('salva o plano fundamentado no SQLite e mantém desconhecidos vazios ao reabrir',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'cockpit-report-')),file=join(dir,'test.db');
+ let db=new LocalDatabase({file});
+ try{
+  db.migrate();
+  db.db.prepare('INSERT INTO users(id,email,display_name,role,password_hash,password_salt,created_at) VALUES(?,?,?,?,?,?,?)')
+    .run('a','a@test.invalid','A','super_admin','unused','unused',at);
+  const call=(input:unknown)=>runCockpitBenchmark(db,'a',input,at);
+  call({action:'request',product:'Capacete Norisk Razor',brand:'Norisk',ownUrl:own});
+  const job=call({action:'claim'}) as {id:string;lease:string};
+  const detail={url:own,title:'Capacete Norisk',brand:'Norisk',description:'Descrição observada',words:2,photos:2,clip:null,
+    fields:[],photoHints:[],seller:'Loja oficial',soldBadge:null,offer:{variant:{model:'Razor',color:'Preto',size:'58',finish:'Fosco',gtin:null},
+      regularCents:64990,pixCents:null,promotion:false,variantSelectionUnclear:false,stars:null,reviews:null}};
+  const item=(id:string, color:string, fields:string[],pos:number)=>{
+    const url=own.replace('5500001234',id);
+    return {url,title:'Capacete Norisk Razor',position:pos,soldLabel:'+100 vendidos',sponsored:false,detail:{...detail,url,title:'Capacete Norisk Razor',seller:'Loja '+id,fields,
+      offer:{...detail.offer,regularCents:62990,variant:{...detail.offer.variant,color}}}};
+  };
+  const black=item('5500001235','Preto',['medidas','conteúdo da caixa'],1),white=item('5500001236','Branco',['compatibilidade'],2);
+  expect(call({action:'finish',id:job.id,lease:job.lease,result:{observed:2,brandMismatch:0,brandUnverified:0,own:detail,candidates:[white,black]}})).toMatchObject({status:'completed'});
+  db.close();db=new LocalDatabase({file});db.migrate();
+  const result=call({action:'latest'}) as {report:{generatedAt:string;advice:Array<{priority:string;url:string}>;rows:Array<Record<string,unknown>>}};
+  expect(result.report.generatedAt).toBe(at);
+  expect(result.report.advice.map(x=>x.priority)).toEqual(['Alta','Alta','Média']);
+  expect(result.report.advice.every(x=>x.url===black.url)).toBe(true);
+  expect(result.report.rows.map(x=>x['Preço anunciado vs próprio (R$)'])).toEqual([null,-20,null]);
+  expect(result.report.rows[0]).toMatchObject({'Avaliações':null,'Vendas exibidas':'Não exibidas'});
+  expect(result.report.rows[1]).toMatchObject({'Vendas exibidas':'+100 vendidos','Origem das vendas':'Cartão da busca','Preço Pix R$':null});
+ }finally{db.close();rmSync(dir,{recursive:true,force:true});}
 });

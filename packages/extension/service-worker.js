@@ -2250,7 +2250,7 @@ async function executePublicCompetitorPlan(input){
 const COMP_CATALOG_KEY='mi.competitor.catalog.v1';
 let catalogTickBusy=false;
 function collectCockpitBenchmarkDetail(){
- const visible=e=>Boolean(e&&e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden');
+ const visible=e=>Boolean(e&&e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none'&&getComputedStyle(e).opacity!=='0');
  const text=e=>visible(e)?String(e.innerText||e.textContent||'').trim():'';
  const title=text(document.querySelector('h1.ui-pdp-title'));
  if(!title||!document.querySelector('.ui-pdp-main-container,#root-app .ui-pdp-header'))return null;
@@ -2271,16 +2271,50 @@ function collectCockpitBenchmarkDetail(){
    ['material',/\bABS\b|policarbonato|fibra/i],['garantia',/garantia/i],['peso',/\b\d+(?:[,.]\d+)?\s*(kg|gramas|g)\b/i],
    ['fecho',/fecho|micrométrico/i],['tamanho',/tamanhos?|numeração/i]].filter(([,p])=>p.test(desc)).map(([n])=>n);
  const attributes=[...document.querySelectorAll('.ui-pdp-specs tr,.ui-pdp-container__row--specs tr,#highlighted_specs_attrs tr, .ui-pdp-highlighted-specs tr,#root-app table tr')].filter(visible);
- const values=[...new Set(attributes.flatMap(row=>{
-   const cells=[...row.querySelectorAll('th,td')].map(text);
-   return cells.length===2&&/^marca:?$/i.test(cells[0])&&cells[1]?[cells[1]]:[];
+ const key=s=>s.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+ const unique=a=>a.length&&new Set(a.map(key)).size===1?a[0]:null;
+ const rows=attributes.map(row=>[...row.querySelectorAll('th,td')].map(text)).filter(x=>x.length===2&&x[1]);
+ const attr=(...names)=>unique(rows.filter(([label])=>names.includes(key(label))).map(([,value])=>value))?.slice(0,120)||null;
+ const brand=attr('marca')?.slice(0,100)||null;
+ const seller=unique([...document.querySelectorAll('.ui-pdp-seller-summary__link,.ui-pdp-seller__link-trigger,.ui-pdp-seller__header__title,[class*="ui-pdp-seller"] a[href*="/loja/"]')]
+   .map(text).map(t=>t.replace(/^(?:vendido|vendida)\s+por\s+|^por\s+/i,'').trim()).filter(t=>t&& !/^(?:ver|ir para|visitar|mais anunci)/i.test(t)));
+ const variant={model:attr('modelo'),color:attr('cor','cor principal'),size:attr('tamanho','tamanho do capacete'),
+   finish:attr('acabamento'),gtin:attr('codigo universal de produto','codigo universal','ean','gtin')};
+ if(variant.gtin&&!/^\d{8}$|^\d{12,14}$/.test(variant.gtin))variant.gtin=null;
+ const section=document.querySelector('.ui-pdp-price');
+ const priceText=text(section);
+ const currency='R\\$\\s*(\\d{1,3}(?:\\.\\d{3})+|\\d+)(?:,(\\d{2}))?(?![\\d.,])';
+ const toCents=(units,decimal)=>{
+   const n=Number(units.replaceAll('.',''))*100+Number(decimal||0);
+   return Number.isSafeInteger(n)&&n>0&&n<=100000000?n:null;
+ };
+ const readAmounts=(str,pattern)=>{
+   const values=[...new Set([...str.matchAll(pattern)].map(m=>toCents(m[1],m[2])).filter(n=>n!==null))];
+   return values.length===1?values[0]:null;
+ };
+ // Do not infer payment from colour, font, the search card or a crossed-out old price.
+ const priceBlocks=section?[...section.querySelectorAll('.ui-pdp-price__second-line, .ui-pdp-price__subtitles, .ui-pdp-price__payment-methods')].filter(visible).map(text):[];
+ const pixCents=readAmounts(priceBlocks.join('\n'),new RegExp(currency+'[ \\u00a0]+(?:no|via|com)\\s+pix\\b','gi'));
+ const main=text(section?.querySelector('.ui-pdp-price__second-line'));
+ const amount=readAmounts(main,new RegExp(currency,'gi'));
+ const regularCents=amount!==null&&!/\bpix\b|cart[aã]o|\bparcel(?:a|as|ado)\b|\b\d+x\b|a partir de/i.test(main)?amount:null;
+ const promotion=/cupom|mercado\s*coins|cashback|assinante|exclusiv[oa]|primeira\s+compra|oferta\s+rel[âa]mpago|\bapp\b/i.test(priceText);
+ const starsText=text(document.querySelector('.ui-pdp-review__rating'));
+ const starsMatch=starsText.match(/^[0-5](?:[,.]\d{1,2})?$/);
+ const stars=starsMatch?Number(starsText.replace(',','.')):null;
+ const reviewLabels=[...document.querySelectorAll('.ui-pdp-review__amount,.ui-pdp-header a[aria-label*="avalia" i]')]
+   .filter(visible).flatMap(e=>[text(e),e.getAttribute('aria-label')||'']);
+ const numbers=[...new Set(reviewLabels.flatMap(s=>{
+   const m=s.match(/^\s*\((\d[\d.]*)\)\s*$/)||s.match(/\b(\d[\d.]*)\s+avaliaç(?:ão|ões)\b/i);
+   const n=m?Number(m[1].replaceAll('.','')):null;
+   return Number.isSafeInteger(n)&&n>=0&&n<=100000000?[n]:[];
  }))];
- const brand=values.length===1?values[0].slice(0,100):null;
- const seller=text(document.querySelector('.ui-pdp-seller-summary__link,.ui-pdp-seller__link-trigger,.ui-pdp-seller__header__title a'));
+ const variantSelectionUnclear=[...document.querySelectorAll('.ui-pdp-variations, .ui-pdp-variants, .ui-pdp-buybox__variations')].some(n=>visible(n)&&Boolean(n.querySelector('button,select,a,[role=radio],input')));
+ const offer={variant,regularCents,pixCents,promotion,variantSelectionUnclear,stars:stars!==null&&stars<=5?stars:null,reviews:numbers.length===1?numbers[0]:null};
  const badge=text(document.querySelector('.ui-pdp-subtitle'));
  const sold=badge.split('|').map(x=>x.trim()).find(t=>/^(?:\+|mais de\s+)?\s*\d[\d.,]*(?:\s*mil)?\s+vendid[oa]s?(?:\s+no mês passado)?$/i.test(t));
  return {title:title.slice(0,500),description:desc.slice(0,4500)||null,words:desc?desc.split(/\s+/).length:null,
-  photos:pictures,clip:clip?'observed':null,fields,photoHints,brand,seller:seller.slice(0,180)||null,soldBadge:sold?.slice(0,100)||null};
+  photos:pictures,clip:clip?'observed':null,fields,photoHints,brand,seller:seller?.slice(0,180)||null,soldBadge:sold?.slice(0,100)||null,offer};
 }
 function chooseCockpitBenchmarkCandidates(cards,product,brand,ownUrl){
  const words=s=>String(s).toLowerCase().normalize('NFD').replace(/\p{M}/gu,'').match(/[a-z0-9]+/g)||[];
