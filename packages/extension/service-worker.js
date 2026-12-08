@@ -2147,11 +2147,15 @@ function collectPublicCompetitorCards(){
     page.hostname==='lista.mercadolivre.com.br'?'mercado_livre':
     page.hostname==='shopee.com.br'&&page.pathname==='/search'&&page.searchParams.has('keyword')?'shopee':
     page.hostname==='www.amazon.com.br'&&page.pathname==='/s'&&page.searchParams.has('k')?'amazon':null:null;
-  if(!mp)return {error:'Abra uma busca pública reconhecida.'};
+  if(!mp)return {error:'A página final não é uma busca pública reconhecida.'};
   const visible=el=>Boolean(el&&el.getClientRects().length&&window.getComputedStyle(el).visibility!=='hidden'&&window.getComputedStyle(el).display!=='none');
   const selector=mp==='mercado_livre'?'.ui-search-layout__item':mp==='shopee'?'.shopee-search-item-result__item, [data-sqe="item"]':'[data-component-type="s-search-result"][data-asin]';
   const cards=[...document.querySelectorAll(selector)].filter(visible),seen=new Set(),candidates=[];
   const text=el=>visible(el)?String(el.innerText||el.textContent||'').trim():'';
+  const pageHeading=[document.title,...[...document.querySelectorAll('h1')].filter(visible).map(text)].join(' ');
+  if(/verif[ií]que (?:se voc[eê] [eé] humano|que voc[eê] [eé] humano)|access denied|acesso negado|just a moment|confirme que voc[eê] [eé] (?:humano|uma pessoa)/i.test(pageHeading)){
+    return {error:'A página de busca exibiu uma verificação de acesso ou negou a navegação. Nenhum dado foi salvo.'};
+  }
   const getPrice=card=>{
     const price=card.querySelector(mp==='mercado_livre'?'.andes-money-amount:not(.andes-money-amount--previous)':mp==='amazon'?'.a-price:not(.a-text-price) .a-offscreen':'[data-sqe="price"]');
     if(!price)return null;
@@ -2188,7 +2192,12 @@ function collectPublicCompetitorCards(){
       break;
     }
   }
-  return {marketplace:mp,sourceUrl:page.href,observedAt:new Date().toISOString(),candidates};
+  const emptyResult=!cards.length&&/nenhum resultado|n[aã]o encontramos (?:resultados|nenhum produto)|no results found/i.test(pageHeading);
+  const emptyReason=candidates.length?null:emptyResult?'A página informou que não encontrou resultados para esta busca.':
+    cards.length?'A página exibiu cartões, mas nenhum título e link de produto pôde ser confirmado.':
+    'A página terminou de carregar sem cartões de produto reconhecidos.';
+  const observation={marketplace:mp,sourceUrl:page.href,observedAt:new Date().toISOString(),candidates};
+  return candidates.length?observation:{...observation,emptyResult,emptyReason};
 }
 /** Ponte para o painel lateral e para o popup. */
 
@@ -2229,11 +2238,12 @@ async function executePublicCompetitorPlan(input){
             for(let attempt=0;attempt<4;attempt++){
               const results=await chrome.scripting.executeScript({target:{tabId:temporary.id},func:collectPublicCompetitorCards});
               captured=results[0]?.result;
-              if(captured?.error||captured?.candidates?.length)break;
+              if(captured?.error||captured?.emptyResult||captured?.candidates?.length)break;
               await new Promise(resolve=>setTimeout(resolve,700));
             }
             const current=await chrome.tabs.get(temporary.id);
-            if(!captured||captured.error||!captured.candidates?.length||captured.marketplace!==row.marketplace||captured.sourceUrl!==current.url||current.url!==url.href)throw Error(captured?.error||'Página mudou ou não exibiu cartões reconhecidos.');
+            if(current.url!==url.href||(!captured?.error&&captured&&captured.sourceUrl!==current.url))throw Error('O endereço da busca mudou durante a coleta. Nenhum dado foi salvo.');
+            if(!captured||captured.error||captured.marketplace!==row.marketplace||!captured.candidates?.length)throw Error(captured?.error||captured?.emptyReason||'A extensão não recebeu dados confirmados da página de busca.');
             const saved=await callService('competitor.capturePublicSearch',{accountId:input.accountId,ownProductId:input.ownProductId,...captured});
             if(!saved?.ok)throw Error(saved?.error?.message||'Persistência recusada.');
             outcomes.push({marketplace:row.marketplace,status:'OBSERVED',observedCards:saved.result.observedCards});
@@ -2335,7 +2345,7 @@ async function cockpitBenchmarkTick(){
  if(cockpitBenchmarkBusy||publicPlanBusy||dashboardCompetitorBusy||catalogTickBusy)return;
  cockpitBenchmarkBusy=true;
  let job;
- async function visit(url,fn){
+ async function visit(url,fn,allowRenderWait=false){
    let tab;
    try{
      tab=await chrome.tabs.create({url:'about:blank',active:false});
@@ -2343,16 +2353,22 @@ async function cockpitBenchmarkTick(){
      await waitForTabComplete(tab.id,url,9000);
      const current=await chrome.tabs.get(tab.id);
      if(current.url!==url)return null;
-     const res=await chrome.scripting.executeScript({target:{tabId:tab.id},func:fn});
-     return (await chrome.tabs.get(tab.id)).url===url?res[0]?.result??null:null;
+     for(let attempt=0;attempt<(allowRenderWait?4:1);attempt++){
+       const res=await chrome.scripting.executeScript({target:{tabId:tab.id},func:fn});
+       if((await chrome.tabs.get(tab.id)).url!==url) return null;
+       const scan=res[0]?.result??null;
+       if(!allowRenderWait||scan?.error||scan?.emptyResult||scan?.candidates?.length||attempt===3)return scan;
+       await new Promise(resolve=>setTimeout(resolve,700));
+       if((await chrome.tabs.get(tab.id)).url!==url)return null;
+     }
    }finally{if(tab?.id)await chrome.tabs.remove(tab.id).catch(()=>{});}
  }
  try{
    const claim=await callService('competitor.cockpitBenchmark',{action:'claim'});
    if(!claim?.ok||!claim.result?.claimed)return;
    job=claim.result;
-   const scan=await visit(job.searchUrl,collectPublicCompetitorCards);
-   if(scan?.marketplace!=='mercado_livre'||!scan.candidates?.length)throw Error('A busca não exibiu cartões públicos reconhecidos. Confira o navegador e tente novamente.');
+   const scan=await visit(job.searchUrl,collectPublicCompetitorCards, true);
+   if(scan?.marketplace!=='mercado_livre'||!scan.candidates?.length)throw Error(scan?.error||scan?.emptyReason||'A extensão não recebeu dados confirmados da página de busca.');
    const candidates=[];let brandMismatch=0,brandUnverified=0;
    const brandKey=x=>x.normalize('NFD').replace(/\p{M}+/gu,'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
    for(const c of chooseCockpitBenchmarkCandidates(scan.candidates,job.product,job.brand,job.ownUrl)){
