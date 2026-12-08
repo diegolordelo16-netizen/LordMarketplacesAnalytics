@@ -4,6 +4,22 @@ export function chooseBrazilianVoice(voices){
   return local.find(v=>v.default)||local[0]||null;
 }
 
+const greeting='Bem-vindo, estou ligando os últimos conectores. Estou pronto para vasculhar e desenterrar oportunidades!';
+const voiceProfileKey='lord-board-voice-profile';
+const voiceProfiles=Object.freeze({
+  standard:Object.freeze({rate:.91,pitch:.85,volume:.85}),
+  onboard:Object.freeze({rate:.86,pitch:.73,volume:.85}),
+});
+function readVoiceProfile(){
+  try{return globalThis.localStorage.getItem(voiceProfileKey)==='onboard'?'onboard':'standard';}
+  catch{return 'standard';}
+}
+let voiceProfile=readVoiceProfile();
+
+function configureSpeech(utterance,voice){
+  Object.assign(utterance,voiceProfiles[voiceProfile],{voice,lang:'pt-BR'});
+}
+
 export function buildBoardBrief({extension,tasks,health,loading}={}){
   const lines=['Central de bordo do Lord Analytics. À disposição.'];
   if(loading){lines.push('Ainda estou consultando os sistemas. Volte em instantes para um briefing completo.');return lines.join(' ');}
@@ -33,15 +49,19 @@ function currentReport(root){
 function connectVoice(root){
   const synth=globalThis.speechSynthesis;
   let active=null, controls=null, timer=0;
+  const resetButtons=()=>{
+    if(!controls)return;
+    controls.button.textContent='Ouvir briefing';
+    controls.preview.textContent='Ouvir saudação';
+    controls.button.removeAttribute('data-speaking');
+    controls.preview.removeAttribute('data-speaking');
+  };
   const stop=()=>{
     const prior=active;
     active=null;
     clearTimeout(timer);
     if(prior&&synth){synth.cancel();}
-    if(controls){
-      controls.button.textContent='Ouvir briefing';
-      controls.button.removeAttribute('data-speaking');
-    }
+    resetButtons();
   };
   const mount=()=>{
     if(controls&&!controls.panel.isConnected){stop();controls=null;}
@@ -53,15 +73,34 @@ function connectVoice(root){
     button.textContent='Ouvir briefing';
     const status=document.createElement('small');status.className='lord-voice-status';status.setAttribute('role','status');
     const transcript=document.createElement('p');transcript.className='lord-voice-transcript';transcript.hidden=true;
-    Object.assign(panel.dataset,{voiceBoard:'true'});panel.append(button,status,transcript);actions.append(panel);
-    controls={button,panel};
-    button.addEventListener('click',()=>{
+    const label=document.createElement('label');label.className='lord-voice-profile';label.textContent='Estilo de voz';
+    const profile=document.createElement('select');profile.className='lord-voice-select';
+    for(const [value,title] of [['standard','Padrão'],['onboard','Jarvis · Voz de bordo']]){
+      const option=document.createElement('option');option.value=value;option.textContent=title;profile.append(option);
+    }
+    const preview=document.createElement('button');preview.type='button';preview.className='btn exec-hero-button lord-voice-preview';
+    preview.textContent='Ouvir saudação';
+    preview.title='Saudação de abertura; não é um diagnóstico de conectores.';
+    preview.hidden=voiceProfile!=='onboard';
+    profile.value=voiceProfile;
+    profile.title='Perfil original; o timbre depende da voz em português instalada no dispositivo.';
+    profile.addEventListener('change',()=>{
+      voiceProfile=profile.value==='onboard'?'onboard':'standard';
+      try{globalThis.localStorage.setItem(voiceProfileKey,voiceProfile);}catch{/* Preference remains active this session. */}
+      if(voiceProfile==='standard'&&preview.hasAttribute('data-speaking'))stop();
+      preview.hidden=voiceProfile!=='onboard';
+      status.textContent='Estilo aplicado à próxima narração.';
+    });
+    label.append(profile);
+    Object.assign(panel.dataset,{voiceBoard:'true'});panel.append(button,label,preview,status,transcript);actions.append(panel);
+    controls={button,preview,panel};
+    function narrate(trigger,isGreeting){
       if(active){stop();status.textContent='Narração interrompida.';return;}
-      const text=currentReport(root);
-      transcript.textContent=text;transcript.hidden=false;
+      const text=isGreeting?greeting:currentReport(root);
+      transcript.textContent=isGreeting?'Saudação: '+text:text;transcript.hidden=false;
       const voice=synth&&typeof globalThis.SpeechSynthesisUtterance==='function'?chooseBrazilianVoice(synth.getVoices()):null;
       if(!voice){
-        status.textContent='Nenhuma voz local em português do Brasil disponível. O briefing está abaixo em texto.';
+        status.textContent='Nenhuma voz local em português do Brasil disponível. O texto está disponível abaixo.';
         return;
       }
       if(synth.speaking||synth.pending){
@@ -69,20 +108,22 @@ function connectVoice(root){
         return;
       }
       const utterance=new SpeechSynthesisUtterance(text);
-      utterance.voice=voice;utterance.lang='pt-BR';utterance.rate=.91;utterance.pitch=.85;utterance.volume=.85;
+      configureSpeech(utterance,voice);
       const complete=(failed=false)=>{
         if(active!==utterance)return;
         active=null;clearTimeout(timer);
-        button.textContent='Ouvir briefing';button.removeAttribute('data-speaking');
-        status.textContent=failed?'Não consegui reproduzir a voz. O briefing continua em texto.':'Briefing concluído.';
+        resetButtons();
+        status.textContent=failed?'Não consegui reproduzir a voz. O texto continua disponível.':isGreeting?'Saudação concluída.':'Briefing concluído.';
       };
       utterance.onend=()=>complete();
       utterance.onerror=()=>complete(true);
-      active=utterance;button.textContent='Parar briefing';button.dataset.speaking='true';
+      active=utterance;trigger.textContent=isGreeting?'Parar saudação':'Parar briefing';trigger.dataset.speaking='true';
       status.textContent='Narrando em português do Brasil.';
-      timer=setTimeout(()=>{if(active===utterance){stop();status.textContent='Narração interrompida. O briefing continua em texto.';}},30000);
+      timer=setTimeout(()=>{if(active===utterance){stop();status.textContent='Narração interrompida. O texto continua disponível.';}},30000);
       try{synth.speak(utterance);}catch{complete(true);}
-    });
+    }
+    button.addEventListener('click',()=>narrate(button,false));
+    preview.addEventListener('click',()=>narrate(preview,true));
   };
   // Scope observation to replacement of dashboard views; no auto-play or background tasks.
   const watch=new MutationObserver(mount);
@@ -139,7 +180,7 @@ function connectCommands(root){
     const voice=chooseBrazilianVoice(synth.getVoices());
     if(!voice)return;
     const reply=new SpeechSynthesisUtterance(text);
-    reply.voice=voice;reply.lang='pt-BR';reply.rate=.91;reply.pitch=.85;reply.volume=.85;
+    configureSpeech(reply,voice);
     spokenReply=reply;
     reply.onend=reply.onerror=()=>{if(spokenReply===reply)spokenReply=null;};
     try{synth.speak(reply);}catch{spokenReply=null;}

@@ -41,7 +41,7 @@ try{
         {name:'Remota',lang:'pt-BR',localService:false,default:true},
         ...(fixture.local?[{name:'Fixture local',lang:'pt-BR',localService:true}]:[]),
       ],
-      speak(utterance){fixture.calls.push({lang:utterance.lang,local:utterance.voice?.localService,rate:utterance.rate,text:utterance.text});},
+      speak(utterance){fixture.calls.push({lang:utterance.lang,local:utterance.voice?.localService,rate:utterance.rate,pitch:utterance.pitch,text:utterance.text});},
       cancel(){fixture.stopped++;},
     }});
     Object.defineProperty(window,'SpeechSynthesisUtterance',{configurable:true,value:class{constructor(text){this.text=text;}}});
@@ -73,6 +73,24 @@ try{
   assert.match(await page.locator('.lord-voice-status').innerText(),/voz local/);
   assert.ok(await page.locator('.lord-voice-transcript').isVisible());
 
+  await page.getByLabel('Estilo de voz').selectOption('onboard');
+  assert.equal(await page.evaluate(()=>window.__boardVoice.calls.length),1,'Changing style does not autoplay');
+  await page.reload();
+  await page.locator('.lord-pulse-grid[aria-busy=false]').waitFor();
+  assert.equal(await page.getByLabel('Estilo de voz').inputValue(),'onboard');
+  await page.getByRole('button',{name:'Ouvir briefing',exact:true}).click();
+  const styled=await page.evaluate(()=>window.__boardVoice.calls[0]);
+  assert.equal(styled.local,true);assert.equal(styled.lang,'pt-BR');
+  assert.equal(styled.rate,.86);assert.equal(styled.pitch,.73);
+  await page.getByRole('button',{name:'Parar briefing',exact:true}).click();
+
+  await page.getByRole('button',{name:'Ouvir saudação',exact:true}).click();
+  const greeting=await page.evaluate(()=>window.__boardVoice.calls.at(-1));
+  assert.equal(greeting.text,'Bem-vindo, estou ligando os últimos conectores. Estou pronto para vasculhar e desenterrar oportunidades!');
+  assert.equal(greeting.rate,.86);
+  assert.match(await page.locator('.lord-voice-transcript').innerText(),/^Saudação:/);
+  await page.getByRole('button',{name:'Parar saudação',exact:true}).click();
+
   const mic=page.getByRole('button',{name:'Dar comando',exact:true});
   await mic.click();
   assert.equal(await page.evaluate(()=>window.__boardRecognition.starts),0,'No microphone until explicitly requested');
@@ -82,6 +100,8 @@ try{
   await page.evaluate(()=>window.__boardRecognition.active.onresult({resultIndex:0,results:[{isFinal:true,0:{transcript:'Jarvis, abra o estoque.'}}]}));
   await page.locator('#view[data-render-view=inventory][data-render-state=ready]').waitFor();
   assert.equal(await page.locator('#lord-command-dialog').isVisible(),false);
+  const reply=await page.evaluate(()=>window.__boardVoice.calls.at(-1));
+  assert.match(reply.text,/Abrindo Estoque/i);assert.equal(reply.rate,.86);assert.equal(reply.pitch,.73);
   await mic.click();
   await page.locator('#lord-command-dialog input').fill('publique todos os anúncios');
   await page.getByRole('button',{name:'Executar comando',exact:true}).click();
