@@ -1,3 +1,4 @@
+import { runCockpitBenchmark } from './competitive/cockpit-benchmark';
 import { captureIdentity } from './capture/receipt';
 import {directorScopeSchema,directorSetSchema,directorCreateSchema,directorPlanSchema,directorStepSchema,getDirectorPolicy,readDirectorPolicy,setDirectorPolicy,createDirectorPlan,listDirectorPlans,getDirectorPlan,executeDirectorStep,cancelDirectorPlan,directorDue,pauseDirectorDue} from './ai/director-plans';
 /**
@@ -311,6 +312,7 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'competitor.search': 'manage_competitors',
   'competitor.searchPlan': 'view_reports',
   'competitor.autonomous': 'manage_competitors',
+  'competitor.cockpitBenchmark': 'manage_competitors',
   'competitor.capturePublicSearch': 'manage_competitors',
   'competitor.relations': 'view_reports',
   'competitor.approve': 'manage_competitors',
@@ -3545,6 +3547,13 @@ export class LocalService {
       return this.competitors.listOwnProducts(i.accountId);
     });
 
+    this.register('competitor.cockpitBenchmark',(payload,auth)=>db.transaction(()=>{
+      if(!auth)throw Error('sessão necessária');
+      const result=runCockpitBenchmark(db,auth.userId,payload);
+      if((payload as {action?:string}).action==='request')
+        this.audit(auth,'COCKPIT_BENCHMARK_REQUEST','cockpit_benchmark',null,'OK');
+      return result;
+    }));
     this.register('competitor.autonomous',(payload,auth)=>db.transaction(()=>{
       if(!auth)throw Error('sessão necessária');
       const markets=z.array(z.enum(['mercado_livre','shopee','amazon'])).min(1).max(3);

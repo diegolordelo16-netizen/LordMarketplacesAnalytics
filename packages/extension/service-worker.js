@@ -316,7 +316,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === 'mi.flush') void flushQueue();
   if (alarm.name === 'mi.heartbeat') void directorBrowserTick().catch(()=>{});
   if (alarm.name === 'mi.heartbeat') void competitorCatalogTick().catch(()=>{});
-  if (alarm.name === 'mi.sync') void dashboardCompetitorTick().catch(()=>{});
+  if (alarm.name === 'mi.sync') void cockpitBenchmarkTick().then(()=>dashboardCompetitorTick()).catch(()=>{});
 });
 
 /** Envia um pedido ao host nativo. Lança se o host não estiver instalado. */
@@ -2170,8 +2170,7 @@ function collectPublicCompetitorCards(){
     const distinct=[...new Map(sold.map(r=>[r.v,r])).values()];
     return {soldLowerBound:distinct.length===1?distinct[0].n:null,soldEvidence:distinct.length===1?distinct[0].v:null,rating:ratingValues.length===1?ratingValues[0]:null,reviews:reviewValues.length===1?reviewValues[0]:null};
   };
-  for(const card of cards){
-    if(candidates.length>=20)break;
+  for(const [index,card] of cards.slice(0,20).entries()){
     const titleEl=card.querySelector(mp==='mercado_livre'?'.poly-component__title, .ui-search-item__title':mp==='amazon'?'h2':'[data-sqe="name"]');
     const title=text(titleEl);if(title.length<2||title.length>500)continue;
     for(const anchor of card.querySelectorAll('a[href]')){
@@ -2185,7 +2184,7 @@ function collectPublicCompetitorCards(){
       if(!id||seen.has(id)||(mp==='amazon'&&card.getAttribute('data-asin')!==id))continue;
       seen.add(id);url.search='';url.hash='';
       const adLabel=[...card.querySelectorAll('span,small')].some(el=>/^(patrocinad[oa]|sponsored)$/i.test(text(el)));const sponsored=adLabel?true:null;
-      candidates.push({externalId:id,title,url:url.href,priceCents:getPrice(card),sponsored,observedOrder:candidates.length+1,...performance(card)});
+      candidates.push({externalId:id,title,url:url.href,priceCents:getPrice(card),sponsored,observedOrder:index+1,...performance(card)});
       break;
     }
   }
@@ -2250,9 +2249,129 @@ async function executePublicCompetitorPlan(input){
 // verified search result. Never mark a failed or undispatched product as done.
 const COMP_CATALOG_KEY='mi.competitor.catalog.v1';
 let catalogTickBusy=false;
+function collectCockpitBenchmarkDetail(){
+ const visible=e=>Boolean(e&&e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden');
+ const text=e=>visible(e)?String(e.innerText||e.textContent||'').trim():'';
+ const title=text(document.querySelector('h1.ui-pdp-title'));
+ if(!title||!document.querySelector('.ui-pdp-main-container,#root-app .ui-pdp-header'))return null;
+ const desc=text(document.querySelector('.ui-pdp-description__content'));
+ const gallery=document.querySelector('.ui-pdp-gallery');
+ const count=gallery&&visible(gallery)?[...gallery.querySelectorAll('button[aria-label],label[aria-label]')].filter(visible)
+  .map(n=>n.getAttribute('aria-label')).map(s=>s?.match(/Imagem\s+\d+\s+de\s+(\d+)/i)?.[1]).filter(Boolean):[];
+ const parsed=[...new Set(count.map(Number))];
+ const pictures=parsed.length===1&&parsed[0]>=1&&parsed[0]<=100?parsed[0]:null;
+ const clip=gallery&&visible(gallery)&&[...gallery.querySelectorAll('[aria-label],.clip-icon')].some(n=>
+   visible(n)&&/reproduzir (vídeo|clipe)|ver (vídeo|clipe)|^clipe$|clip-icon/i.test(n.getAttribute('aria-label')||n.className?.toString()||''));
+ const labels=gallery?[...gallery.querySelectorAll('[alt],[aria-label]')].filter(visible)
+   .map(n=>n.getAttribute('alt')||n.getAttribute('aria-label')||'').join(' '):'';
+ const photoHints=[['guia de medidas',/guia de (medidas|tamanhos)/i],['frente',/vista frontal|foto frontal/i],
+   ['lateral',/vista lateral|foto de perfil/i],['uso',/em uso|foto com modelo/i],['ângulo 3/4',/ângulo 3\/4/i]].filter(([,p])=>p.test(labels)).map(([t])=>t);
+ const fields=[['medidas',/\b\d+(?:[,.]\d+)?\s*cm\b|circunferência/i],['como medir',/como medir|fita métrica/i],
+   ['conteúdo da caixa',/acompanha|inclui|conteúdo da (caixa|embalagem)/i],['compatibilidade',/compatível|pinlock/i],
+   ['material',/\bABS\b|policarbonato|fibra/i],['garantia',/garantia/i],['peso',/\b\d+(?:[,.]\d+)?\s*(kg|gramas|g)\b/i],
+   ['fecho',/fecho|micrométrico/i],['tamanho',/tamanhos?|numeração/i]].filter(([,p])=>p.test(desc)).map(([n])=>n);
+ const attributes=[...document.querySelectorAll('.ui-pdp-specs tr,.ui-pdp-container__row--specs tr,#highlighted_specs_attrs tr, .ui-pdp-highlighted-specs tr,#root-app table tr')].filter(visible);
+ const values=[...new Set(attributes.flatMap(row=>{
+   const cells=[...row.querySelectorAll('th,td')].map(text);
+   return cells.length===2&&/^marca:?$/i.test(cells[0])&&cells[1]?[cells[1]]:[];
+ }))];
+ const brand=values.length===1?values[0].slice(0,100):null;
+ const seller=text(document.querySelector('.ui-pdp-seller-summary__link,.ui-pdp-seller__link-trigger,.ui-pdp-seller__header__title a'));
+ const badge=text(document.querySelector('.ui-pdp-subtitle'));
+ const sold=badge.split('|').map(x=>x.trim()).find(t=>/^(?:\+|mais de\s+)?\s*\d[\d.,]*(?:\s*mil)?\s+vendid[oa]s?(?:\s+no mês passado)?$/i.test(t));
+ return {title:title.slice(0,500),description:desc.slice(0,4500)||null,words:desc?desc.split(/\s+/).length:null,
+  photos:pictures,clip:clip?'observed':null,fields,photoHints,brand,seller:seller.slice(0,180)||null,soldBadge:sold?.slice(0,100)||null};
+}
+function chooseCockpitBenchmarkCandidates(cards,product,brand,ownUrl){
+ const words=s=>String(s).toLowerCase().normalize('NFD').replace(/\p{M}/gu,'').match(/[a-z0-9]+/g)||[];
+ const brands=words(brand), stop=new Set(['para','com','sem','por','das','dos','uma','modelo','original','tamanho']);
+ const terms=[...new Set(words(product).filter(w=>w.length>2&&!brands.includes(w)&&!stop.has(w)))];
+ const head=terms[0];
+ const entryKey=raw=>{
+   try{
+     const u=new URL(raw);
+     if(u.protocol!=='https:'||u.username||u.password||u.port)return null;
+     if(u.hostname==='produto.mercadolivre.com.br'){
+       const m=u.pathname.match(/^\/MLB-(\d{5,17})-[^/]+_JM\/?$/i);
+       return m?'ad:'+m[1]:null;
+     }
+     if(u.hostname==='www.mercadolivre.com.br'){
+       const m=u.pathname.match(/\/(p\/MLB|up\/MLBU)(\d{5,17})\/?$/i);
+       return m?m[1].toLowerCase()+':'+m[2]:null;
+     }
+   }catch{}
+   return null;
+ };
+ const ownKey=entryKey(ownUrl),seen=new Set();
+ const all=cards.filter(c=>{
+   const key=entryKey(c.url);
+   if(!key||key===ownKey||seen.has(key))return false;
+   const tokens=words(c.title), title=tokens.join(' ');
+   const accessor=/^(viseira|forracao|pelicula|kit\s+(de\s+)?adesivo|bochecheira|peca)\b/.test(title);
+   // Do not require the brand in the title: the product-detail attribute is the gate.
+   // Search is sent with the entire reference title; the card check admits typical wording differences.
+   const relevant=brands.length&&(!head||tokens.includes(head)||tokens.includes(head.replace(/s$/,''))||tokens.includes(head+'s'))&&
+     (terms.length<3||terms.filter(w=>tokens.includes(w)).length>=2)&&!(accessor&&terms.includes('capacete'));
+   if(relevant)seen.add(key);
+   return relevant;
+ }).slice(0,20);
+ const group=c=>[c.url.includes('produto.mercadolivre')?'anúncio':'catálogo',/no mês passado$/i.test(c.soldEvidence??'')?'mês passado':'sem período'].join('|');
+ const groups=new Map();
+ for(const c of all.filter(c=>Number.isSafeInteger(c.soldLowerBound)&&c.soldEvidence)){
+   const k=group(c),a=groups.get(k)??[];a.push(c);groups.set(k,a);
+ }
+ // Preserve one comparable window/scope per ranking. Alternate groups, never merge sales amounts across them.
+ for(const a of groups.values())a.sort((x,y)=>y.soldLowerBound-x.soldLowerBound||x.observedOrder-y.observedOrder);
+ const out=[];
+ const queues=[...groups.values()];
+ while(queues.some(g=>g.length)&&out.length<10)for(const g of queues){if(g.length&&out.length<10)out.push(g.shift());}
+ // Some searches display no sold label until the detail page. Inspect a bounded relevant sample,
+ // without presenting unpriced ranking positions as evidence of sales.
+ for(const c of all)if(out.length<10&&!out.includes(c))out.push(c);
+ return out;
+}
+let cockpitBenchmarkBusy=false;
+async function cockpitBenchmarkTick(){
+ if(cockpitBenchmarkBusy||publicPlanBusy||dashboardCompetitorBusy||catalogTickBusy)return;
+ cockpitBenchmarkBusy=true;
+ let job;
+ async function visit(url,fn){
+   let tab;
+   try{
+     tab=await chrome.tabs.create({url:'about:blank',active:false});
+     await chrome.tabs.update(tab.id,{url});
+     await waitForTabComplete(tab.id,url,9000);
+     const current=await chrome.tabs.get(tab.id);
+     if(current.url!==url)return null;
+     const res=await chrome.scripting.executeScript({target:{tabId:tab.id},func:fn});
+     return (await chrome.tabs.get(tab.id)).url===url?res[0]?.result??null:null;
+   }finally{if(tab?.id)await chrome.tabs.remove(tab.id).catch(()=>{});}
+ }
+ try{
+   const claim=await callService('competitor.cockpitBenchmark',{action:'claim'});
+   if(!claim?.ok||!claim.result?.claimed)return;
+   job=claim.result;
+   const scan=await visit(job.searchUrl,collectPublicCompetitorCards);
+   if(scan?.marketplace!=='mercado_livre'||!scan.candidates?.length)throw Error('A busca não exibiu cartões públicos reconhecidos. Confira o navegador e tente novamente.');
+   const candidates=[];let brandMismatch=0,brandUnverified=0;
+   const brandKey=x=>x.normalize('NFD').replace(/\p{M}+/gu,'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+   for(const c of chooseCockpitBenchmarkCandidates(scan.candidates,job.product,job.brand,job.ownUrl)){
+     const d=await visit(c.url,collectCockpitBenchmarkDetail).catch(()=>null);
+     if(!d?.brand){brandUnverified++;continue;}
+     if(brandKey(d.brand)!==brandKey(job.brand)){brandMismatch++;continue;}
+     candidates.push({url:c.url,title:c.title,position:c.observedOrder,sponsored:c.sponsored,soldLabel:c.soldEvidence,detail:{url:c.url,...d}});
+   }
+   const own=job.ownUrl?await visit(job.ownUrl,collectCockpitBenchmarkDetail).catch(()=>null):null;
+   const saved=await callService('competitor.cockpitBenchmark',{action:'finish',id:job.id,lease:job.lease,
+     result:{observed:scan.candidates.length,brandMismatch,brandUnverified,candidates,own:own?{url:job.ownUrl,...own}:null}});
+   if(!saved?.ok)throw Error('O painel não conseguiu salvar o resultado da busca. Tente novamente.');
+ }catch(e){
+   if(job)await callService('competitor.cockpitBenchmark',{action:'finish',id:job.id,lease:job.lease,error:String(e?.message||e).slice(0,300)}).catch(()=>{});
+ }finally{cockpitBenchmarkBusy=false;}
+}
 let dashboardCompetitorBusy=false;
 async function dashboardCompetitorTick(){
- if(dashboardCompetitorBusy||publicPlanBusy||catalogTickBusy)return;
+ if(dashboardCompetitorBusy||cockpitBenchmarkBusy||publicPlanBusy||catalogTickBusy)return;
  dashboardCompetitorBusy=true;
  try{
   const response=await callService('competitor.autonomous',{action:'claim'});

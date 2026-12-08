@@ -808,3 +808,8 @@ body{font-family:var(--lord-font)}
   #view[data-render-view="competition"] :is(.actions,.tabs,.checks,.rel-head){flex-wrap:wrap}
   #view[data-render-view="competition"] .kpi-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,158px),1fr))}
 }
+.cockpit-benchmark-item {margin: 8px 0;}
+.cockpit-benchmark-item summary {padding: 12px;cursor:pointer;}
+.cockpit-benchmark-item dl {display:grid;grid-template-columns:minmax(7rem,14rem) 1fr;gap:8px;}
+.cockpit-benchmark-item dd {margin:0;white-space:pre-wrap;overflow-wrap:anywhere;}
+@media(max-width:650px){.cockpit-benchmark-item dl {display:block;}.cockpit-benchmark-item dt {font-weight:600;margin-top:8px;}}
