@@ -102,6 +102,33 @@ try{
   await page.locator('#nav-search').press('Escape');
   await page.locator('.lord-cockpit-link[data-view=finance]').click();
   await page.locator('#view[data-render-view=finance][data-render-state=ready]').waitFor();
+
+  const profit = page.locator('#lord-profit-form');
+  const profitSubmit = profit.getByRole('button', { name: 'Simular Lord Profit' });
+  await profitSubmit.click();
+  assert.match(await profit.getByRole('status').innerText(), /Comissão/);
+  await profit.locator('[name=commission]').fill('15');
+  await profit.locator('[name=fixedFee]').fill('5');
+  await profit.locator('[name=sku]').fill('=1+1');
+  await profitSubmit.click();
+  assert.match(await profit.getByRole('row', { name:/Contribuição por venda direta/ }).innerText(), /75,92/);
+  await profit.getByRole('button', { name:'Salvar cenário neste navegador' }).click();
+  assert.match(await profit.getByRole('status').innerText(), /Cenário salvo/);
+  const [profitCsv] = await Promise.all([
+    page.waitForEvent('download'), profit.getByRole('button', { name:'Exportar CSV' }).click(),
+  ]);
+  const profitCsvText = readFileSync(await profitCsv.path(), 'utf8');
+  assert.ok(profitCsvText.includes(`"SKU";"'=1+1"`));
+  assert.match(profitCsvText, /75,92/);
+  await profit.locator('[name=commission]').fill('10');
+  await profit.getByRole('button', { name:'Carregar último cenário' }).click();
+  assert.equal(await profit.locator('[name=commission]').inputValue(), '15');
+  assert.match(await profit.getByRole('row', { name:/Contribuição por venda direta/ }).innerText(), /75,92/);
+  await profit.locator('[name=mode]').selectOption('v15');
+  assert.equal(await profit.locator('[name=fixedFee]').isDisabled(), true);
+  await profitSubmit.click();
+  assert.ok(await profit.getByRole('row', { name:/^TikTok Shop/ }).isVisible());
+
   await page.locator('#nav-groups [data-view=exec]').click();
   await page.locator('#view[data-render-view=exec][data-render-state=ready]').waitFor();
   await page.locator('.lord-pulse-grid[aria-busy=false]').waitFor();
