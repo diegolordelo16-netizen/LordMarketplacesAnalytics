@@ -5247,7 +5247,11 @@ describe('Director collection scope and receipt boundary',()=>{
 describe('Director collection — real SQLite and capture receipts',()=>{
  const accountId='director-capture',listingId='director-capture-list',external='MLB123456789',origin='https://vendedores.mercadolivre.com.br',url=origin+'/anuncios';
  const proof=(jobId:string,filterSignature:string,at:string,metrics:Record<string,number>)=>({jobId,source:'STRUCTURED_DOM',accountId,url,filterSignature,observedAt:at,rows:[{listingId:external,sku:null,fields:Object.fromEntries(Object.entries(metrics).map(([key,value])=>[key,{value,unit:['price','gmv','netRevenue'].includes(key)?'BRL':'COUNT'}]))}]});
- const period=()=>{const day=86400000;return 'start_date='+new Date(Date.now()-30*day).toISOString().slice(0,10)+'|end_date='+new Date(Date.now()-day).toISOString().slice(0,10);};
+ // The last closed calendar day must follow Brasília, not the runner's UTC date.
+ const period=()=>{
+  const day=86400000,brasiliaNow=Date.now()-3*3600000;
+  return 'start_date='+new Date(brasiliaNow-30*day).toISOString().slice(0,10)+'|end_date='+new Date(brasiliaNow-day).toISOString().slice(0,10);
+ };
  async function setup(officialApiEvidence=false){
   seedImportAccount(accountId);
   const at=new Date().toISOString();
@@ -5509,5 +5513,18 @@ describe('IPC closure — local vision boundary',()=>{
       expect((await call('capture.vision.local',{...input,expectedRevision:'11111111-1111-4111-8111-111111111111'})).ok).toBe(false);
       expect(worker).toHaveBeenCalledTimes(1);
     }finally{worker.mockRestore();omni.mockRestore();available.mockRestore();}
+  });
+});
+
+describe('Cockpit benchmark IPC',()=>{
+  it('aceita fluxo autenticado de lacunas com leitura da última busca e bloqueia sessão anônima',async()=>{
+    const input={action:'request',product:'Capacete Razor preto fosco',brand:'Norisk'};
+    expect((await call('competitor.cockpitBenchmark',input,false)).ok).toBe(false);
+    expect((await call('competitor.cockpitBenchmark',input)).ok).toBe(true);
+    const claim=await call('competitor.cockpitBenchmark',{action:'claim'});
+    expect(claim.ok).toBe(true);
+    const {id,lease}=claim.result as {id:string;lease:string};
+    expect((await call('competitor.cockpitBenchmark',{action:'finish',id,lease,result:{observed:0,brandMismatch:0,brandUnverified:0,candidates:[],own:null}})).ok).toBe(true);
+    expect((await call('competitor.cockpitBenchmark',{action:'latest'})).result).toMatchObject({id,status:'completed',brand:'Norisk'});
   });
 });
