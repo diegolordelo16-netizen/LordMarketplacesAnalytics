@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { LocalDatabase } from '../db/database';
+import { buildCockpitReport } from './cockpit-report';
 
 export function mlBenchmarkUrl(raw:string){
   try{
@@ -25,6 +26,14 @@ function listingKey(raw:string){
 }
 const brandKey=(x:string)=>x.normalize('NFD').replace(/\p{M}+/gu,'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 const url=z.string().max(2048).transform(mlBenchmarkUrl).pipe(z.string());
+const price=z.number().int().min(1).max(100000000).nullable();
+const variantText=z.string().trim().min(1).max(120).nullable();
+const offer=z.object({
+  variant:z.object({model:variantText,color:variantText,size:variantText,finish:variantText,
+    gtin:z.string().regex(/^(?:\d{8}|\d{12,14})$/).nullable()}).strict(),
+  regularCents:price,pixCents:price,promotion:z.boolean(),variantSelectionUnclear:z.boolean(),
+  stars:z.number().min(0).max(5).nullable(),reviews:z.number().int().min(0).max(100000000).nullable()
+}).strict();
 const detail=z.object({
   url, title:z.string().max(500), brand:z.string().trim().min(1).max(100).nullable(),
   description:z.string().max(4500).nullable(),
@@ -32,7 +41,7 @@ const detail=z.object({
   photos:z.number().int().min(1).max(100).nullable(), clip:z.literal('observed').nullable(),
   fields:z.array(z.string().max(50)).max(12), photoHints:z.array(z.string().max(50)).max(8),
   seller:z.string().max(180).nullable(),
-  soldBadge:z.string().max(100).nullable()
+  soldBadge:z.string().max(100).nullable(), offer:offer.optional()
 }).strict();
 const result=z.object({
   observed:z.number().int().min(0).max(20),
@@ -64,8 +73,11 @@ export function runCockpitBenchmark(db:LocalDatabase,userId:string,input:unknown
   }
   if(i.action==='latest'){
     const j=db.row<Job>('SELECT * FROM cockpit_benchmark_jobs WHERE requested_by=? ORDER BY rowid DESC LIMIT 1',userId);
-    return j?{id:j.id,product:j.product,brand:j.brand,ownUrl:j.own_url,status:j.status,createdAt:j.created_at,
-      result:j.result_json?JSON.parse(j.result_json):null,error:j.error}:null;
+    if(!j)return null;
+    const stored=j.result_json?JSON.parse(j.result_json):null;
+    const report=stored?.report??null;
+    const result=stored?{observed:stored.observed,brandMismatch:stored.brandMismatch,brandUnverified:stored.brandUnverified,candidates:stored.candidates,own:stored.own}:null;
+    return {id:j.id,product:j.product,brand:j.brand,ownUrl:j.own_url,status:j.status,createdAt:j.created_at,result,report,error:j.error};
   }
   if(i.action==='claim'){
     // Do not automatically rerun collections after an abandoned worker.
@@ -95,6 +107,6 @@ export function runCockpitBenchmark(db:LocalDatabase,userId:string,input:unknown
   }
   const state=i.result?'completed':'failed';
   db.db.prepare('UPDATE cockpit_benchmark_jobs SET status=?,result_json=?,error=?,lease_hash=NULL,lease_until=NULL WHERE id=?')
-    .run(state,i.result?JSON.stringify(i.result):null,i.error??null,j.id);
+    .run(state,i.result?JSON.stringify({...i.result,report:buildCockpitReport({product:j.product,brand:j.brand,ownUrl:j.own_url},i.result,now)}):null,i.error??null,j.id);
   return {status:state};
 }
