@@ -6405,9 +6405,10 @@ export class LocalService {
           const learned=db.row<{id:string;uses:number;success_rate:number|null}>('SELECT id,uses,success_rate FROM validated_playbooks WHERE account_id=? AND agent_key=? AND action_key=? AND observation_status=?',listing.account_id,rec.agentKey,actionKey,'OBSERVED_PATTERN');
           if(!forDirector&&learned&&learned.uses>=3&&learned.success_rate!==null&&learned.success_rate>=0.75){rec.evidence.push({label:'Playbook observacional desta loja',value:JSON.stringify({id:learned.id,attempts:learned.uses,successRate:learned.success_rate}),sourceClass:'F_USER_INPUT'});rec.facts.push('Há resultados registrados para a mesma estratégia nesta loja; isso não demonstra causalidade nem autoriza execução automática.');}
 if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...e,sourceClass:String(profit!.source_class??'F_USER_INPUT')}));}rec.impactRange=null;}
-        const summary = synthesize(recs, ctx);
+        const summary = synthesize(recs, ctx, {
+          deferAction: rec => observed.get(learningActionKey(rec.agentKey,rec.actionProposed))?.status === 'CAUTION',
+        });
         if(learning.status==='LIMIT_EXCEEDED')summary.notes.push('Aprendizado observacional não aplicado: excesso de registros na janela; reduza o período.');
-        if(summary.finalAction&&observed.get(learningActionKey(summary.finalAction.agentKey,summary.finalAction.actionProposed))?.status==='CAUTION'){summary.finalAction=null;summary.notes.push('Ação final suspensa para revisão humana por histórico observacional desfavorável.');}
         for (const key of available) {
           const runId=runIds.get(key)!;
           db.db.prepare('INSERT INTO agent_runs (id,agent_key,account_id,started_at,finished_at,status,trigger) VALUES (?,?,?,?,?,?,?)')
