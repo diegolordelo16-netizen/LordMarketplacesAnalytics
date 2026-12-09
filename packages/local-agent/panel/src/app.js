@@ -1067,7 +1067,7 @@ async function viewObservedLearning(){
  return card('Aprendizado observacional por loja','<p>Resultados informados e medidos; não demonstram causalidade nem autorizam alterações. Quando habilitado, o Director suspende a sugestão final se houver histórico desfavorável suficiente da mesma ação.</p><div id="learning-editor" data-account="'+esc(accountId)+'" data-revision="'+esc(config.revision||'')+'"><label><input id="learning-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar aprendizado observacional</label><div class="form-grid">'+LEARNING_FIELDS.map(([k,t])=>'<label>'+esc(t)+'<input type="number" id="learning-'+k+'" value="'+esc(p[k])+'"></label>').join('')+'</div>'+LEARNING_SOURCES.map(s=>'<label><input type="checkbox" data-learning-source="'+s+'" '+(p.sources.includes(s)?'checked':'')+'> '+esc(s)+'</label>').join('')+'<button class="btn" data-act="learning-save">Salvar política</button></div><p>Estado: '+esc(report.status)+' · Grupos: '+num(report.totalGroups)+' · Observações excluídas: '+num(report.excluded)+'</p>'+table(['Agente','Estratégia','Observações','Positivas','Desfavoráveis','% observado','Classificação'],report.groups.map(g=>'<tr><td>'+esc(g.agentKey)+'</td><td>'+esc(g.action)+'</td><td>'+num(g.observations)+'</td><td>'+num(g.successes)+'</td><td>'+num(g.failures)+'</td><td>'+num(g.observedSuccessPct,1)+'%</td><td>'+esc(g.status)+'</td></tr>'),'Sem observações elegíveis.')+'<p class="muted small">Até 100 grupos exibidos. Último feedback por recomendação; amostras não somadas. Taxa observada não é probabilidade de sucesso.</p>');
 }
 function applyAgentActionPermissions(host) {
-  const actions={'director-observe':'director.learning.observe','director-save':'director.policy.set','director-create':'director.plan.create','director-step':'director.plan.step','director-detail':'director.plan.get','director-cancel':'director.plan.cancel','agent-run':'analysis.run','agent-all':'analysis.run','analysis-run':'analysis.run','debate':'agent.workspace.ask','agent-feedback':'agent.feedback','opportunity-classify':'agent.opportunity.classify','agent-feedback-implemented':'agent.feedback','lord-rollback-preview':'task.rollbackPlan','lord-competitor-add':'competitor.upsert','lord-competitor-history':'competitor.timeline','task-add':'task.create','task-create-filtered':'task.createByFilter','task-run':'task.runNow','task-approve-publish':'task.approvePublish','task-rollback':'task.rollbackPrepare','task-recover-draft':'task.recoverDraft','task-pause':'task.pause','task-resume':'task.resume','task-skip':'task.skipItem','task-cancel':'task.cancel'};
+  const actions={'autonomous-profile':'autonomous.update','autonomous-reset':'autonomous.update','autonomous-create':'autonomous.update','autonomous-stop':'autonomous.update','director-observe':'director.learning.observe','director-save':'director.policy.set','director-create':'director.plan.create','director-step':'director.plan.step','director-detail':'director.plan.get','director-cancel':'director.plan.cancel','agent-run':'analysis.run','agent-all':'analysis.run','analysis-run':'analysis.run','debate':'agent.workspace.ask','agent-feedback':'agent.feedback','opportunity-classify':'agent.opportunity.classify','agent-feedback-implemented':'agent.feedback','lord-rollback-preview':'task.rollbackPlan','lord-competitor-add':'competitor.upsert','lord-competitor-history':'competitor.timeline','task-add':'task.create','task-create-filtered':'task.createByFilter','task-run':'task.runNow','task-approve-publish':'task.approvePublish','task-rollback':'task.rollbackPrepare','task-recover-draft':'task.recoverDraft','task-pause':'task.pause','task-resume':'task.resume','task-skip':'task.skipItem','task-cancel':'task.cancel'};
   for(const button of host.querySelectorAll('[data-act]')){
     const method=actions[button.dataset.act];
     if(!method||!Array.isArray(state.allowedMethods)||state.allowedMethods.includes(method))continue;
@@ -1126,6 +1126,27 @@ function directorAccount(){
  return accountId;
 }
 
+function autonomousMarkup(data,director){
+ if(!data||!director)return '';
+ const p=data.profile.preferences,cfg=director.policy,ready=cfg.enabled&&cfg.automatic&&!cfg.collectEvidence&&!cfg.officialApiEvidence&&director.revision;
+ return card('Jarvis 5.0 — missões locais',`
+ <p class="muted small">Experimental. Somente recomendações locais; as preferências não alteram permissões nem ativam voz. Até dois planos avançam por ciclo, sem paralelismo de CPU.</p>
+ <div id="autonomous-config" data-account="${esc(state.accountId)}" data-revision="${esc(data.profile.revision||'')}" data-policy="${esc(director.revision||'')}">
+ <div class="form-grid"><label>Identidade<input id="autonomous-name" maxlength="40" value="${esc(p.name)}"></label><label>Estilo<select id="autonomous-tone">${['DIRECT','DETAILED','EXECUTIVE'].map(x=>'<option '+(p.tone===x?'selected':'')+'>'+x+'</option>').join('')}</select></label><label>Foco preferido<select id="autonomous-focus">${['PROFIT','STOCK','CONVERSION','GROWTH'].map(x=>'<option '+(p.focus===x?'selected':'')+'>'+x+'</option>').join('')}</select></label></div>
+ <button class="btn" data-act="autonomous-profile">Salvar preferências</button> <button class="btn" data-act="autonomous-reset" ${data.profile.revision?'':'disabled'}>Restaurar padrão</button>
+ <h3>Missão recorrente</h3>
+ <p class="muted small">${ready?'Director automático local autorizado.':'Ative o Director automático e desative coleta externa e API oficial nesta política antes de criar a missão.'}</p>
+ <div class="form-grid"><label>Nome da missão<input id="autonomous-title" maxlength="160"></label><label>IDs internos (até 20)<input id="autonomous-listings"></label><label>Janela (dias)<input type="number" id="autonomous-days" min="1" max="365" value="30"></label><label>Intervalo (minutos)<input type="number" id="autonomous-cadence" min="60" max="43200" value="1440"></label></div>
+ <button class="btn" data-act="autonomous-create" ${ready?'':'disabled'}>Autorizar missão recorrente</button>
+ </div>
+ ${table(['Missão','Situação','Último ciclo / próxima data','Planos e etapas','Controle'],data.missions.map(m=>'<tr><td>'+esc(m.title)+'</td><td>'+esc(m.status)+(m.pauseReason?' · '+esc(m.pauseReason):'')+'</td><td>'+esc(m.lastSlot||'—')+' / '+esc(m.nextAt||'—')+'</td><td>'+m.plans.map(p=>esc(p.planId.slice(0,8))+' · '+esc(p.status)+' · '+num(p.completed)+'/'+num(p.steps)).join('<br>')+'</td><td><button class="btn tiny" data-act="autonomous-stop" data-id="'+esc(m.id)+'" '+(!m.enabled&&!m.plans.some(p=>p.status==='PENDING')?'disabled':'')+'>Encerrar</button></td></tr>'),'Nenhuma missão pessoal.')}
+ <p class="muted small">Etapa concluída significa análise executada, não evidência comercial verificada. Atualize a tela para consultar o progresso.</p>`);
+}
+function autonomousAccount(){
+ const host=$('#autonomous-config');
+ if(!host||host.dataset.account!==state.accountId)throw Error('Loja mudou; recarregue.');
+ return host;
+}
 async function viewAgents() {
   const failures=[];
   const read=(name,promise)=>promise.catch(error=>{failures.push(name+': '+error.message);return null;});
@@ -1149,7 +1170,8 @@ async function viewAgents() {
   ]);
   const director=state.accountId&&allowed('director.policy.get')?await read('Política Director',api('director.policy.get',{accountId:state.accountId})):null;
   const plans=state.accountId&&allowed('director.plan.list')?await read('Planos Director',api('director.plan.list',{accountId:state.accountId})):null;
-  const directorCard=directorMarkup(director,plans,allowed);
+  const autonomous=state.accountId&&allowed('autonomous.status')?await read('Jarvis Autônomo',api('autonomous.status',{accountId:state.accountId})):null;
+  const directorCard=directorMarkup(director,plans,allowed)+autonomousMarkup(autonomous,director);
   const aiOperations=card('Operação e disponibilidade da IA',`
     <div class="lord-ai-summary"><div class="kpi"><span class="l">Tarefas em execução</span><span class="v">${Array.isArray(queue)?num(queue.find(row=>row.status==='RUNNING')?.total??0):'—'}</span></div><div class="kpi"><span class="l">Tarefas pausadas</span><span class="v">${Array.isArray(queue)?num(queue.find(row=>row.status==='PAUSED')?.total??0):'—'}</span></div><div class="kpi"><span class="l">Rotas observadas</span><span class="v">${Array.isArray(navigation?.routes)?num(navigation.routes.length):'—'}</span></div></div>
     <p class="muted small">A fila é operacional, não um contador de execuções de IA. A disponibilidade do provedor reflete o último resultado conhecido, não uma sondagem ao vivo.</p>
@@ -4051,6 +4073,31 @@ const ACTIONS = {
     renderView();
   },
 
+  'autonomous-profile':async()=>{
+    const host=autonomousAccount();
+    await run(()=>api('autonomous.update',{action:'PROFILE',accountId:host.dataset.account,expectedRevision:host.dataset.revision||null,preferences:{name:$('#autonomous-name').value,tone:$('#autonomous-tone').value,focus:$('#autonomous-focus').value},confirmed:true}),'Preferências salvas.');
+    renderView();
+  },
+  'autonomous-reset':async()=>{
+    const host=autonomousAccount();
+    if(!confirm('Restaurar preferências padrão?'))return;
+    await run(()=>api('autonomous.update',{action:'RESET_PROFILE',accountId:host.dataset.account,expectedRevision:host.dataset.revision,confirmed:true}),'Preferências restauradas.');
+    renderView();
+  },
+  'autonomous-create':async()=>{
+    const host=autonomousAccount(),title=$('#autonomous-title').value,listingIds=$('#autonomous-listings').value.split(',').map(x=>x.trim()).filter(Boolean),days=Number($('#autonomous-days').value),cadenceMinutes=Number($('#autonomous-cadence').value);
+    if(!confirm('Autorizar análises locais recorrentes nesta loja até você encerrar a missão? Nenhuma publicação será realizada.'))return;
+    const signature=JSON.stringify([title,listingIds,days,cadenceMinutes,host.dataset.policy]);
+    if(host.dataset.missionSignature!==signature){host.dataset.missionSignature=signature;host.dataset.missionId=crypto.randomUUID();host.dataset.missionStart=new Date().toISOString();}
+    await run(()=>api('autonomous.update',{action:'CREATE',accountId:host.dataset.account,mission:{missionId:host.dataset.missionId,title,listingIds,days,cadenceMinutes,startsAt:host.dataset.missionStart,expectedRevision:host.dataset.policy},confirmed:true}),'Missão registrada.');
+    renderView();
+  },
+  'autonomous-stop':async d=>{
+    const host=autonomousAccount();
+    if(!confirm('Encerrar a missão e cancelar seus planos locais pendentes?'))return;
+    await run(()=>api('autonomous.update',{action:'STOP',accountId:host.dataset.account,missionId:d.id,confirmed:true}),'Missão encerrada.');
+    renderView();
+  },
   'director-save': async()=>{
     const accountId=directorAccount(),expectedRevision=$('#director-config').dataset.revision||null;
     const objectives=[...document.querySelectorAll('[data-director-goal]:checked')].map(el=>({goal:el.dataset.directorGoal,weight:Number(document.querySelector('[data-director-weight="'+el.dataset.directorGoal+'"]').value)}));

@@ -5511,3 +5511,35 @@ describe('IPC closure — local vision boundary',()=>{
     }finally{worker.mockRestore();omni.mockRestore();available.mockRestore();}
   });
 });
+
+describe('Jarvis autonomous persistent local missions',()=>{
+ it('persists scoped preferences and dispatches once across restart; stop preserves receipts',async()=>{
+  const accountId='jarvis-local',listingId='jarvis-listing',at=new Date().toISOString();
+  seedImportAccount(accountId);seedImportAccount('jarvis-other');
+  db.db.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(listingId,accountId,'mercado_livre','MLB1234567','Fixture','ACTIVE',at,at);
+  const config=await call('director.policy.set',{accountId,expectedRevision:null,policy:{enabled:true,automatic:true,objectives:[{goal:'PROFIT',weight:80}],maxSpecialists:1},confirmed:true});
+  expect(config.ok).toBe(true);const revision=(config.result as {revision:string}).revision;
+  expect((await call('autonomous.status',{accountId},false)).ok).toBe(false);
+  expect((await call('autonomous.status',{accountId})).result).toMatchObject({profile:{revision:null},missions:[]});
+  const prefs={name:'Jarvis Lord',tone:'DIRECT',focus:'PROFIT'};
+  const save=await call('autonomous.update',{action:'PROFILE',accountId,expectedRevision:null,preferences:prefs,confirmed:true});expect(save.ok,JSON.stringify(save.error)).toBe(true);
+  expect((await call('autonomous.status',{accountId:'jarvis-other'})).result).toMatchObject({profile:{revision:null},missions:[]});
+  expect((await call('autonomous.update',{action:'PROFILE',accountId,expectedRevision:null,preferences:prefs,confirmed:true})).ok).toBe(false);
+  const mission={missionId:'12345678-1234-4234-8234-123456789012',title:'Lucro diário',listingIds:[listingId],days:30,cadenceMinutes:60,startsAt:at,expectedRevision:revision};
+  const request={action:'CREATE',accountId,mission,confirmed:true};
+  expect((await call('autonomous.update',request)).ok).toBe(true);
+  expect((await call('autonomous.update',request)).ok).toBe(true);
+  expect((await call('autonomous.update',{...request,mission:{...mission,listingIds:['unknown']}})).ok).toBe(false);
+  db.close();db=new LocalDatabase({file:join(dir,'test.db')});db.migrate();service=build();
+  expect((await call('autonomous.status',{accountId})).result).toMatchObject({profile:{preferences:prefs},missions:[{enabled:true,title:mission.title}]});
+  await service.processScheduledWork();await service.processScheduledWork();
+  expect(db.row<{n:number}>('SELECT COUNT(*) n FROM autonomous_mission_batches')?.n).toBe(1);
+  expect(db.row('SELECT status FROM director_plans WHERE account_id=?',accountId)).toMatchObject({status:'COMPLETED'});
+  expect((await call('autonomous.status',{accountId})).result).toMatchObject({missions:[{plans:[{status:'COMPLETED',steps:1,completed:1}]}]});
+  expect((await call('autonomous.update',{action:'STOP',accountId,missionId:mission.missionId,confirmed:true})).ok).toBe(true);
+  await service.processScheduledWork();
+  expect((await call('autonomous.status',{accountId})).result).toMatchObject({missions:[{enabled:false,status:'STOPPED',plans:[{status:'COMPLETED'}]}]});
+  const profileRevision=(save.result as {profile:{revision:string}}).profile.revision;
+  expect((await call('autonomous.update',{action:'RESET_PROFILE',accountId,expectedRevision:profileRevision,confirmed:true})).ok).toBe(true);
+ });
+});

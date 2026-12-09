@@ -1,3 +1,4 @@
+import {autonomousStatus,autonomousUpdate,autonomousUpdateSchema,dueAutonomousMissions,dispatchAutonomousMission,pauseAutonomousMission} from './ai/autonomous-store';
 import { captureIdentity } from './capture/receipt';
 import {directorScopeSchema,directorSetSchema,directorCreateSchema,directorPlanSchema,directorStepSchema,getDirectorPolicy,readDirectorPolicy,setDirectorPolicy,createDirectorPlan,listDirectorPlans,getDirectorPlan,executeDirectorStep,cancelDirectorPlan,directorDue,pauseDirectorDue} from './ai/director-plans';
 /**
@@ -148,6 +149,8 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'director.collection.claim': 'execute_task',
   'director.collection.receipt': 'execute_task',
   'director.collection.finish': 'execute_task',
+  'autonomous.status': 'view_reports',
+  'autonomous.update': 'use_gemini_workspace',
   'director.policy.get': 'view_reports',
   'director.policy.set': 'use_gemini_workspace',
   'director.plan.create': 'use_gemini_workspace',
@@ -876,6 +879,19 @@ export class LocalService {
         syncs += 1;
       }
       if(!this.readEmergency().paused){
+        for(const mission of dueAutonomousMissions(db)){
+          if(this.readEmergency().paused)break;
+          try{
+            const owner=db.row<{role:AccessRole}>('SELECT role FROM users WHERE id=? AND is_active=1',mission.user_id);
+            if(!owner||!scheduleOwnerAllowed(mission.user_id,'use_gemini_workspace')){
+              pauseAutonomousMission(db,mission.id,'OWNER_REVOKED');continue;
+            }
+            dispatchAutonomousMission(db,{userId:mission.user_id,role:owner.role,technicalExecutor:'local_scheduler',correlationId:randomUUID()},mission.account_id,mission.id);
+          }catch{
+            try{pauseAutonomousMission(db,mission.id,'POLICY_OR_DISPATCH_FAILED');}catch{errors.push('Jarvis: pausa sem confirmação de auditoria');}
+            errors.push('Jarvis: missão suspensa; revise a política e os anúncios');
+          }
+        }
         for(const due of directorDue(db)){
           if(this.readEmergency().paused)break;
           try{
@@ -6441,6 +6457,12 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
       if(!auth||auth.technicalExecutor)throw Error('sessão de usuário necessária');
       return auth;
     };
+    this.register('autonomous.status',(payload,auth)=>autonomousStatus(db,directorActor(auth),directorScopeSchema.parse(payload).accountId));
+    this.register('autonomous.update',(payload,auth)=>{
+      const actor=directorActor(auth),i=autonomousUpdateSchema.parse(payload);
+      if(i.action==='CREATE'&&this.readEmergency().paused)throw Error('parada de emergência ativa');
+      return autonomousUpdate(db,actor,i);
+    });
     this.register('director.policy.get',(payload,auth)=>getDirectorPolicy(db,directorActor(auth),directorScopeSchema.parse(payload).accountId));
     this.register('director.policy.set',(payload,auth)=>{const actor=directorActor(auth),i=directorSetSchema.parse(payload);if(i.policy.officialApiEvidence&&!this.permitted(actor,'manage_connectors'))throw Error('permissão de conectores necessária para leitura oficial');return setDirectorPolicy(db,actor,i);});
     this.register('director.plan.create',(payload,auth)=>createDirectorPlan(db,directorActor(auth),directorCreateSchema.parse(payload)));
