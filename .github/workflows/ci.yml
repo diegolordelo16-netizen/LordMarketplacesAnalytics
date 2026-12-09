@@ -71,7 +71,7 @@ jobs:
   browser-ui:
     name: Chromium UI and SQLite end-to-end
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -90,7 +90,12 @@ jobs:
           LORD_PLAYWRIGHT_MODULE="$RUNNER_TEMP/lord-browser/node_modules/playwright/index.mjs" node scripts/ui-browser-e2e.mjs
           LORD_PLAYWRIGHT_MODULE="$RUNNER_TEMP/lord-browser/node_modules/playwright/index.mjs" node scripts/extension-browser-e2e.mjs
       - name: Director real browser collection on isolated synthetic seller
-        if: (github.head_ref == 'pilot/cockpit-director-compat' || github.ref_name == 'pilot/cockpit-director-compat' || github.head_ref == 'validation/4.2.3-release-candidate' || github.ref_name == 'validation/4.2.3-release-candidate')
+        if: (github.head_ref == 'pilot/cockpit-director-compat' || github.ref_name == 'pilot/cockpit-director-compat' || github.head_ref == 'validation/4.2.3-release-candidate' || github.ref_name == 'validation/4.2.3-release-candidate' || github.head_ref == 'feature/5.0-autonomous-intelligence' || github.ref_name == 'feature/5.0-autonomous-intelligence' || startsWith(github.head_ref, 'validation/5.0-') || startsWith(github.ref_name, 'validation/5.0-'))
+        run: LORD_PLAYWRIGHT_MODULE="$RUNNER_TEMP/lord-browser/node_modules/playwright/index.mjs" node scripts/director-browser-pilot-e2e.mjs
+      - name: Jarvis 5.0 recurring mission through actual extension and SQLite restart
+        if: (github.head_ref == 'feature/5.0-autonomous-intelligence' || github.ref_name == 'feature/5.0-autonomous-intelligence' || startsWith(github.head_ref, 'validation/5.0-') || startsWith(github.ref_name, 'validation/5.0-'))
+        env:
+          LORD_AUTONOMOUS_BROWSER_TEST: '1'
         run: LORD_PLAYWRIGHT_MODULE="$RUNNER_TEMP/lord-browser/node_modules/playwright/index.mjs" node scripts/director-browser-pilot-e2e.mjs
       - uses: actions/upload-artifact@v4
         if: always()
@@ -166,7 +171,7 @@ jobs:
         if: (github.head_ref == 'pilot/cockpit-director-compat' || github.ref_name == 'pilot/cockpit-director-compat')
         run: choco install innosetup --no-progress -y
       - name: Install isolated Chromium for installed cockpit validation
-        if: (github.head_ref == 'pilot/cockpit-director-compat' || github.ref_name == 'pilot/cockpit-director-compat' || github.head_ref == 'validation/4.2.3-release-candidate' || github.ref_name == 'validation/4.2.3-release-candidate')
+        if: (github.head_ref == 'pilot/cockpit-director-compat' || github.ref_name == 'pilot/cockpit-director-compat' || github.head_ref == 'validation/4.2.3-release-candidate' || github.ref_name == 'validation/4.2.3-release-candidate' || github.head_ref == 'feature/5.0-autonomous-intelligence' || github.ref_name == 'feature/5.0-autonomous-intelligence' || startsWith(github.head_ref, 'validation/5.0-') || startsWith(github.ref_name, 'validation/5.0-'))
         shell: pwsh
         run: |
           npm install --prefix "$env:RUNNER_TEMP/lord-qwen-browser" --no-save --no-package-lock playwright@1.56.1
@@ -230,13 +235,13 @@ jobs:
           path: installer/output/MarketplaceIntelligence-Setup.exe
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
-        if: always() && (github.head_ref == 'validation/4.2.3-release-candidate' || github.ref_name == 'validation/4.2.3-release-candidate')
+        if: always() && (github.head_ref == 'validation/4.2.3-release-candidate' || github.ref_name == 'validation/4.2.3-release-candidate' || github.head_ref == 'feature/5.0-autonomous-intelligence' || github.ref_name == 'feature/5.0-autonomous-intelligence' || startsWith(github.head_ref, 'validation/5.0-') || startsWith(github.ref_name, 'validation/5.0-'))
         with:
           name: Lord-installed-cockpit-release-evidence
           path: cockpit-windows-evidence/
           if-no-files-found: warn
       - name: Real Windows model download via dashboard
-        if: (github.head_ref == 'pilot/cockpit-director-compat' || github.ref_name == 'pilot/cockpit-director-compat' || github.head_ref == 'validation/4.2.3-release-candidate' || github.ref_name == 'validation/4.2.3-release-candidate')
+        if: (github.head_ref == 'pilot/cockpit-director-compat' || github.ref_name == 'pilot/cockpit-director-compat' || github.head_ref == 'validation/4.2.3-release-candidate' || github.ref_name == 'validation/4.2.3-release-candidate' || github.head_ref == 'feature/5.0-autonomous-intelligence' || github.ref_name == 'feature/5.0-autonomous-intelligence' || startsWith(github.head_ref, 'validation/5.0-') || startsWith(github.ref_name, 'validation/5.0-'))
         shell: pwsh
         run: |
           npm install --prefix "$env:RUNNER_TEMP/lord-qwen-browser" --no-save --no-package-lock playwright@1.56.1
@@ -250,7 +255,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "LORD_QWEN_DATA_DIR=$env:LORD_QWEN_DATA_DIR" >> $env:GITHUB_ENV
       - name: Real Director selective Qwen benchmark on synthetic PT-BR screens
-        if: (github.head_ref == 'pilot/cockpit-director-compat' || github.ref_name == 'pilot/cockpit-director-compat' || github.head_ref == 'validation/4.2.3-release-candidate' || github.ref_name == 'validation/4.2.3-release-candidate')
+        if: (github.head_ref == 'pilot/cockpit-director-compat' || github.ref_name == 'pilot/cockpit-director-compat' || github.head_ref == 'validation/4.2.3-release-candidate' || github.ref_name == 'validation/4.2.3-release-candidate' || github.head_ref == 'feature/5.0-autonomous-intelligence' || github.ref_name == 'feature/5.0-autonomous-intelligence' || startsWith(github.head_ref, 'validation/5.0-') || startsWith(github.ref_name, 'validation/5.0-'))
         shell: pwsh
         run: |
           python -m pip install psutil==7.0.0
@@ -258,7 +263,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/director-qwen-benchmark.py
       - uses: actions/upload-artifact@v4
-        if: always() && (github.head_ref == 'pilot/cockpit-director-compat' || github.ref_name == 'pilot/cockpit-director-compat' || github.head_ref == 'validation/4.2.3-release-candidate' || github.ref_name == 'validation/4.2.3-release-candidate')
+        if: always() && (github.head_ref == 'pilot/cockpit-director-compat' || github.ref_name == 'pilot/cockpit-director-compat' || github.head_ref == 'validation/4.2.3-release-candidate' || github.ref_name == 'validation/4.2.3-release-candidate' || github.head_ref == 'feature/5.0-autonomous-intelligence' || github.ref_name == 'feature/5.0-autonomous-intelligence' || startsWith(github.head_ref, 'validation/5.0-') || startsWith(github.ref_name, 'validation/5.0-'))
         with:
           name: Lord-Director-Qwen-pilot-measured-benchmark
           path: director-qwen-results.json

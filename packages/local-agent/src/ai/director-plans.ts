@@ -125,6 +125,7 @@ export function directorDue(db:LocalDatabase,now=stamp()){
  FROM director_plans p JOIN director_plan_steps s ON s.plan_id=p.id
  WHERE p.status='PENDING' AND p.automatic=1 AND p.pause_reason IS NULL AND p.next_at<=?
  AND NOT EXISTS(SELECT 1 FROM autonomous_mission_batches b JOIN autonomous_missions m ON m.id=b.mission_id WHERE b.plan_id=p.id AND (m.enabled=0 OR m.pause_reason IS NOT NULL OR m.user_id<>p.user_id OR m.account_id<>p.account_id))
+ AND NOT EXISTS(SELECT 1 FROM autonomous_mission_batches b JOIN autonomous_mission_batches sibling ON sibling.mission_id=b.mission_id AND sibling.slot=b.slot JOIN director_plans q ON q.id=sibling.plan_id WHERE b.plan_id=p.id AND (q.pause_reason IS NOT NULL OR q.status='CANCELLED' OR EXISTS(SELECT 1 FROM director_collections c WHERE c.plan_id=q.id AND c.status='REVIEW')))
  AND s.status='PENDING' AND (s.depends_on IS NULL OR EXISTS(SELECT 1 FROM director_plan_steps q WHERE q.id=s.depends_on AND q.plan_id=p.id AND q.status='COMPLETED'))
  ORDER BY p.next_at,p.id,s.position LIMIT 2`,now);
 }

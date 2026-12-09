@@ -5604,9 +5604,16 @@ describe('Jarvis optional read-only browser mission and custom skills',()=>{
   expect((await call('autonomous.status',{accountId})).result).toMatchObject({usage:{advisorAttempts:1,advisorToday:1,advisorInconclusive:1,advisorElapsedMs:42,advisorDailyLimit:5,externalAiAllowed:false}});
   const {missionAdvisorGate}=await import('../src/ai/autonomous-model-budget');
   expect(missionAdvisorGate(db,jobId,owner,accountId,auditFixture.layoutHash,revision)).toBe('ELIGIBLE');
+  // Expired claimed collection must pause on the next scheduler pass, not
+  // after the next recurrence. This fixture changes only the clock in SQLite.
+  db.db.prepare("UPDATE director_collections SET claimed_at=? WHERE id=?").run(new Date(Date.now()-31*60000).toISOString(),jobId);
+  db.db.prepare("UPDATE autonomous_missions SET next_at=? WHERE id=?").run(new Date(Date.now()+12*3600000).toISOString(),mission.missionId);
+  await service.processScheduledWork();
+  expect((await call('autonomous.status',{accountId})).result).toMatchObject({missions:[{enabled:false,status:'PAUSED',pauseReason:'PLAN_REVIEW',collections:[{status:'REVIEW',reason:'MISSION_COLLECTION_TIMEOUT'}]}],lessons:[{reason:'PLAN_REVIEW',count:1,automaticRetry:false}]});
+
 
   expect((await call('autonomous.update',{action:'STOP',accountId,missionId:mission.missionId,confirmed:true})).ok).toBe(true);
-  expect((await call('autonomous.status',{accountId})).result).toMatchObject({missions:[{enabled:false,collections:[{status:'REVIEW',reason:'MISSION_STOPPED_OR_PAUSED'}]}]});
+  expect((await call('autonomous.status',{accountId})).result).toMatchObject({missions:[{enabled:false,collections:[{status:'REVIEW',reason:'MISSION_COLLECTION_TIMEOUT'}]}]});
   expect((await call('director.collection.claim',{})).result).toEqual({job:null});
  });
  it('persists a scoped reusable skill and automatically retrieves related context for its mission',async()=>{

@@ -166,8 +166,24 @@ try{
  log('local-synthesis-unavailable');
  await page.evaluate(()=>{window.__voiceFixture.localVoice=false;});await page.getByRole('button',{name:'Ouvir briefing',exact:true}).click();await page.getByText('Nenhuma voz local em português do Brasil disponível.',{exact:false}).waitFor();
  assert.ok(await page.locator('.lord-voice-transcript').isVisible());assert.deepEqual(errors,[]);
+ log('autonomous-voice-installed-module');
+ const autonomousVoice=await page.evaluate(async()=>{
+  const voice=await import('/autonomous-voice.js');
+  const fixture=window.__voiceFixture;
+  fixture.availability='available';fixture.deny=false;
+  const starts=fixture.starts,aborts=fixture.aborts;
+  const pending=voice.listenLocalCommand(window.SpeechRecognition);
+  for(let i=0;i<50&&fixture.starts===starts;i++)await new Promise(r=>setTimeout(r,20));
+  if(fixture.starts!==starts+1)throw Error('local recognition did not start');
+  fixture.active.onresult({results:[[{transcript:'Jarvis, oportunidades'}]]});
+  const result=await pending;
+  fixture.availability='unavailable';
+  const unavailable=await voice.listenLocalCommand(window.SpeechRecognition);
+  return {result,intent:voice.classifyAutonomousCommand(result),unsafe:voice.classifyAutonomousCommand('alterar preços e publicar'),unavailable,starts:fixture.starts-starts,aborted:fixture.aborts>aborts,options:fixture.options};
+ });
+ assert.equal(autonomousVoice.intent,'OPPORTUNITIES');assert.equal(autonomousVoice.unsafe,null);assert.equal(autonomousVoice.unavailable,null);assert.equal(autonomousVoice.starts,1);assert.equal(autonomousVoice.aborted,true);assert.deepEqual(autonomousVoice.options,{langs:['pt-BR'],processLocally:true});
  log('capture-success-evidence');await page.screenshot({path:join(output,'installed-cockpit.png'),fullPage:true,timeout:10000});
- const report={installedWindows:true,actualChromium:true,cockpit:true,searchAndShortcuts:true,modules:57,voiceEvents:'simulated-Web-Speech-API',realMicrophoneTested:false,nativeVoiceAvailabilityConfirmed:actualEnvironment.probeOutcome==='observed'&&actualEnvironment.recognitionProbe==='observed'&&actualEnvironment.localAvailability==='available',actualEnvironment,briefingPtBR:true,openStock:true,refreshPanel:true,deniedMicrophoneFallback:true,missingLanguagePackageFallback:true,typedCommands:true,missingLocalSynthesisFallback:true,unsafeCommandRejected:true};
+ const report={installedWindows:true,actualChromium:true,cockpit:true,searchAndShortcuts:true,modules:57,voiceEvents:'simulated-Web-Speech-API',realMicrophoneTested:false,autonomousVoice,nativeVoiceAvailabilityConfirmed:actualEnvironment.probeOutcome==='observed'&&actualEnvironment.recognitionProbe==='observed'&&actualEnvironment.localAvailability==='available',actualEnvironment,briefingPtBR:true,openStock:true,refreshPanel:true,deniedMicrophoneFallback:true,missingLanguagePackageFallback:true,typedCommands:true,missingLocalSynthesisFallback:true,unsafeCommandRejected:true};
  writeFileSync(join(output,'installed-cockpit-voice.json'),JSON.stringify(report,null,2));console.log('INSTALLED_COCKPIT_VOICE_EVIDENCE '+JSON.stringify(report));
 }catch(error){
  const failedPhase=phase;

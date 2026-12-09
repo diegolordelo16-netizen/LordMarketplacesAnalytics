@@ -1,3 +1,4 @@
+import {rankMissionReview} from './ai/autonomous-review';
 import {missionAdvisorGate} from './ai/autonomous-model-budget';
 import {runParallelSpecialists} from './ai/parallel-specialists';
 import {autonomousStatus,autonomousUpdate,autonomousUpdateSchema,dueAutonomousMissions,dispatchAutonomousMission,pauseAutonomousMission,missionBrowserRequested,missionDecisionContext} from './ai/autonomous-store';
@@ -6436,6 +6437,7 @@ export class LocalService {
           if(!forDirector&&learned&&learned.uses>=3&&learned.success_rate!==null&&learned.success_rate>=0.75){rec.evidence.push({label:'Playbook observacional desta loja',value:JSON.stringify({id:learned.id,attempts:learned.uses,successRate:learned.success_rate}),sourceClass:'F_USER_INPUT'});rec.facts.push('Há resultados registrados para a mesma estratégia nesta loja; isso não demonstra causalidade nem autoriza execução automática.');}
 if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...e,sourceClass:String(profit!.source_class??'F_USER_INPUT')}));}rec.impactRange=null;}
         const summary = synthesize(recs, ctx);
+        if(missionContext){summary.recommendations=rankMissionReview(summary.recommendations,missionContext.focus,r=>observed.get(learningActionKey(r.agentKey,r.actionProposed))?.status);summary.notes.push('Fila de revisão ordenada por proteção financeira, histórico, confiança e foco confirmado. Não altera a autorização ou ação final.');}
         if(missionContext?.requiresConstraintReview){summary.finalAction=null;summary.notes.push('Existe restrição pessoal registrada; revisão humana necessária. O texto não é executado como instrução.');}
         if(learning.status==='LIMIT_EXCEEDED')summary.notes.push('Aprendizado observacional não aplicado: excesso de registros na janela; reduza o período.');
         if(summary.finalAction&&observed.get(learningActionKey(summary.finalAction.agentKey,summary.finalAction.actionProposed))?.status==='CAUTION'){summary.finalAction=null;summary.notes.push('Ação final suspensa para revisão humana por histórico observacional desfavorável.');}

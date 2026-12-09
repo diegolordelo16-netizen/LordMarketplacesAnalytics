@@ -71,11 +71,27 @@ try{
  const policy=await ipc('director.policy.set',{accountId,expectedRevision:null,policy:{enabled:true,automatic:true,collectEvidence:true,objectives:[{goal:'PROFIT',weight:90}],maxSpecialists:1},confirmed:true});
  const vision=await ipc('capture.vision.set',{accountId,origin:sellerOrigin,expectedRevision:null,enabled:true,localQwen:false,confirmed:true});assert.equal(vision.localQwen,undefined);
  await worker.evaluate(async origin=>browserAgentCommand('siteAdd',{origin,confirmed:true}),sellerOrigin);
- const plan=await ipc('director.plan.create',{accountId,expectedRevision:policy.revision,requestId:randomUUID(),listingIds:[listing.id],days:30,automatic:true,confirmed:true});
- const step=await ipc('director.plan.step',{accountId,planId:plan.id,stepId:plan.steps[0].id,confirmed:true});
- assert.equal(step.plan.collections[0].status,'QUEUED',JSON.stringify(step.plan.collections));
- const jobId=step.plan.collections[0].id;
- phase='closed';await seller.close();await panel.bringToFront();
+ const autonomous=process.env.LORD_AUTONOMOUS_BROWSER_TEST==='1';
+ let missionId=null,jobId;
+ if(autonomous){
+  missionId=randomUUID();
+  phase='closed';await seller.close();await panel.bringToFront();
+  await ipc('autonomous.update',{action:'CREATE',accountId,mission:{missionId,title:'Revisar anúncio sintético',listingIds:[listing.id],days:30,cadenceMinutes:60,startsAt:new Date().toISOString(),expectedRevision:policy.revision,browserRead:true},confirmed:true});
+  // The actual packaged service owns its 60-second scheduler. No direct DB
+  // writes, fabricated receipts or manual Director step to advance this mission.
+  for(let i=0;i<160;i++){
+   const row=query(`SELECT c.id,c.status FROM autonomous_mission_batches b JOIN director_collections c ON c.plan_id=b.plan_id WHERE b.mission_id=?`,missionId);
+   if(row){assert.ok(['QUEUED','CLAIMED','RECONCILED'].includes(row.status),JSON.stringify(row));jobId=row.id;break;}
+   await sleep(500);
+  }
+  assert.ok(jobId,'recurring scheduler did not enqueue a real mission collection');
+ }else{
+  const plan=await ipc('director.plan.create',{accountId,expectedRevision:policy.revision,requestId:randomUUID(),listingIds:[listing.id],days:30,automatic:true,confirmed:true});
+  const step=await ipc('director.plan.step',{accountId,planId:plan.id,stepId:plan.steps[0].id,confirmed:true});
+  assert.equal(step.plan.collections[0].status,'QUEUED',JSON.stringify(step.plan.collections));
+  jobId=step.plan.collections[0].id;
+ }
+ if(!autonomous){phase='closed';await seller.close();await panel.bringToFront();}
  let row;
  for(let i=0;i<12;i++){
   await worker.evaluate(()=>directorBrowserTick());await sleep(400);
@@ -108,6 +124,7 @@ try{
   finally{await chrome.tabs.remove(tab.id);}
  },{url,accountId});
  assert.equal(blocked.reason,'LOGIN_OR_CHALLENGE');assert.deepEqual(counts(),before);
- const report={fixture:'synthetic-seller-not-real-account',realChromium:true,fixtureTransport:'loopback-https-pinned-test-certificate',realExtension:true,realServiceRestart:true,realSQLite:true,accountMatches:true,stock:15,receiptReconciled:true,replayed:true,noDuplicates:true,qwenDisabled:true,loginBlocked:true,counts:before};
- writeFileSync(join(output,'director-browser-pilot.json'),JSON.stringify(report,null,2));console.log('DIRECTOR_BROWSER_PILOT '+JSON.stringify(report));
+ if(autonomous){const status=await ipc('autonomous.status',{accountId});assert.equal(status.missions.find(m=>m.id===missionId).collections[0].status,'RECONCILED');await ipc('autonomous.update',{action:'STOP',accountId,missionId,confirmed:true});assert.deepEqual(counts(),before);}
+ const report={autonomousMission:autonomous,fixture:'synthetic-seller-not-real-account',realChromium:true,fixtureTransport:'loopback-https-pinned-test-certificate',realExtension:true,realServiceRestart:true,realSQLite:true,accountMatches:true,stock:15,receiptReconciled:true,replayed:true,noDuplicates:true,qwenDisabled:true,loginBlocked:true,counts:before};
+ writeFileSync(join(output,autonomous?'autonomous-browser-mission.json':'director-browser-pilot.json'),JSON.stringify(report,null,2));console.log('DIRECTOR_BROWSER_PILOT '+JSON.stringify(report));
 }finally{await context?.close();if(fixtureServer)await new Promise(resolve=>fixtureServer.close(resolve));if(child?.exitCode===null){const exited=once(child,'exit');child.kill();await exited;}rmSync(profile,{recursive:true,force:true});rmSync(data,{recursive:true,force:true});}

@@ -103,7 +103,10 @@ export function autonomousUpdate(db:LocalDatabase,actor:Actor,raw:unknown){
  });
 }
 export function dueAutonomousMissions(db:LocalDatabase,now=stamp()){
- return db.rows<Pick<Row,'id'|'user_id'|'account_id'>>('SELECT id,user_id,account_id FROM autonomous_missions WHERE enabled=1 AND pause_reason IS NULL AND next_at<=? ORDER BY next_at,id LIMIT 2',now);
+ return db.rows<Pick<Row,'id'|'user_id'|'account_id'>>(`SELECT m.id,m.user_id,m.account_id FROM autonomous_missions m WHERE m.enabled=1 AND m.pause_reason IS NULL AND (
+ m.next_at<=? OR EXISTS(SELECT 1 FROM autonomous_mission_batches b JOIN director_plans p ON p.id=b.plan_id WHERE b.mission_id=m.id AND b.slot=m.last_slot AND (p.pause_reason IS NOT NULL OR p.status='CANCELLED'))
+ OR EXISTS(SELECT 1 FROM autonomous_mission_batches b JOIN director_collections c ON c.plan_id=b.plan_id WHERE b.mission_id=m.id AND b.slot=m.last_slot AND (c.status='REVIEW' OR c.status='QUEUED' AND c.created_at<=? OR c.status='CLAIMED' AND (c.claimed_at IS NULL OR c.claimed_at<=?)))
+ ) ORDER BY CASE WHEN m.next_at>? THEN 0 ELSE 1 END,m.next_at,m.id LIMIT 2`,now,new Date(Date.parse(now)-86400000).toISOString(),new Date(Date.parse(now)-1800000).toISOString(),now);
 }
 export function pauseAutonomousMission(db:LocalDatabase,id:string,reason:'OWNER_REVOKED'|'POLICY_OR_DISPATCH_FAILED'|'PLAN_REVIEW'){
  db.transaction(()=>{
@@ -119,15 +122,16 @@ export function pauseAutonomousMission(db:LocalDatabase,id:string,reason:'OWNER_
 export function dispatchAutonomousMission(db:LocalDatabase,actor:Actor,accountId:string,id:string,now=Date.now()){
  return db.transaction(()=>{
   const row=db.row<Row>('SELECT * FROM autonomous_missions WHERE id=? AND user_id=? AND account_id=? AND enabled=1 AND pause_reason IS NULL',id,actor.userId,accountId);
-  if(!row||Date.parse(row.next_at)>now)return 0;
+  if(!row)return 0;
   const m=missionSchema.parse(JSON.parse(row.definition_json)),cfg=getDirectorPolicy(db,actor,accountId);
   if(m.ownerId!==actor.userId||m.accountId!==accountId||cfg.revision!==m.expectedRevision||!cfg.policy.enabled||!cfg.policy.automatic||cfg.policy.collectEvidence!==(m.browserRead===true)||cfg.policy.officialApiEvidence)throw Error('política ou escopo mudou');
   const prior=batches(db,row);
   const collections=collectionRows(db,row);
   for(const c of collections){if((c.status==='QUEUED'&&now-Date.parse(c.created_at)>86400000)||(c.status==='CLAIMED'&&(!c.claimed_at||now-Date.parse(c.claimed_at)>1800000))){reviewCollection(db,null,c,'MISSION_COLLECTION_TIMEOUT');pauseAutonomousMission(db,id,'PLAN_REVIEW');return 0;}}
   if(collections.some(c=>c.status==='REVIEW')){pauseAutonomousMission(db,id,'PLAN_REVIEW');return 0;}
-  if(collections.some(c=>c.status==='QUEUED'||c.status==='CLAIMED')){db.db.prepare('UPDATE autonomous_missions SET next_at=? WHERE id=?').run(new Date(now+60000).toISOString(),id);return 0;}
   if(prior.some(p=>p.pauseReason||p.status==='CANCELLED')){pauseAutonomousMission(db,id,'PLAN_REVIEW');return 0;}
+  if(Date.parse(row.next_at)>now)return 0;
+  if(collections.some(c=>c.status==='QUEUED'||c.status==='CLAIMED')){db.db.prepare('UPDATE autonomous_missions SET next_at=? WHERE id=?').run(new Date(now+60000).toISOString(),id);return 0;}
   if(prior.some(p=>p.status==='PENDING')){db.db.prepare('UPDATE autonomous_missions SET next_at=? WHERE id=?').run(new Date(now+60000).toISOString(),id);return 0;}
   const p=previewMission(m,cfg.policy,now,row.last_slot??undefined);
   if(p.status!=='READY'||!p.slot){db.db.prepare('UPDATE autonomous_missions SET next_at=? WHERE id=?').run(p.nextAt,id);return 0;}
