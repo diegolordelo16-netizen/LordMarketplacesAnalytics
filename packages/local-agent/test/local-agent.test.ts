@@ -5665,6 +5665,18 @@ describe('Jarvis parallel Director integration',()=>{
   expect(result.analyses[0].directorRouting).toMatchObject({geminiWeb:'DISABLED',apiFallback:'DISABLED_OR_NO_KEY',externalCallsMade:0});
   expect(row.result_json).not.toContain(note.body);
   expect((await call('autonomous.status',{accountId})).result).toMatchObject({usage:{completed:1,parallel:1,externalAiAllowed:false}});
+  const status=(await call('autonomous.status',{accountId})).result as {suggestions:Array<{id:string;fingerprint:string;sourceCount:number}>};
+  const suggestion=status.suggestions.find(k=>k.id==='SUGGEST_EVIDENCE')!;
+  expect(suggestion.sourceCount).toBe(1);
+  const skillId='12345678-1234-4234-8234-123456789037';
+  const approve={action:'APPROVE_SUGGESTION',accountId,suggestionId:suggestion.id,fingerprint:suggestion.fingerprint,skillId,confirmed:true};
+  expect((await call('autonomous.update',{...approve,fingerprint:'0'.repeat(64)})).ok).toBe(false);
+  expect((await call('autonomous.update',{...approve,confirmed:false})).ok).toBe(false);
+  expect((await call('autonomous.update',approve)).result).toMatchObject({customSkills:[{id:skillId,title:'Revisar evidências faltantes'}]});
+  expect((await call('autonomous.update',approve)).ok).toBe(true);
+  expect(db.row<{n:number}>("SELECT COUNT(*) n FROM audit_log WHERE action='AUTONOMOUS_SUGGESTION_APPROVED' AND entity_id=?",skillId)?.n).toBe(1);
+  expect(db.row<{n:number}>('SELECT COUNT(*) n FROM autonomous_missions WHERE account_id=?',accountId)?.n).toBe(1);
+
 
   expect(db.row<{n:number}>('SELECT COUNT(*) n FROM agent_runs WHERE account_id=?',accountId)?.n).toBe(2);
   expect(db.row<{n:number}>('SELECT COUNT(*) n FROM autonomous_mission_batches')?.n).toBe(1);

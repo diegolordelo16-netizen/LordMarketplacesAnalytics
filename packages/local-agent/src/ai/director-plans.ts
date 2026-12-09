@@ -90,6 +90,7 @@ export function executeDirectorStep(db:LocalDatabase,actor:Actor,i:z.infer<typeo
   if(step.status==='COMPLETED')return {replayed:true,plan:planView(db,p,true)};
   if(p.status!=='PENDING')throw Error('plano encerrado');
   if(db.row(`SELECT 1 FROM autonomous_mission_batches b JOIN autonomous_missions m ON m.id=b.mission_id WHERE b.plan_id=? AND (m.enabled=0 OR m.pause_reason IS NOT NULL OR m.user_id<>? OR m.account_id<>?)`,p.id,actor.userId,i.accountId))throw Error('missão suspensa ou fora do escopo');
+  if(db.row(`SELECT 1 FROM autonomous_mission_batches b JOIN autonomous_mission_batches sibling ON sibling.mission_id=b.mission_id AND sibling.slot=b.slot JOIN director_plans q ON q.id=sibling.plan_id WHERE b.plan_id=? AND (q.pause_reason IS NOT NULL OR q.status='CANCELLED' OR EXISTS(SELECT 1 FROM director_collections c WHERE c.plan_id=q.id AND c.status='REVIEW'))`,p.id))throw Error('lote da missão requer revisão; não executar etapa isolada');
   const cfg=readDirectorPolicy(db,actor.userId,i.accountId);
   if(!cfg.policy.enabled||cfg.revision!==p.policy_revision)throw Error('política revisada; crie um plano novo');
   if(actor.technicalExecutor&&(p.automatic!==1||!cfg.policy.automatic||p.pause_reason!==null||!p.next_at||p.next_at>stamp()))throw Error('etapa automática indisponível');
