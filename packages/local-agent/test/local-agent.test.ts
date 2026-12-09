@@ -5543,3 +5543,36 @@ describe('Jarvis autonomous persistent local missions',()=>{
   expect((await call('autonomous.update',{action:'RESET_PROFILE',accountId,expectedRevision:profileRevision,confirmed:true})).ok).toBe(true);
  });
 });
+
+describe('Jarvis contextual memory and operational reviews',()=>{
+ it('stores explicit account-scoped notes across restart, rejects stale revisions and erases active memory',async()=>{
+  const accountId='jarvis-context',noteId='12345678-1234-4234-8234-123456789019';
+  seedImportAccount(accountId);seedImportAccount('jarvis-context-other');
+  const request={action:'REMEMBER',accountId,noteId,expectedRevision:null,category:'GOAL',body:'Priorizar margem sem alteração automática',confirmed:true};
+  expect((await call('autonomous.update',request,false)).ok).toBe(false);
+  const saved=await call('autonomous.update',request);expect(saved.ok,JSON.stringify(saved.error)).toBe(true);
+  const revision=(saved.result as {context:Array<{revision:string}>}).context[0]!.revision;
+  expect((await call('autonomous.status',{accountId:'jarvis-context-other'})).result).toMatchObject({context:[]});
+  expect((await call('autonomous.update',{...request,accountId:'jarvis-context-other'})).ok).toBe(false);
+  expect((await call('autonomous.update',request)).ok).toBe(false);
+  expect(db.row<{n:number}>("SELECT COUNT(*) n FROM audit_log WHERE after_json LIKE '%Priorizar margem%'")?.n).toBe(0);
+  db.close();db=new LocalDatabase({file:join(dir,'test.db')});db.migrate();service=build();
+  expect((await call('autonomous.status',{accountId})).result).toMatchObject({context:[{id:noteId,body:request.body,revision}],opportunities:[],lessons:[]});
+  expect((await call('autonomous.update',{action:'FORGET',accountId,noteId,expectedRevision:noteId,confirmed:true})).ok).toBe(false);
+  expect((await call('autonomous.update',{action:'FORGET',accountId,noteId,expectedRevision:revision,confirmed:true})).result).toMatchObject({context:[]});
+ });
+ it('records actual scheduler pauses as review lessons without retry or invented commercial results',async()=>{
+  const accountId='jarvis-lessons',listingId='jarvis-lesson-list',at=new Date().toISOString();
+  seedImportAccount(accountId);
+  db.db.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(listingId,accountId,'mercado_livre','MLB1234567','Fixture','ACTIVE',at,at);
+  const policy={enabled:true,automatic:true,objectives:[{goal:'PROFIT',weight:80}],maxSpecialists:1};
+  const cfg=await call('director.policy.set',{accountId,expectedRevision:null,policy,confirmed:true});expect(cfg.ok).toBe(true);
+  const revision=(cfg.result as {revision:string}).revision;
+  const mission={missionId:'12345678-1234-4234-8234-123456789018',title:'Revisão',listingIds:[listingId],days:30,cadenceMinutes:60,startsAt:at,expectedRevision:revision};
+  expect((await call('autonomous.update',{action:'CREATE',accountId,mission,confirmed:true})).ok).toBe(true);
+  expect((await call('director.policy.set',{accountId,expectedRevision:revision,policy:{...policy,enabled:false},confirmed:true})).ok).toBe(true);
+  await service.processScheduledWork();await service.processScheduledWork();
+  expect((await call('autonomous.status',{accountId})).result).toMatchObject({missions:[{enabled:false,status:'PAUSED'}],lessons:[{reason:'POLICY_OR_DISPATCH_FAILED',count:1,automaticRetry:false}],opportunities:[]});
+  expect(db.row<{n:number}>('SELECT COUNT(*) n FROM autonomous_mission_batches')?.n).toBe(0);
+ });
+});

@@ -1,3 +1,4 @@
+import {rememberSchema,forgetSchema,readAutonomousContext,updateAutonomousContext,missionOpportunities,missionLessons,autonomousSkills} from './autonomous-insights';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import type {LocalDatabase} from '../db/database';
@@ -11,6 +12,7 @@ const preferencesSchema=z.object({name:z.string().trim().min(1).max(40).regex(/^
 const defaultPreferences={name:'Jarvis',tone:'EXECUTIVE',focus:'PROFIT'} as const;
 const createSchema=missionSchema.omit({ownerId:true,accountId:true,enabled:true}).extend({listingIds:z.array(account).min(1).max(20).refine(v=>new Set(v).size===v.length)}).strict();
 export const autonomousUpdateSchema=z.discriminatedUnion('action',[
+ rememberSchema,forgetSchema,
  z.object({action:z.literal('PROFILE'),accountId:account,expectedRevision:uuid.nullable(),preferences:preferencesSchema,confirmed:z.literal(true)}).strict(),
  z.object({action:z.literal('RESET_PROFILE'),accountId:account,expectedRevision:uuid,confirmed:z.literal(true)}).strict(),
  z.object({action:z.literal('CREATE'),accountId:account,mission:createSchema,confirmed:z.literal(true)}).strict(),
@@ -38,13 +40,15 @@ export function autonomousStatus(db:LocalDatabase,actor:Actor,accountId:string){
   const m=missionSchema.parse(JSON.parse(row.definition_json)),plans=batches(db,row);
   return {id:row.id,title:m.title,listingIds:m.listingIds,days:m.days,cadenceMinutes:m.cadenceMinutes,enabled:row.enabled===1,nextAt:row.enabled===1?row.next_at:null,lastSlot:row.last_slot,pauseReason:row.pause_reason,plans,status:row.pause_reason?'PAUSED':!row.enabled?'STOPPED':plans.some(p=>p.pauseReason||p.status==='CANCELLED')?'REVIEW':plans.some(p=>p.status==='PENDING')?'RUNNING':'SCHEDULED'};
  });
- return {profile:profile(db,actor,accountId),missions,mode:'RECOMMENDATION_ONLY' as const};
+ return {profile:profile(db,actor,accountId),missions,context:readAutonomousContext(db,actor,accountId),opportunities:missionOpportunities(db,actor,accountId),lessons:missionLessons(db,actor,accountId),skills:autonomousSkills,mode:'RECOMMENDATION_ONLY' as const};
 }
 export function autonomousUpdate(db:LocalDatabase,actor:Actor,raw:unknown){
  const i=autonomousUpdateSchema.parse(raw);
  return db.transaction(()=>{
   const cfg=getDirectorPolicy(db,actor,i.accountId),at=stamp();
-  if(i.action==='PROFILE'||i.action==='RESET_PROFILE'){
+  if(i.action==='REMEMBER'||i.action==='FORGET'){
+   updateAutonomousContext(db,actor,i);
+  }else if(i.action==='PROFILE'||i.action==='RESET_PROFILE'){
    if(profile(db,actor,i.accountId).revision!==i.expectedRevision)throw Error('preferências revisadas; recarregue');
    if(i.action==='RESET_PROFILE')db.db.prepare('DELETE FROM autonomous_profiles WHERE user_id=? AND account_id=?').run(actor.userId,i.accountId);
    else db.db.prepare('INSERT INTO autonomous_profiles(user_id,account_id,revision,preferences_json,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(user_id,account_id) DO UPDATE SET revision=excluded.revision,preferences_json=excluded.preferences_json,updated_at=excluded.updated_at').run(actor.userId,i.accountId,randomUUID(),JSON.stringify(i.preferences),at);
