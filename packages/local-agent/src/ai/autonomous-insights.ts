@@ -69,9 +69,13 @@ export function missionOpportunities(db:LocalDatabase,actor:Actor,accountId:stri
   const a=checked.data.analyses[0]!;
   if(a.accountId!==accountId||a.listingId!==row.listing_id)return [];
   const p=a.directorPriority,e=p.evidence,age=now-Date.parse(e.capturedAt??'');
-  const evidenceCurrent=e.windowVerified&&e.confidence>=0.7&&!!e.snapshotId&&Number.isFinite(age)&&age>=0&&age<=7*86400000&&!!db.row('SELECT id FROM listing_snapshots WHERE id=? AND account_id=? AND listing_id=? AND captured_at=?',e.snapshotId,accountId,a.listingId,e.capturedAt);
+  const evidenceCurrent=e.windowVerified&&e.confidence>=0.7&&!!e.snapshotId&&Number.isFinite(age)&&age>=0&&age<=7*86400000&&!!db.row(`SELECT s.id FROM listing_snapshots s
+ WHERE s.id=? AND s.account_id=? AND s.listing_id=? AND s.captured_at=? AND s.source_class='A_PRIMARY_UI'
+ AND EXISTS(SELECT 1 FROM capture_receipts r WHERE r.account_id=s.account_id AND r.method='capture.ingest' AND r.capture_key=CASE WHEN json_valid(s.evidence_json) THEN json_extract(s.evidence_json,'$.receiptCaptureKey') ELSE NULL END)
+ AND NOT EXISTS(SELECT 1 FROM listing_snapshots newer WHERE newer.account_id=s.account_id AND newer.listing_id=s.listing_id AND (newer.captured_at>s.captured_at OR newer.captured_at=s.captured_at AND newer.id>s.id))`,e.snapshotId,accountId,a.listingId,e.capturedAt);
   const tier=p.tier;
-  if(!['PROTECT_MARGIN','PROTECT_STOCK','COLLECT_EVIDENCE','RECONCILE_FINANCE','REVIEW_RECOMMENDATIONS'].includes(tier))return [];
+  if(tier==='NO_ACTION'&&evidenceCurrent)return [];
+  if(!['PROTECT_MARGIN','PROTECT_STOCK','COLLECT_EVIDENCE','RECONCILE_FINANCE','REVIEW_RECOMMENDATIONS','NO_ACTION'].includes(tier))return [];
   const margin=evidenceCurrent&&tier==='PROTECT_MARGIN'&&p.historical.status==='RECONCILED'&&p.historical.profitCents!==null&&p.historical.profitCents<0?p.historical.profitCents:null;
   const stock=evidenceCurrent&&tier==='PROTECT_STOCK'&&p.stockDays!==null&&p.stockDays<7?p.stockDays:null;
   const qualified=margin!==null||stock!==null;

@@ -16,7 +16,11 @@ function event(db:LocalDatabase,actor:Actor|null,row:CollectionRow,action:string
 function missionCollectionAllowed(db:LocalDatabase,planId:string,userId:string,accountId:string){
  const row=db.row<{enabled:number;pause_reason:string|null;definition_json:string;user_id:string;account_id:string}>(`SELECT m.enabled,m.pause_reason,m.definition_json,m.user_id,m.account_id FROM autonomous_mission_batches b JOIN autonomous_missions m ON m.id=b.mission_id WHERE b.plan_id=?`,planId);
  if(!row)return true;
- try{return row.enabled===1&&row.pause_reason===null&&row.user_id===userId&&row.account_id===accountId&&JSON.parse(row.definition_json).browserRead===true;}catch{return false;}
+ try{
+  if(row.enabled!==1||row.pause_reason!==null||row.user_id!==userId||row.account_id!==accountId||JSON.parse(row.definition_json).browserRead!==true)return false;
+  // The browser must observe the same batch-wide review gate as local steps.
+  return !db.row(`SELECT 1 FROM autonomous_mission_batches b JOIN autonomous_mission_batches sibling ON sibling.mission_id=b.mission_id AND sibling.slot=b.slot JOIN director_plans q ON q.id=sibling.plan_id WHERE b.plan_id=? AND (q.pause_reason IS NOT NULL OR q.status='CANCELLED' OR EXISTS(SELECT 1 FROM director_collections c WHERE c.plan_id=q.id AND c.status='REVIEW'))`,planId);
+ }catch{return false;}
 }
 export function collectionAllowed(db:LocalDatabase,row:CollectionRow){
  if(!missionCollectionAllowed(db,row.plan_id,row.user_id,row.account_id))return false;

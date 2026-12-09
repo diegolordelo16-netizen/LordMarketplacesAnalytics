@@ -5579,6 +5579,50 @@ describe('Jarvis contextual memory and operational reviews',()=>{
 });
 
 describe('Jarvis optional read-only browser mission and custom skills',()=>{
+ it('learns from distinct persisted Qwen outcomes and enforces the UTC budget after restart',async()=>{
+  const accountId='jarvis-budget',listingId='jarvis-budget-list',external='MLB123456789',origin='https://vendedores.mercadolivre.com.br',url=origin+'/anuncios',at=new Date().toISOString();
+  seedImportAccount(accountId);
+  db.db.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(listingId,accountId,'mercado_livre',external,'Fixture','ACTIVE',at,at);
+  const captureKey='a'.repeat(64);
+  expect((await call('capture.ingest',{accountId,marketplace:'mercado_livre',pageKind:'seller_listings',url,sourceClass:'A_PRIMARY_UI',referenceAt:at,collectedAt:at,method:'content_script_dom',filterSignature:'period=unknown',listings:[{listingId:external,price:100}],captureKey})).result).toMatchObject({ok:true});
+  expect((await call('navigation.observe',{accountId,origin,route:'/anuncios',pageKind:'seller_listings'})).ok).toBe(true);
+  expect((await call('navigation.experience.record',{accountId,origin,url,goal:'LISTINGS',filterSignature:'period=unknown',captureKey,methods:['capture.ingest'],hash:'b'.repeat(64)})).result).toMatchObject({ok:true});
+  const cfg=await call('director.policy.set',{accountId,expectedRevision:null,policy:{enabled:true,automatic:true,collectEvidence:true,objectives:[{goal:'PROFIT',weight:80}],maxSpecialists:1},confirmed:true});expect(cfg.ok).toBe(true);
+  const revision=(cfg.result as {revision:string}).revision;
+  const {missionAdvisorGate,missionModelUsage}=await import('../src/ai/autonomous-model-budget');
+  const {randomUUID}=await import('node:crypto');
+  const jobs:string[]=[];
+  const layoutHash='b'.repeat(64);
+  let owner='';
+  for(let n=0;n<6;n++){
+   const mission={missionId:randomUUID(),title:'Revisar evidência '+n,listingIds:[listingId],days:30,cadenceMinutes:60,startsAt:new Date().toISOString(),expectedRevision:revision,browserRead:true};
+   expect((await call('autonomous.update',{action:'CREATE',accountId,mission,confirmed:true})).ok).toBe(true);
+   await service.processScheduledWork();
+   const claim=await call('director.collection.claim',{});
+   const jobId=(claim.result as {job:{id:string}}).job.id;
+   jobs.push(jobId);
+   owner=db.row<{user_id:string}>('SELECT user_id FROM autonomous_missions WHERE id=?',mission.missionId)!.user_id;
+   expect(missionAdvisorGate(db,jobId,owner,accountId,layoutHash,revision)).toBe(n>=5?'DAILY_LOCAL_LIMIT':n>=3?'HISTORY_REVIEW':'ELIGIBLE');
+   if(n===3){
+    expect(missionAdvisorGate(db,jobId,owner,accountId,layoutHash,randomUUID())).toBe('ELIGIBLE');
+    expect(missionAdvisorGate(db,jobId,owner,accountId,'c'.repeat(64),revision)).toBe('ELIGIBLE');
+   }
+   // Explicitly synthetic observations; record 3 inconclusive outcomes for one
+   // layout and 2 reserved attempts on a different layout, as if authorized.
+   if(n<5){
+    const detail={accountId,layoutHash:n<3?layoutHash:'c'.repeat(64),visualRevision:revision};
+    db.db.prepare("INSERT INTO audit_log(at,actor_user_id,action,entity,entity_id,result,after_json) VALUES(?,?,'DIRECTOR_QWEN_ATTEMPT','director_collection',?,'STARTED',?)").run(new Date().toISOString(),owner,jobId,JSON.stringify(detail));
+    if(n<3)db.db.prepare("INSERT INTO audit_log(at,actor_user_id,action,entity,entity_id,result,after_json) VALUES(?,?,'DIRECTOR_QWEN_ADVICE','director_collection',?,'OK',?)").run(new Date().toISOString(),owner,jobId,JSON.stringify({...detail,attempted:true,state:'INCONCLUSIVE',elapsedMs:42}));
+   }
+   expect((await call('director.collection.finish',{jobId,status:'NO_DATA'})).ok).toBe(true);
+   await service.processScheduledWork();
+  }
+  db.close();db=new LocalDatabase({file:join(dir,'test.db')});db.migrate();service=build();
+  expect(missionModelUsage(db,owner,accountId)).toMatchObject({attempts:5,today:5,inconclusive:3,elapsedMs:126});
+  expect(missionAdvisorGate(db,jobs[5]!,owner,accountId,layoutHash,revision)).toBe('DAILY_LOCAL_LIMIT');
+  expect(missionModelUsage(db,owner,'unrelated-account')).toMatchObject({attempts:0,today:0,inconclusive:0});
+  expect(missionModelUsage(db,owner,accountId,Date.now()+86400000)).toMatchObject({attempts:5,today:0});
+ });
  it('dispatches existing authorized collection, stops it with the mission, and never reclaims stopped work',async()=>{
   const accountId='jarvis-browser',listingId='jarvis-browser-list',external='MLB123456789',origin='https://vendedores.mercadolivre.com.br',url=origin+'/anuncios',at=new Date().toISOString();
   seedImportAccount(accountId);
