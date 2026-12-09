@@ -1130,10 +1130,14 @@ function autonomousMarkup(data,director){
  if(!data||!director)return '';
  const p=data.profile.preferences,cfg=director.policy,ready=cfg.enabled&&cfg.automatic&&!cfg.officialApiEvidence&&director.revision;
  return card('Jarvis 5.0 — missões locais',`
- <p class="muted small">Experimental. Recomendações locais e coleta de leitura opcional em rotas verificadas do Director. As preferências não alteram permissões nem ativam voz. Até dois planos avançam por ciclo, sem paralelismo de CPU na execução persistente.</p>
+ <p class="muted small">Experimental. Recomendações locais e coleta de leitura opcional em rotas verificadas do Director. As preferências não alteram permissões nem ativam voz. Até dois planos avançam por ciclo. O serviço instalado usa até duas threads para especialistas elegíveis; a gravação continua transacional.</p>
  <div id="autonomous-config" data-account="${esc(state.accountId)}" data-revision="${esc(data.profile.revision||'')}" data-policy="${esc(director.revision||'')}">
  <div class="form-grid"><label>Identidade<input id="autonomous-name" maxlength="40" value="${esc(p.name)}"></label><label>Estilo<select id="autonomous-tone">${['DIRECT','DETAILED','EXECUTIVE'].map(x=>'<option '+(p.tone===x?'selected':'')+'>'+x+'</option>').join('')}</select></label><label>Foco preferido<select id="autonomous-focus">${['PROFIT','STOCK','CONVERSION','GROWTH'].map(x=>'<option '+(p.focus===x?'selected':'')+'>'+x+'</option>').join('')}</select></label></div>
  <button class="btn" data-act="autonomous-profile">Salvar preferências</button> <button class="btn" data-act="autonomous-reset" ${data.profile.revision?'':'disabled'}>Restaurar padrão</button>
+ <button class="btn" data-act="autonomous-brief" data-brief="${esc(p.name+'. '+data.missions.filter(m=>m.enabled).length+' missões ativas. '+data.opportunities.length+' prioridades para revisão. '+data.lessons.length+' tipos de falha registrados. Nenhuma ação comercial automática.')}">Ouvir briefing local</button>
+ <p id="autonomous-brief-status" role="status" class="muted small"></p>
+ <h3>Consumo registrado</h3>
+ <p>Etapas concluídas: ${num(data.usage?.completed??0)} · Etapas em threads: ${num(data.usage?.parallel??0)} · Consultas locais Qwen registradas: ${num(data.usage?.advisorAttempts??0)}. IA externa bloqueada nas missões; limites existentes continuam vigentes. Energia e custo do computador não medidos.</p>
  <h3>Memória contextual local</h3>
  <p class="muted small">Notas explícitas, somente para consulta. Não inclua senhas, chaves nem dados pessoais de clientes. Nenhuma nota executa comandos ou é enviada a um modelo.</p>
  <div class="form-grid"><label>Categoria<select id="autonomous-note-category"><option value="GOAL">Objetivo</option><option value="CONSTRAINT">Restrição</option><option value="OBSERVATION">Observação</option></select></label><label>Memória<textarea id="autonomous-note-body" maxlength="500"></textarea></label></div>
@@ -1142,6 +1146,8 @@ function autonomousMarkup(data,director){
  <h3>Habilidades predefinidas</h3>
  <div class="form-row">${(data.skills||[]).map(k=>'<button class="btn tiny" data-act="autonomous-skill" data-title="'+esc(k.title)+'" data-days="'+esc(k.days)+'" data-cadence="'+esc(k.cadenceMinutes)+'">'+esc(k.title)+'</button>').join('')}</div>
  ${table(['Habilidade pessoal','Janela','Intervalo','Controle'],(data.customSkills||[]).map(k=>'<tr><td>'+esc(k.title)+'</td><td>'+num(k.days)+' dias</td><td>'+num(k.cadenceMinutes)+' min</td><td><button class="btn tiny" data-act="autonomous-skill" data-title="'+esc(k.title)+'" data-days="'+esc(k.days)+'" data-cadence="'+esc(k.cadenceMinutes)+'">Usar</button> <button class="btn tiny" data-act="autonomous-delete-skill" data-id="'+esc(k.id)+'" data-revision="'+esc(k.revision)+'">Excluir</button></td></tr>'),'Nenhuma habilidade pessoal.')}
+ <h3>Habilidades sugeridas a partir de evidências</h3>
+ <div class="form-row">${(data.suggestions||[]).map(k=>'<button class="btn tiny" data-act="autonomous-skill" data-title="'+esc(k.title)+'" data-days="'+esc(k.days)+'" data-cadence="'+esc(k.cadenceMinutes)+'">'+esc(k.title)+' — '+esc(k.reason)+'</button>').join('')||'Nenhuma sugestão atual.'}</div>
  <p class="muted small">Os modelos só preenchem o formulário; não são código executável. Selecione os anúncios e autorize separadamente.</p>
  <h3>Missão recorrente</h3>
  <p class="muted small">${ready?'Director automático local autorizado.':'Ative o Director automático e desative API oficial nesta política antes de criar a missão.'}</p>
@@ -4107,6 +4113,18 @@ const ACTIONS = {
     $('#autonomous-title').value=d.title;
     $('#autonomous-days').value=d.days;
     $('#autonomous-cadence').value=d.cadence;
+  },
+  'autonomous-brief':async d=>{
+    autonomousAccount();
+    const status=$('#autonomous-brief-status'),synth=globalThis.speechSynthesis;
+    if(!status)return;
+    status.textContent=d.brief||'Briefing indisponível.';
+    if(!synth||typeof globalThis.SpeechSynthesisUtterance!=='function'||synth.speaking||synth.pending)return;
+    const voice=synth.getVoices().find(v=>v.localService===true&&/^pt-br$/i.test(v.lang.replace('_','-')));
+    if(!voice){status.textContent+=' Voz local PT-BR indisponível.';return;}
+    const utterance=new SpeechSynthesisUtterance(status.textContent);
+    utterance.voice=voice;utterance.lang='pt-BR';
+    try{synth.speak(utterance);}catch{status.textContent+=' Narração indisponível.';}
   },
   'autonomous-save-skill':async()=>{
     const host=autonomousAccount(),title=$('#autonomous-title').value,days=Number($('#autonomous-days').value),cadenceMinutes=Number($('#autonomous-cadence').value);

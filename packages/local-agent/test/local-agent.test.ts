@@ -27,7 +27,7 @@ let db: LocalDatabase;
 let service: LocalService;
 let token = '';
 
-function build(fixtureAnswer = 'ok',dataDir?:string): LocalService {
+function build(fixtureAnswer = 'ok',dataDir?:string,parallelWorkerPath?:string): LocalService {
   const secrets = new SecretStore(db, join(dir, 'secrets'));
   const gemini = new GeminiClient(db, secrets, async () => ({
     ok: true,
@@ -36,6 +36,7 @@ function build(fixtureAnswer = 'ok',dataDir?:string): LocalService {
   }));
   return new LocalService({
     ...(dataDir?{dataDir}:{}),
+    ...(parallelWorkerPath?{parallelWorkerPath}:{}),
     db,
     secrets,
     tasks: new TaskScheduler(db),
@@ -5617,4 +5618,30 @@ describe('Jarvis optional read-only browser mission and custom skills',()=>{
   const skillRevision=(saved.result as {customSkills:Array<{revision:string}>}).customSkills[0]!.revision;
   expect((await call('autonomous.update',{action:'DELETE_SKILL',accountId,skillId:skill.skillId,expectedRevision:skillRevision,confirmed:true})).result).toMatchObject({customSkills:[],missions:[{id:mission.missionId,enabled:true}]});
  });
+});
+
+describe('Jarvis parallel Director integration',()=>{
+ it('persists real worker receipts after restart and keeps local transactions idempotent',async()=>{
+  const {buildSync}=await import('esbuild');
+  const {fileURLToPath}=await import('node:url');
+  const worker=join(dir,'parallel-worker.cjs');
+  buildSync({entryPoints:[fileURLToPath(new URL('../src/ai/parallel-agent-worker.ts',import.meta.url))],outfile:worker,bundle:true,platform:'node',target:'node22',format:'cjs'});
+  const accountId='jarvis-parallel',listingId='jarvis-parallel-list',at=new Date().toISOString();
+  seedImportAccount(accountId);
+  db.db.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(listingId,accountId,'mercado_livre','MLB1234567','Fixture','ACTIVE',at,at);
+  const config=await call('director.policy.set',{accountId,expectedRevision:null,policy:{enabled:true,automatic:true,objectives:[{goal:'PROFIT',weight:100}],maxSpecialists:2},confirmed:true});expect(config.ok).toBe(true);
+  const revision=(config.result as {revision:string}).revision;
+  const mission={missionId:'12345678-1234-4234-8234-123456789035',title:'Revisar margem',listingIds:[listingId],days:30,cadenceMinutes:60,startsAt:at,expectedRevision:revision};
+  expect((await call('autonomous.update',{action:'CREATE',accountId,mission,confirmed:true})).ok).toBe(true);
+  db.close();db=new LocalDatabase({file:join(dir,'test.db')});db.migrate();service=build('ok',dir,worker);
+  const cycle=await service.processScheduledWork();expect(cycle.errors).toEqual([]);
+  await service.processScheduledWork();
+  const row=db.row<{result_json:string;status:string}>('SELECT s.result_json,s.status FROM director_plan_steps s JOIN director_plans p ON p.id=s.plan_id WHERE p.account_id=?',accountId)!;
+  expect(row.status).toBe('COMPLETED');
+  const result=JSON.parse(row.result_json);
+  expect(result.analyses[0].parallelExecution).toMatchObject({mode:'LOCAL_WORKERS',externalCallsMade:0});
+  expect(new Set(result.analyses[0].parallelExecution.threadIds).size).toBe(2);
+  expect(db.row<{n:number}>('SELECT COUNT(*) n FROM agent_runs WHERE account_id=?',accountId)?.n).toBe(2);
+  expect(db.row<{n:number}>('SELECT COUNT(*) n FROM autonomous_mission_batches')?.n).toBe(1);
+ },20000);
 });

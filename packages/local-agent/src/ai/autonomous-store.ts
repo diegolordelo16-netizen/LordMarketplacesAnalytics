@@ -40,6 +40,17 @@ function profile(db:LocalDatabase,actor:Actor,accountId:string){
  const row=db.row<{revision:string;preferences_json:string}>('SELECT revision,preferences_json FROM autonomous_profiles WHERE user_id=? AND account_id=?',actor.userId,accountId);
  return row?{revision:row.revision,preferences:preferencesSchema.parse(JSON.parse(row.preferences_json))}:{revision:null,preferences:defaultPreferences};
 }
+/** Recall scoped user context as review constraints, not executable instructions.
+ * Free-form text never leaves this service or enters persisted recommendation receipts.
+ * A declared constraint conservatively requires human review of the final action. */
+export function missionDecisionContext(db:LocalDatabase,actor:Actor,accountId:string,planId:string){
+ const row=db.row<{id:string;definition_json:string}>(`SELECT m.id,m.definition_json FROM autonomous_mission_batches b JOIN autonomous_missions m ON m.id=b.mission_id WHERE b.plan_id=? AND m.user_id=? AND m.account_id=?`,planId,actor.userId,accountId);
+ if(!row)return null;
+ const m=missionSchema.parse(JSON.parse(row.definition_json));
+ const notes=readAutonomousContext(db,actor,accountId);
+ const recalled=recallContext(notes,m.title);
+ return {missionId:row.id,focus:profile(db,actor,accountId).preferences.focus,relatedNotes:recalled.map(n=>({id:n.id,revision:n.revision,category:n.category})),requiresConstraintReview:notes.some(n=>n.category==='CONSTRAINT')};
+}
 export function autonomousStatus(db:LocalDatabase,actor:Actor,accountId:string){
  getDirectorPolicy(db,actor,accountId);
  const context=readAutonomousContext(db,actor,accountId);
@@ -47,7 +58,15 @@ export function autonomousStatus(db:LocalDatabase,actor:Actor,accountId:string){
   const m=missionSchema.parse(JSON.parse(row.definition_json)),plans=batches(db,row),collections=collectionRows(db,row).map(c=>({id:c.id,planId:c.plan_id,status:c.status,reason:c.reason}));
   return {id:row.id,title:m.title,listingIds:m.listingIds,days:m.days,cadenceMinutes:m.cadenceMinutes,enabled:row.enabled===1,nextAt:row.enabled===1?row.next_at:null,lastSlot:row.last_slot,pauseReason:row.pause_reason,browserRead:m.browserRead===true,plans,collections,recalledContext:recallContext(context,m.title),status:row.pause_reason?'PAUSED':!row.enabled?'STOPPED':plans.some(p=>p.pauseReason||p.status==='CANCELLED')||collections.some(c=>c.status==='REVIEW')?'REVIEW':plans.some(p=>p.status==='PENDING')?'RUNNING':collections.some(c=>c.status==='QUEUED'||c.status==='CLAIMED')?'WAITING_BROWSER':'SCHEDULED'};
  });
- return {profile:profile(db,actor,accountId),missions,context,opportunities:missionOpportunities(db,actor,accountId),lessons:missionLessons(db,actor,accountId),skills:autonomousSkills,customSkills:listCustomSkills(db,actor,accountId),mode:'RECOMMENDATION_ONLY' as const};
+ const opportunities=missionOpportunities(db,actor,accountId),lessons=missionLessons(db,actor,accountId);
+ const suggestions=[
+  ...(opportunities.some(o=>o.tier==='PROTECT_STOCK')?[{id:'SUGGEST_STOCK',title:'Revisar risco de estoque',days:7,cadenceMinutes:360,reason:'Risco observado de estoque'}]:[]),
+  ...(opportunities.some(o=>o.tier==='PROTECT_MARGIN')?[{id:'SUGGEST_MARGIN',title:'Revisar margem observada',days:30,cadenceMinutes:1440,reason:'Contribuição histórica negativa'}]:[]),
+  ...(opportunities.some(o=>o.tier==='COLLECT_EVIDENCE')?[{id:'SUGGEST_EVIDENCE',title:'Revisar evidências faltantes',days:30,cadenceMinutes:1440,reason:'Evidência insuficiente'}]:[]),
+ ];
+ const usage=db.row<{completed:number;parallel:number}>(`SELECT COUNT(*) completed,COALESCE(SUM(CASE WHEN json_valid(s.result_json) THEN CASE WHEN json_extract(s.result_json,'$.analyses[0].parallelExecution.mode')='LOCAL_WORKERS' THEN 1 ELSE 0 END ELSE 0 END),0) parallel FROM autonomous_missions m JOIN autonomous_mission_batches b ON b.mission_id=m.id JOIN director_plans p ON p.id=b.plan_id AND p.user_id=m.user_id AND p.account_id=m.account_id JOIN director_plan_steps s ON s.plan_id=p.id WHERE m.user_id=? AND m.account_id=? AND s.status='COMPLETED'`,actor.userId,accountId)??{completed:0,parallel:0};
+ const advisorAttempts=db.row<{n:number}>(`SELECT COUNT(*) n FROM autonomous_missions m JOIN autonomous_mission_batches b ON b.mission_id=m.id JOIN director_collections c ON c.plan_id=b.plan_id AND c.user_id=m.user_id AND c.account_id=m.account_id JOIN audit_log a ON a.entity_id=c.id AND a.account_id=c.account_id WHERE m.user_id=? AND m.account_id=? AND a.action='DIRECTOR_QWEN_ATTEMPT'`,actor.userId,accountId)?.n??0;
+ return {profile:profile(db,actor,accountId),missions,context,opportunities,lessons,skills:autonomousSkills,customSkills:listCustomSkills(db,actor,accountId),suggestions,usage:{...usage,advisorAttempts,externalAiAllowed:false,localWorkerLimit:2},mode:'RECOMMENDATION_ONLY' as const};
 }
 export function autonomousUpdate(db:LocalDatabase,actor:Actor,raw:unknown){
  const i=autonomousUpdateSchema.parse(raw);
