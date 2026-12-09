@@ -1,0 +1,45 @@
+# Lord Analytics 5.0 — Autonomous Intelligence Edition (experimental)
+Base: 89273b08a7c634a7e3a7586c3a6ed52e920334e7 (master 4.2.3). Separate branch. No merge, release, or distributed version bump until complete acceptance. Preserve other PRs.
+
+## Audit of reuse boundaries
+- ai/director-objectives.ts: seven objectives, bounded specialist selection.
+- ai/director-plans.ts: scoped revisioned policies, persistent listing plans, idempotent request IDs, batches of at most ten listings, automatic due queue.
+- service.ts: authenticated handlers and processScheduledWork; permission, emergency and limits checks must remain the authority.
+- scheduler/task-scheduler.ts: persistent existing task states, retries, browser wait; do not create a competing scheduler.
+- director-collections.ts, director-evidence.ts, director-learning.ts: verified context/receipts, comparison across matched windows; learning is observational, not causality.
+- db/database.ts: SQLite native, migration checksums, backup and transactions.
+- provider-pool.ts, local-ocr.ts, local-qwen.ts: reuse existing policy and local vision; Qwen advisory only, no external fallback added.
+- CI: typecheck, tests, production builds, Chromium, CPU inference, OmniParser parity and Windows rollback. No release publication from this branch.
+- Existing PRs for competition, voice, Mini Zeus, Qwen and search are separate. No cherry-picks or changes to their branches without explicit review.
+
+## Increment 1: functional pure mission orchestration
+Mission input is explicit owner/account, bounded listing selection, cadence, policy revision and opt-in. Preview partitions into existing Director-sized batches, computes deterministic request IDs scoped by owner/account/mission/revision/slot, skips historical backlog and refuses automatic mode when policy disallows it. The approval helper binds fingerprint and slot but is **not an authorization boundary**. Receipt summary refuses incomplete, duplicate or mismatched evidence; only the trusted service can verify receipt contents. No production IPC, DB migration, browser automation, external AI call or background dispatch is wired yet. Seven focused tests added; CI results must be checked, not assumed.
+
+## Acceptance matrix (20 capabilities)
+| ID | Goal | Increment 1 / next acceptance |
+|---|---|---|
+| A01 | Persistent identity | Pending: scoped identity, user-controlled persona |
+| A02 | Short/long memory | Pending: SQLite scoped memories, consent, delete/export, restart |
+| A03 | Preferences | Pending: confirmed, revisioned preferences; no secrets |
+| A04 | Planning | Partial: mission preview; authenticated Director handoff |
+| A05 | Delegation | Partial: batches; persistent dependency/receipt mapping |
+| A06 | Concurrent tasks | Pending: bounded leases, per-account and global limits |
+| A07 | Background service | Pending: existing service integration, opt-in, restart |
+| A08 | Browser | Reuse candidate: existing extension; authorized read-only isolated session |
+| A09 | Vision | Reuse candidate: DOM/OCR/OmniParser, optional Qwen hypothesis |
+| A10 | Recovery | Partial: deterministic retry keys; real crash/restart acceptance |
+| A11 | Learn from errors | Pending: verified observations, no unreviewed code changes |
+| A12 | Model selection | Reuse candidate: provider pool, local first, policy checks |
+| A13 | Skills | Pending: declarative allowlisted tools, sandbox, approval, version rollback |
+| A14 | Voice | Reuse candidate: Jarvis; preserve voice PR separation |
+| A15 | Monitoring | Partial: cadence preview; authenticated recurring durable dispatch |
+| A16 | Proactivity | Pending: evidence-based opportunity alerts, no fabricated values |
+| A17 | Review | Partial: conservative receipt summary; actual source verification |
+| A18 | Cost controls | Reuse candidate: AI limits; per-mission budget and reconciliation |
+| A19 | Human approval | Partial: fingerprint-bound helper; trusted IPC, emergency stop, revocation |
+| A20 | Strategy evolution | Reuse candidate: verified learning; outcome benchmark and rollback |
+
+## Gates before merge
+Implement authenticated, scoped, default-off integration; verify current permission/policy revision before every dispatch; use existing audit/log and emergency stop. Persistent mission/slot/batch receipt with crash recovery, no duplicates, bounded retries and no catch-up storm. Never execute commands from marketplace pages or model output, expose credentials, publish listings, change prices/campaigns or make purchases. No unapproved external data transfer. Browser only within existing authorized scope. Verify unit, real SQLite restart, Chromium extension, Windows installer and rollback, authenticated commercial tests with actual permitted account, legacy feature/IPC parity, dependency licenses and reproducible hashes. Compare same tasks with Zeus on accuracy, autonomy, cost, latency and human interventions; no claim of parity until measured. Keep 4.2.3 distributable until integrated acceptance, then version all deliverables together.
+
+Open-source direction: reuse Node/TypeScript, SQLite, existing Chromium and vision components; consider Playwright and workflow frameworks only after necessity, license and resource review. No new dependencies in increment 1.
