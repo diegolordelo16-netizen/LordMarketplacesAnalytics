@@ -6422,7 +6422,7 @@ export class LocalService {
         for(const key of available){const runId=randomUUID();reserveOperation(auth,{...scope,agentKey:key},'AGENT',0,runId,operationalRules);runIds.set(key,runId);}
         const recs = parallel?.result?structuredClone(parallel.result.recommendations):runAgents(available, ctx);
         let cachedLearning=learningCache.get(listing.account_id);
-        if(!cachedLearning){const report=observedLearning(db,listing.account_id,readLearningPolicy(db,listing.account_id).policy,new Date(),forDirector);cachedLearning={report,observed:new Map(report.groups.map(g=>[g.key,g]))};learningCache.set(listing.account_id,cachedLearning);}
+        if(!cachedLearning){const report=observedLearning(db,listing.account_id,readLearningPolicy(db,listing.account_id).policy,new Date(),forDirector,missionContext?auth?.userId:undefined);cachedLearning={report,observed:new Map(report.groups.map(g=>[g.key,g]))};learningCache.set(listing.account_id,cachedLearning);}
         const {report:learning,observed}=cachedLearning;
         const recommendationRefs:Array<{id:string;agentKey:AgentKey;action:string}>=[];
         for(const rec of recs){
@@ -6502,6 +6502,10 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
         if(result?.analyses?.[0]?.directorPriority?.tier==='COLLECT_EVIDENCE'){
           const route=experiences(input.accountId,actor.userId).filter(m=>m.goal==='LISTINGS'&&m.accountId===input.accountId).sort((a,b)=>b.lastAt-a.lastAt).find(m=>{try{const u=new URL(m.url);navigationAccount({accountId:input.accountId,origin:u.origin});return u.protocol==='https:'&&!u.username&&!u.password&&!!db.row('SELECT 1 FROM navigation_memory WHERE account_id=? AND origin=? AND route=? AND page_kind=?',input.accountId,u.origin,u.pathname,'seller_listings');}catch{return false;}});
           if(route)queueCollection(db,actor.userId,input.accountId,input.planId,input.stepId,route.url,executed.plan.policyRevision);
+          const mission=missionDecisionContext(db,actor,input.accountId,input.planId);
+          if(mission&&missionBrowserRequested(db,mission.missionId)&&!db.row('SELECT 1 FROM director_collections WHERE plan_id=? AND step_id=?',input.planId,input.stepId)){
+            pauseAutonomousMission(db,mission.missionId,'BROWSER_ROUTE_UNAVAILABLE');
+          }
         }
       }
       return {...executed,plan:getDirectorPlan(db,actor,{accountId:input.accountId,planId:input.planId})};

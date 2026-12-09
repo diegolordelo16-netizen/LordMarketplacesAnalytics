@@ -129,7 +129,7 @@ export function dueAutonomousMissions(db:LocalDatabase,now=stamp()){
  OR EXISTS(SELECT 1 FROM autonomous_mission_batches b JOIN director_collections c ON c.plan_id=b.plan_id WHERE b.mission_id=m.id AND b.slot=m.last_slot AND (c.status='REVIEW' OR c.status='QUEUED' AND c.created_at<=? OR c.status='CLAIMED' AND (c.claimed_at IS NULL OR c.claimed_at<=?)))
  ) ORDER BY CASE WHEN m.next_at>? THEN 0 ELSE 1 END,m.next_at,m.id LIMIT 2`,now,new Date(Date.parse(now)-86400000).toISOString(),new Date(Date.parse(now)-1800000).toISOString(),now);
 }
-export function pauseAutonomousMission(db:LocalDatabase,id:string,reason:'OWNER_REVOKED'|'POLICY_OR_DISPATCH_FAILED'|'PLAN_REVIEW'){
+export function pauseAutonomousMission(db:LocalDatabase,id:string,reason:'OWNER_REVOKED'|'POLICY_OR_DISPATCH_FAILED'|'PLAN_REVIEW'|'BROWSER_ROUTE_UNAVAILABLE'){
  db.transaction(()=>{
   const row=db.row<Row>('SELECT * FROM autonomous_missions WHERE id=? AND enabled=1',id);
   if(!row||row.pause_reason)return;
