@@ -1,3 +1,4 @@
+import {missionModelUsage,AUTONOMOUS_LOCAL_DAILY_LIMIT} from './autonomous-model-budget';
 import {saveSkillSchema,deleteSkillSchema,listCustomSkills,updateCustomSkill} from './autonomous-skills';
 import {recallContext} from './autonomous-recall';
 import {reviewCollection,type CollectionRow} from './director-collections';
@@ -65,8 +66,8 @@ export function autonomousStatus(db:LocalDatabase,actor:Actor,accountId:string){
   ...(opportunities.some(o=>o.tier==='COLLECT_EVIDENCE')?[{id:'SUGGEST_EVIDENCE',title:'Revisar evidências faltantes',days:30,cadenceMinutes:1440,reason:'Evidência insuficiente'}]:[]),
  ];
  const usage=db.row<{completed:number;parallel:number}>(`SELECT COUNT(*) completed,COALESCE(SUM(CASE WHEN json_valid(s.result_json) THEN CASE WHEN json_extract(s.result_json,'$.analyses[0].parallelExecution.mode')='LOCAL_WORKERS' THEN 1 ELSE 0 END ELSE 0 END),0) parallel FROM autonomous_missions m JOIN autonomous_mission_batches b ON b.mission_id=m.id JOIN director_plans p ON p.id=b.plan_id AND p.user_id=m.user_id AND p.account_id=m.account_id JOIN director_plan_steps s ON s.plan_id=p.id WHERE m.user_id=? AND m.account_id=? AND s.status='COMPLETED'`,actor.userId,accountId)??{completed:0,parallel:0};
- const advisorAttempts=db.row<{n:number}>(`SELECT COUNT(*) n FROM autonomous_missions m JOIN autonomous_mission_batches b ON b.mission_id=m.id JOIN director_collections c ON c.plan_id=b.plan_id AND c.user_id=m.user_id AND c.account_id=m.account_id JOIN audit_log a ON a.entity_id=c.id AND a.account_id=c.account_id WHERE m.user_id=? AND m.account_id=? AND a.action='DIRECTOR_QWEN_ATTEMPT'`,actor.userId,accountId)?.n??0;
- return {profile:profile(db,actor,accountId),missions,context,opportunities,lessons,skills:autonomousSkills,customSkills:listCustomSkills(db,actor,accountId),suggestions,usage:{...usage,advisorAttempts,externalAiAllowed:false,localWorkerLimit:2},mode:'RECOMMENDATION_ONLY' as const};
+ const models=missionModelUsage(db,actor.userId,accountId);
+ return {profile:profile(db,actor,accountId),missions,context,opportunities,lessons,skills:autonomousSkills,customSkills:listCustomSkills(db,actor,accountId),suggestions,usage:{...usage,advisorAttempts:models.attempts,advisorToday:models.today,advisorInconclusive:models.inconclusive,advisorElapsedMs:models.elapsedMs,advisorDailyLimit:AUTONOMOUS_LOCAL_DAILY_LIMIT,externalAiAllowed:false,localWorkerLimit:2},mode:'RECOMMENDATION_ONLY' as const};
 }
 export function autonomousUpdate(db:LocalDatabase,actor:Actor,raw:unknown){
  const i=autonomousUpdateSchema.parse(raw);

@@ -1,3 +1,4 @@
+import {missionAdvisorGate} from './ai/autonomous-model-budget';
 import {runParallelSpecialists} from './ai/parallel-specialists';
 import {autonomousStatus,autonomousUpdate,autonomousUpdateSchema,dueAutonomousMissions,dispatchAutonomousMission,pauseAutonomousMission,missionBrowserRequested,missionDecisionContext} from './ai/autonomous-store';
 import { captureIdentity } from './capture/receipt';
@@ -1971,13 +1972,14 @@ export class LocalService {
       const summary=classifyLocalOcr(recognized);
       // Director consultation is never a recovery diagnosis, navigation command, or capture receipt.
       const qwenPackage=qwenStatus(this.deps.dataDir);
-      const advisor=i.director?await consultDirectorQwen({ocr:recognized,pageKind:i.pageKind,enabled:visionPolicy(i.accountId).localQwen===true,available:qwenPackage.supported&&qwenPackage.runtime&&qwenPackage.filesPresent,allowed,reserve:()=>db.transaction(()=>{
-        if(!allowed()||db.row("SELECT 1 FROM audit_log WHERE action='DIRECTOR_QWEN_ATTEMPT' AND entity_id=?",i.director!.jobId))return false;
-        this.audit(auth,'DIRECTOR_QWEN_ATTEMPT','director_collection',i.director!.jobId,'STARTED',undefined,{accountId:i.accountId,layoutHash:i.layoutHash,advisoryOnly:true});
+      const historyGate=()=>i.director?missionAdvisorGate(db,i.director.jobId,auth.userId,i.accountId,i.layoutHash,i.expectedRevision):'ELIGIBLE' as const;
+      const advisor=i.director?await consultDirectorQwen({ocr:recognized,pageKind:i.pageKind,enabled:visionPolicy(i.accountId).localQwen===true,available:qwenPackage.supported&&qwenPackage.runtime&&qwenPackage.filesPresent,allowed,historyGate,reserve:()=>db.transaction(()=>{
+        if(!allowed()||historyGate()!=='ELIGIBLE'||db.row("SELECT 1 FROM audit_log WHERE action='DIRECTOR_QWEN_ATTEMPT' AND entity_id=?",i.director!.jobId))return false;
+        this.audit(auth,'DIRECTOR_QWEN_ATTEMPT','director_collection',i.director!.jobId,'STARTED',undefined,{accountId:i.accountId,layoutHash:i.layoutHash,visualRevision:i.expectedRevision,advisoryOnly:true});
         return true;
       }),infer:runLocalQwen,dataDir:this.deps.dataDir}):null;
       if(!allowed())throw Error('autorização revogada durante consulta local');
-      if(advisor)this.audit(auth,'DIRECTOR_QWEN_ADVICE','director_collection',i.director!.jobId,'OK',undefined,{accountId:i.accountId,layoutHash:i.layoutHash,...advisor});
+      if(advisor)this.audit(auth,'DIRECTOR_QWEN_ADVICE','director_collection',i.director!.jobId,'OK',undefined,{accountId:i.accountId,layoutHash:i.layoutHash,visualRevision:i.expectedRevision,...advisor});
       // Raw images/text are not persisted or sent externally. Only a bounded provisional hint.
       if(summary.candidate&&i.pageKind==='seller_listings'){
         if(localHints.size>=64){const oldest=localHints.keys().next().value;if(oldest!==undefined)localHints.delete(oldest);}
@@ -6457,7 +6459,7 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
           const routes=experiences(listing.account_id,auth.userId).filter(m=>m.accountId===listing.account_id&&m.goal===goal);
           const visual=visionPolicy(listing.account_id),ai=effectiveAiLimits(db,listing.account_id);
           const canNavigate=this.permitted(auth,'execute_task')&&!this.readEmergency().paused;
-          directorRouting={goal,requiresEvidence:priority.tier==='COLLECT_EVIDENCE'||priority.tier==='RECONCILE_FINANCE',verifiedRouteCount:routes.length,latestReceiptAt:routes.map(r=>r.receiptAt).sort().at(-1)??null,dom:canNavigate?'EXISTING_BROWSER_AGENT':'NOT_AUTHORIZED',ocr:canNavigate&&visual.enabled&&localOcrAvailable()?'AVAILABLE':'UNAVAILABLE_OR_DISABLED',onnx:canNavigate&&visual.enabled&&localOmniAvailable()?'AVAILABLE':'UNAVAILABLE_OR_DISABLED',geminiWeb:canNavigate&&visual.enabled&&visual.automatic&&ai.enabled?'POLICY_PERMITS':'DISABLED',apiFallback:canNavigate&&visual.enabled&&visual.apiFallback&&ai.enabled&&gemini.hasKey()?'POLICY_PERMITS':'DISABLED_OR_NO_KEY',next:'AUTHORIZED_EXTENSION_HANDOFF',externalCallsMade:0,learning:{status:learning.status,causalProof:false,appliedGroups:recs.filter(r=>observed.get(learningActionKey(r.agentKey,r.actionProposed))?.status==='CAUTION').length}};
+          directorRouting={goal,requiresEvidence:priority.tier==='COLLECT_EVIDENCE'||priority.tier==='RECONCILE_FINANCE',verifiedRouteCount:routes.length,latestReceiptAt:routes.map(r=>r.receiptAt).sort().at(-1)??null,dom:canNavigate?'EXISTING_BROWSER_AGENT':'NOT_AUTHORIZED',ocr:canNavigate&&visual.enabled&&localOcrAvailable()?'AVAILABLE':'UNAVAILABLE_OR_DISABLED',onnx:canNavigate&&visual.enabled&&localOmniAvailable()?'AVAILABLE':'UNAVAILABLE_OR_DISABLED',geminiWeb:!missionContext&&canNavigate&&visual.enabled&&visual.automatic&&ai.enabled?'POLICY_PERMITS':'DISABLED',apiFallback:!missionContext&&canNavigate&&visual.enabled&&visual.apiFallback&&ai.enabled&&gemini.hasKey()?'POLICY_PERMITS':'DISABLED_OR_NO_KEY',next:'AUTHORIZED_EXTENSION_HANDOFF',externalCallsMade:0,learning:{status:learning.status,causalProof:false,appliedGroups:recs.filter(r=>observed.get(learningActionKey(r.agentKey,r.actionProposed))?.status==='CAUTION').length}};
         }
         return { listingId:listing.id,accountId:listing.account_id,marketplace:listing.marketplace,missingData:missing,recommendationCount:recs.length,recommendations:recs,disabledAgents:selected.filter(key=>!available.includes(key)),director:summary,...(forDirector?{directorPriority:priority,directorRouting,recommendationRefs,...(missionContext?{missionContext}:{}),...(parallel?.result?{parallelExecution:{threadIds:parallel.result.threadIds,mode:'LOCAL_WORKERS',externalCallsMade:0}}:{})}:{}),contextEvidence:{snapshotId:verified?snapshot?.id??null:null,capturedAt:snapshot?.captured_at??null,windowVerified:verified,period:{start,end},realizedProfitId:validProfit?profit?.id??null:null,marginPct:margin,returnReasonGroups:reasons.length,externalSeo} };
       });

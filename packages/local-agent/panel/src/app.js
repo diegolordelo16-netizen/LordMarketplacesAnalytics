@@ -1067,7 +1067,7 @@ async function viewObservedLearning(){
  return card('Aprendizado observacional por loja','<p>Resultados informados e medidos; não demonstram causalidade nem autorizam alterações. Quando habilitado, o Director suspende a sugestão final se houver histórico desfavorável suficiente da mesma ação.</p><div id="learning-editor" data-account="'+esc(accountId)+'" data-revision="'+esc(config.revision||'')+'"><label><input id="learning-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar aprendizado observacional</label><div class="form-grid">'+LEARNING_FIELDS.map(([k,t])=>'<label>'+esc(t)+'<input type="number" id="learning-'+k+'" value="'+esc(p[k])+'"></label>').join('')+'</div>'+LEARNING_SOURCES.map(s=>'<label><input type="checkbox" data-learning-source="'+s+'" '+(p.sources.includes(s)?'checked':'')+'> '+esc(s)+'</label>').join('')+'<button class="btn" data-act="learning-save">Salvar política</button></div><p>Estado: '+esc(report.status)+' · Grupos: '+num(report.totalGroups)+' · Observações excluídas: '+num(report.excluded)+'</p>'+table(['Agente','Estratégia','Observações','Positivas','Desfavoráveis','% observado','Classificação'],report.groups.map(g=>'<tr><td>'+esc(g.agentKey)+'</td><td>'+esc(g.action)+'</td><td>'+num(g.observations)+'</td><td>'+num(g.successes)+'</td><td>'+num(g.failures)+'</td><td>'+num(g.observedSuccessPct,1)+'%</td><td>'+esc(g.status)+'</td></tr>'),'Sem observações elegíveis.')+'<p class="muted small">Até 100 grupos exibidos. Último feedback por recomendação; amostras não somadas. Taxa observada não é probabilidade de sucesso.</p>');
 }
 function applyAgentActionPermissions(host) {
-  const actions={'autonomous-save-skill':'autonomous.update','autonomous-delete-skill':'autonomous.update','autonomous-remember':'autonomous.update','autonomous-forget':'autonomous.update','autonomous-skill':'autonomous.update','autonomous-profile':'autonomous.update','autonomous-reset':'autonomous.update','autonomous-create':'autonomous.update','autonomous-stop':'autonomous.update','director-observe':'director.learning.observe','director-save':'director.policy.set','director-create':'director.plan.create','director-step':'director.plan.step','director-detail':'director.plan.get','director-cancel':'director.plan.cancel','agent-run':'analysis.run','agent-all':'analysis.run','analysis-run':'analysis.run','debate':'agent.workspace.ask','agent-feedback':'agent.feedback','opportunity-classify':'agent.opportunity.classify','agent-feedback-implemented':'agent.feedback','lord-rollback-preview':'task.rollbackPlan','lord-competitor-add':'competitor.upsert','lord-competitor-history':'competitor.timeline','task-add':'task.create','task-create-filtered':'task.createByFilter','task-run':'task.runNow','task-approve-publish':'task.approvePublish','task-rollback':'task.rollbackPrepare','task-recover-draft':'task.recoverDraft','task-pause':'task.pause','task-resume':'task.resume','task-skip':'task.skipItem','task-cancel':'task.cancel'};
+  const actions={'autonomous-brief':'autonomous.status','autonomous-command':'autonomous.status','autonomous-listen':'autonomous.status','autonomous-save-skill':'autonomous.update','autonomous-delete-skill':'autonomous.update','autonomous-remember':'autonomous.update','autonomous-forget':'autonomous.update','autonomous-skill':'autonomous.update','autonomous-profile':'autonomous.update','autonomous-reset':'autonomous.update','autonomous-create':'autonomous.update','autonomous-stop':'autonomous.update','director-observe':'director.learning.observe','director-save':'director.policy.set','director-create':'director.plan.create','director-step':'director.plan.step','director-detail':'director.plan.get','director-cancel':'director.plan.cancel','agent-run':'analysis.run','agent-all':'analysis.run','analysis-run':'analysis.run','debate':'agent.workspace.ask','agent-feedback':'agent.feedback','opportunity-classify':'agent.opportunity.classify','agent-feedback-implemented':'agent.feedback','lord-rollback-preview':'task.rollbackPlan','lord-competitor-add':'competitor.upsert','lord-competitor-history':'competitor.timeline','task-add':'task.create','task-create-filtered':'task.createByFilter','task-run':'task.runNow','task-approve-publish':'task.approvePublish','task-rollback':'task.rollbackPrepare','task-recover-draft':'task.recoverDraft','task-pause':'task.pause','task-resume':'task.resume','task-skip':'task.skipItem','task-cancel':'task.cancel'};
   for(const button of host.querySelectorAll('[data-act]')){
     const method=actions[button.dataset.act];
     if(!method||!Array.isArray(state.allowedMethods)||state.allowedMethods.includes(method))continue;
@@ -1129,15 +1129,19 @@ function directorAccount(){
 function autonomousMarkup(data,director){
  if(!data||!director)return '';
  const p=data.profile.preferences,cfg=director.policy,ready=cfg.enabled&&cfg.automatic&&!cfg.officialApiEvidence&&director.revision;
+ const voiceSummary={brief:p.name+'. '+data.missions.filter(m=>m.enabled).length+' missões ativas. '+data.opportunities.length+' prioridades para revisão. Nenhuma ação comercial automática.',missions:'Missões ativas: '+data.missions.filter(m=>m.enabled).length+'. Missões suspensas: '+data.missions.filter(m=>m.status==='PAUSED'||m.status==='REVIEW').length+'.',opportunities:'Prioridades para revisão: '+data.opportunities.length+'. Consulte a tabela de evidências.',failures:'Tipos de falha registrados: '+data.lessons.length+'. Consulte o histórico operacional.',usage:'Etapas concluídas: '+(data.usage?.completed??0)+'. Consultas Qwen hoje: '+(data.usage?.advisorToday??0)+'. IA externa bloqueada nas missões.'};
  return card('Jarvis 5.0 — missões locais',`
  <p class="muted small">Experimental. Recomendações locais e coleta de leitura opcional em rotas verificadas do Director. As preferências não alteram permissões nem ativam voz. Até dois planos avançam por ciclo. O serviço instalado usa até duas threads para especialistas elegíveis; a gravação continua transacional.</p>
- <div id="autonomous-config" data-account="${esc(state.accountId)}" data-revision="${esc(data.profile.revision||'')}" data-policy="${esc(director.revision||'')}">
+ <div id="autonomous-config" data-account="${esc(state.accountId)}" data-revision="${esc(data.profile.revision||'')}" data-policy="${esc(director.revision||'')}" data-voice="${esc(JSON.stringify(voiceSummary))}">
  <div class="form-grid"><label>Identidade<input id="autonomous-name" maxlength="40" value="${esc(p.name)}"></label><label>Estilo<select id="autonomous-tone">${['DIRECT','DETAILED','EXECUTIVE'].map(x=>'<option '+(p.tone===x?'selected':'')+'>'+x+'</option>').join('')}</select></label><label>Foco preferido<select id="autonomous-focus">${['PROFIT','STOCK','CONVERSION','GROWTH'].map(x=>'<option '+(p.focus===x?'selected':'')+'>'+x+'</option>').join('')}</select></label></div>
  <button class="btn" data-act="autonomous-profile">Salvar preferências</button> <button class="btn" data-act="autonomous-reset" ${data.profile.revision?'':'disabled'}>Restaurar padrão</button>
  <button class="btn" data-act="autonomous-brief" data-brief="${esc(p.name+'. '+data.missions.filter(m=>m.enabled).length+' missões ativas. '+data.opportunities.length+' prioridades para revisão. '+data.lessons.length+' tipos de falha registrados. Nenhuma ação comercial automática.')}">Ouvir briefing local</button>
+ <div class="form-grid"><label>Consulta ao Jarvis<input id="autonomous-command-text" maxlength="160" placeholder="Ex.: missões, oportunidades, falhas"></label></div>
+ <button class="btn" data-act="autonomous-command">Consultar</button> <button class="btn" data-act="autonomous-listen">Falar (somente local)</button>
+ <p class="muted small">Comandos de consulta somente. Microfone ativado apenas sob demanda, sem reconhecimento remoto; se indisponível, digite.</p>
  <p id="autonomous-brief-status" role="status" class="muted small"></p>
  <h3>Consumo registrado</h3>
- <p>Etapas concluídas: ${num(data.usage?.completed??0)} · Etapas em threads: ${num(data.usage?.parallel??0)} · Consultas locais Qwen registradas: ${num(data.usage?.advisorAttempts??0)}. IA externa bloqueada nas missões; limites existentes continuam vigentes. Energia e custo do computador não medidos.</p>
+ <p>Etapas concluídas: ${num(data.usage?.completed??0)} · Etapas em threads: ${num(data.usage?.parallel??0)} · Consultas locais Qwen registradas: ${num(data.usage?.advisorAttempts??0)}. Hoje (UTC): ${num(data.usage?.advisorToday??0)}/${num(data.usage?.advisorDailyLimit??5)} · Inconclusivas: ${num(data.usage?.advisorInconclusive??0)} · Tempo de inferência registrado: ${num((data.usage?.advisorElapsedMs??0)/1000)} s. IA externa bloqueada nas missões; limites existentes continuam vigentes. Energia e custo do computador não medidos.</p>
  <h3>Memória contextual local</h3>
  <p class="muted small">Notas explícitas, somente para consulta. Não inclua senhas, chaves nem dados pessoais de clientes. Nenhuma nota executa comandos ou é enviada a um modelo.</p>
  <div class="form-grid"><label>Categoria<select id="autonomous-note-category"><option value="GOAL">Objetivo</option><option value="CONSTRAINT">Restrição</option><option value="OBSERVATION">Observação</option></select></label><label>Memória<textarea id="autonomous-note-body" maxlength="500"></textarea></label></div>
@@ -4125,6 +4129,28 @@ const ACTIONS = {
     const utterance=new SpeechSynthesisUtterance(status.textContent);
     utterance.voice=voice;utterance.lang='pt-BR';
     try{synth.speak(utterance);}catch{status.textContent+=' Narração indisponível.';}
+  },
+  'autonomous-command':async()=>{
+    const host=autonomousAccount(),text=$('#autonomous-command-text')?.value??'';
+    const voice=await import('./autonomous-voice.js');
+    if(!host.isConnected||host.dataset.account!==state.accountId)return;
+    $('#autonomous-brief-status').textContent=voice.autonomousCommandReply(text,JSON.parse(host.dataset.voice));
+  },
+  'autonomous-listen':async()=>{
+    const host=autonomousAccount(),status=$('#autonomous-brief-status');
+    if(host.dataset.listening==='true')return;
+    host.dataset.listening='true';
+    try{
+      const voice=await import('./autonomous-voice.js');
+      const current=()=>host.isConnected&&host.dataset.account===state.accountId&&!document.hidden;
+      if(!current())return;
+      status.textContent='Verificando reconhecimento local PT-BR...';
+      const text=await voice.listenLocalCommand(globalThis.SpeechRecognition??globalThis.webkitSpeechRecognition,current);
+      if(!current())return;
+      if(text===null){status.textContent='Reconhecimento local indisponível ou encerrado. Digite a consulta.';return;}
+      status.textContent=voice.autonomousCommandReply(text,JSON.parse(host.dataset.voice));
+    }catch{if(host.isConnected)status.textContent='Reconhecimento local indisponível. Digite a consulta.';}
+    finally{delete host.dataset.listening;}
   },
   'autonomous-save-skill':async()=>{
     const host=autonomousAccount(),title=$('#autonomous-title').value,days=Number($('#autonomous-days').value),cadenceMinutes=Number($('#autonomous-cadence').value);

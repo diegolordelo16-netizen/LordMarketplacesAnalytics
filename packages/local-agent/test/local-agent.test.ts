@@ -5595,6 +5595,16 @@ describe('Jarvis optional read-only browser mission and custom skills',()=>{
   await service.processScheduledWork();
   expect((await call('autonomous.status',{accountId})).result).toMatchObject({missions:[{browserRead:true,status:'WAITING_BROWSER',collections:[{status:'QUEUED'}]}]});
   const claim=await call('director.collection.claim',{});expect(claim.result).toMatchObject({job:{accountId,url}});
+  // Synthetic audit fixture for a real, scoped collection job; no commercial evidence.
+  const jobId=(claim.result as {job:{id:string}}).job.id;
+  const owner=db.row<{user_id:string}>('SELECT user_id FROM autonomous_missions WHERE id=?',mission.missionId)!.user_id;
+  const auditFixture={accountId,layoutHash:'a'.repeat(64),visualRevision:revision};
+  db.db.prepare("INSERT INTO audit_log(at,actor_user_id,action,entity,entity_id,result,after_json) VALUES(?,?,'DIRECTOR_QWEN_ATTEMPT','director_collection',?,'STARTED',?)").run(new Date().toISOString(),owner,jobId,JSON.stringify(auditFixture));
+  db.db.prepare("INSERT INTO audit_log(at,actor_user_id,action,entity,entity_id,result,after_json) VALUES(?,?,'DIRECTOR_QWEN_ADVICE','director_collection',?,'OK',?)").run(new Date().toISOString(),owner,jobId,JSON.stringify({...auditFixture,attempted:true,state:'INCONCLUSIVE',elapsedMs:42}));
+  expect((await call('autonomous.status',{accountId})).result).toMatchObject({usage:{advisorAttempts:1,advisorToday:1,advisorInconclusive:1,advisorElapsedMs:42,advisorDailyLimit:5,externalAiAllowed:false}});
+  const {missionAdvisorGate}=await import('../src/ai/autonomous-model-budget');
+  expect(missionAdvisorGate(db,jobId,owner,accountId,auditFixture.layoutHash,revision)).toBe('ELIGIBLE');
+
   expect((await call('autonomous.update',{action:'STOP',accountId,missionId:mission.missionId,confirmed:true})).ok).toBe(true);
   expect((await call('autonomous.status',{accountId})).result).toMatchObject({missions:[{enabled:false,collections:[{status:'REVIEW',reason:'MISSION_STOPPED_OR_PAUSED'}]}]});
   expect((await call('director.collection.claim',{})).result).toEqual({job:null});
@@ -5631,6 +5641,8 @@ describe('Jarvis parallel Director integration',()=>{
   db.db.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(listingId,accountId,'mercado_livre','MLB1234567','Fixture','ACTIVE',at,at);
   const config=await call('director.policy.set',{accountId,expectedRevision:null,policy:{enabled:true,automatic:true,objectives:[{goal:'PROFIT',weight:100}],maxSpecialists:2},confirmed:true});expect(config.ok).toBe(true);
   const revision=(config.result as {revision:string}).revision;
+  const note={action:'REMEMBER',accountId,noteId:'12345678-1234-4234-8234-123456789036',expectedRevision:null,category:'CONSTRAINT',body:'Não alterar preços',confirmed:true};
+  expect((await call('autonomous.update',note)).ok).toBe(true);
   const mission={missionId:'12345678-1234-4234-8234-123456789035',title:'Revisar margem',listingIds:[listingId],days:30,cadenceMinutes:60,startsAt:at,expectedRevision:revision};
   expect((await call('autonomous.update',{action:'CREATE',accountId,mission,confirmed:true})).ok).toBe(true);
   db.close();db=new LocalDatabase({file:join(dir,'test.db')});db.migrate();service=build('ok',dir,worker);
@@ -5641,6 +5653,12 @@ describe('Jarvis parallel Director integration',()=>{
   const result=JSON.parse(row.result_json);
   expect(result.analyses[0].parallelExecution).toMatchObject({mode:'LOCAL_WORKERS',externalCallsMade:0});
   expect(new Set(result.analyses[0].parallelExecution.threadIds).size).toBe(2);
+  expect(result.analyses[0].missionContext).toMatchObject({requiresConstraintReview:true,relatedNotes:[{id:note.noteId,category:'CONSTRAINT'}]});
+  expect(result.analyses[0].director.finalAction).toBeNull();
+  expect(result.analyses[0].directorRouting).toMatchObject({geminiWeb:'DISABLED',apiFallback:'DISABLED_OR_NO_KEY',externalCallsMade:0});
+  expect(row.result_json).not.toContain(note.body);
+  expect((await call('autonomous.status',{accountId})).result).toMatchObject({usage:{completed:1,parallel:1,externalAiAllowed:false}});
+
   expect(db.row<{n:number}>('SELECT COUNT(*) n FROM agent_runs WHERE account_id=?',accountId)?.n).toBe(2);
   expect(db.row<{n:number}>('SELECT COUNT(*) n FROM autonomous_mission_batches')?.n).toBe(1);
  },20000);
