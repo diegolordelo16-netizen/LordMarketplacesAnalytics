@@ -15,6 +15,7 @@ export const missionSchema = z.object({
   cadenceMinutes: z.number().int().min(60).max(43200),
   startsAt: z.string().datetime(),
   enabled: z.boolean().default(false),
+  browserRead: z.boolean().optional(),
   expectedRevision: uuid,
 }).strict();
 export type Mission = z.infer<typeof missionSchema>;
@@ -47,7 +48,7 @@ export function previewMission(raw: unknown, rawPolicy: unknown, now: number, la
   }
   const status = !mission.enabled ? 'DISABLED' : !policy.enabled || !policy.automatic ? 'POLICY_BLOCKED' : !slot ? 'NOT_DUE' :
     lastCompletedSlot !== undefined && Date.parse(lastCompletedSlot) >= Date.parse(slot) ? 'ALREADY_COMPLETED' : 'READY';
-  const fingerprint = sha([mission.missionId,mission.ownerId,mission.accountId,mission.title,mission.listingIds,mission.days,mission.cadenceMinutes,mission.startsAt,mission.enabled,mission.expectedRevision,policy.enabled,policy.automatic,policy.collectEvidence,policy.officialApiEvidence??false,policy.maxSpecialists,policy.objectives]);
+  const fingerprint = sha([mission.missionId,mission.ownerId,mission.accountId,mission.title,mission.listingIds,mission.days,mission.cadenceMinutes,mission.startsAt,mission.enabled,mission.expectedRevision,policy.enabled,policy.automatic,policy.collectEvidence,policy.officialApiEvidence??false,policy.maxSpecialists,policy.objectives,...(mission.browserRead?[true]:[])]);
   const batches: MissionBatch[] = [];
   if (status === 'READY') {
     for (let i=0; i<mission.listingIds.length; i+=10) {

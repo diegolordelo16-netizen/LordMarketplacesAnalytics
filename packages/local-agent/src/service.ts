@@ -1,4 +1,4 @@
-import {autonomousStatus,autonomousUpdate,autonomousUpdateSchema,dueAutonomousMissions,dispatchAutonomousMission,pauseAutonomousMission} from './ai/autonomous-store';
+import {autonomousStatus,autonomousUpdate,autonomousUpdateSchema,dueAutonomousMissions,dispatchAutonomousMission,pauseAutonomousMission,missionBrowserRequested} from './ai/autonomous-store';
 import { captureIdentity } from './capture/receipt';
 import {directorScopeSchema,directorSetSchema,directorCreateSchema,directorPlanSchema,directorStepSchema,getDirectorPolicy,readDirectorPolicy,setDirectorPolicy,createDirectorPlan,listDirectorPlans,getDirectorPlan,executeDirectorStep,cancelDirectorPlan,directorDue,pauseDirectorDue} from './ai/director-plans';
 /**
@@ -886,6 +886,7 @@ export class LocalService {
             if(!owner||!scheduleOwnerAllowed(mission.user_id,'use_gemini_workspace')){
               pauseAutonomousMission(db,mission.id,'OWNER_REVOKED');continue;
             }
+            if(missionBrowserRequested(db,mission.id)&&!scheduleOwnerAllowed(mission.user_id,'execute_task')){pauseAutonomousMission(db,mission.id,'OWNER_REVOKED');continue;}
             dispatchAutonomousMission(db,{userId:mission.user_id,role:owner.role,technicalExecutor:'local_scheduler',correlationId:randomUUID()},mission.account_id,mission.id);
           }catch{
             try{pauseAutonomousMission(db,mission.id,'POLICY_OR_DISPATCH_FAILED');}catch{errors.push('Jarvis: pausa sem confirmação de auditoria');}
@@ -6461,6 +6462,7 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
     this.register('autonomous.update',(payload,auth)=>{
       const actor=directorActor(auth),i=autonomousUpdateSchema.parse(payload);
       if(i.action==='CREATE'&&this.readEmergency().paused)throw Error('parada de emergência ativa');
+      if(i.action==='CREATE'&&i.mission.browserRead&&!this.permitted(actor,'execute_task'))throw Error('permissão de navegação necessária');
       return autonomousUpdate(db,actor,i);
     });
     this.register('director.policy.get',(payload,auth)=>getDirectorPolicy(db,directorActor(auth),directorScopeSchema.parse(payload).accountId));

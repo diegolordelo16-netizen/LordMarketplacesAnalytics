@@ -5576,3 +5576,45 @@ describe('Jarvis contextual memory and operational reviews',()=>{
   expect(db.row<{n:number}>('SELECT COUNT(*) n FROM autonomous_mission_batches')?.n).toBe(0);
  });
 });
+
+describe('Jarvis optional read-only browser mission and custom skills',()=>{
+ it('dispatches existing authorized collection, stops it with the mission, and never reclaims stopped work',async()=>{
+  const accountId='jarvis-browser',listingId='jarvis-browser-list',external='MLB123456789',origin='https://vendedores.mercadolivre.com.br',url=origin+'/anuncios',at=new Date().toISOString();
+  seedImportAccount(accountId);
+  db.db.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(listingId,accountId,'mercado_livre',external,'Fixture','ACTIVE',at,at);
+  const captureKey='a'.repeat(64);
+  expect((await call('capture.ingest',{accountId,marketplace:'mercado_livre',pageKind:'seller_listings',url,sourceClass:'A_PRIMARY_UI',referenceAt:at,collectedAt:at,method:'content_script_dom',filterSignature:'period=unknown',listings:[{listingId:external,price:100}],captureKey})).result).toMatchObject({ok:true});
+  expect((await call('navigation.observe',{accountId,origin,route:'/anuncios',pageKind:'seller_listings'})).ok).toBe(true);
+  expect((await call('navigation.experience.record',{accountId,origin,url,goal:'LISTINGS',filterSignature:'period=unknown',captureKey,methods:['capture.ingest'],hash:'b'.repeat(64)})).result).toMatchObject({ok:true});
+  const cfg=await call('director.policy.set',{accountId,expectedRevision:null,policy:{enabled:true,automatic:true,collectEvidence:true,objectives:[{goal:'PROFIT',weight:80}],maxSpecialists:1},confirmed:true});expect(cfg.ok).toBe(true);
+  const revision=(cfg.result as {revision:string}).revision;
+  const mission={missionId:'12345678-1234-4234-8234-123456789022',title:'Revisar estoque',listingIds:[listingId],days:30,cadenceMinutes:60,startsAt:at,expectedRevision:revision};
+  expect((await call('autonomous.update',{action:'CREATE',accountId,mission,confirmed:true})).ok).toBe(false);
+  expect((await call('autonomous.update',{action:'CREATE',accountId,mission:{...mission,browserRead:true},confirmed:true})).ok).toBe(true);
+  await service.processScheduledWork();
+  expect((await call('autonomous.status',{accountId})).result).toMatchObject({missions:[{browserRead:true,status:'WAITING_BROWSER',collections:[{status:'QUEUED'}]}]});
+  const claim=await call('director.collection.claim',{});expect(claim.result).toMatchObject({job:{accountId,url}});
+  expect((await call('autonomous.update',{action:'STOP',accountId,missionId:mission.missionId,confirmed:true})).ok).toBe(true);
+  expect((await call('autonomous.status',{accountId})).result).toMatchObject({missions:[{enabled:false,collections:[{status:'REVIEW',reason:'MISSION_STOPPED_OR_PAUSED'}]}]});
+  expect((await call('director.collection.claim',{})).result).toEqual({job:null});
+ });
+ it('persists a scoped reusable skill and automatically retrieves related context for its mission',async()=>{
+  const accountId='jarvis-skill',listingId='jarvis-skill-list',at=new Date().toISOString();
+  seedImportAccount(accountId);seedImportAccount('jarvis-skill-other');
+  db.db.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(listingId,accountId,'mercado_livre','MLB1234567','Fixture','ACTIVE',at,at);
+  const skill={action:'SAVE_SKILL',accountId,skillId:'12345678-1234-4234-8234-123456789023',expectedRevision:null,title:'Revisar estoque',days:30,cadenceMinutes:60,confirmed:true};
+  const saved=await call('autonomous.update',skill);expect(saved.ok,JSON.stringify(saved.error)).toBe(true);
+  expect((await call('autonomous.update',{...skill,script:'code'})).ok).toBe(false);
+  expect((await call('autonomous.status',{accountId:'jarvis-skill-other'})).result).toMatchObject({customSkills:[]});
+  const note={action:'REMEMBER',accountId,noteId:'12345678-1234-4234-8234-123456789024',expectedRevision:null,category:'GOAL',body:'Revisar estoque toda semana',confirmed:true};
+  expect((await call('autonomous.update',note)).ok).toBe(true);
+  const cfg=await call('director.policy.set',{accountId,expectedRevision:null,policy:{enabled:true,automatic:true,objectives:[{goal:'STOCK',weight:80}],maxSpecialists:2},confirmed:true});expect(cfg.ok).toBe(true);
+  const revision=(cfg.result as {revision:string}).revision;
+  const mission={missionId:'12345678-1234-4234-8234-123456789025',title:skill.title,listingIds:[listingId],days:30,cadenceMinutes:60,startsAt:at,expectedRevision:revision};
+  expect((await call('autonomous.update',{action:'CREATE',accountId,mission,confirmed:true})).ok).toBe(true);
+  db.close();db=new LocalDatabase({file:join(dir,'test.db')});db.migrate();service=build();
+  expect((await call('autonomous.status',{accountId})).result).toMatchObject({customSkills:[{id:skill.skillId,title:skill.title}],missions:[{recalledContext:[{id:note.noteId}]}]});
+  const skillRevision=(saved.result as {customSkills:Array<{revision:string}>}).customSkills[0]!.revision;
+  expect((await call('autonomous.update',{action:'DELETE_SKILL',accountId,skillId:skill.skillId,expectedRevision:skillRevision,confirmed:true})).result).toMatchObject({customSkills:[],missions:[{id:mission.missionId,enabled:true}]});
+ });
+});

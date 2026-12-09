@@ -89,6 +89,7 @@ export function executeDirectorStep(db:LocalDatabase,actor:Actor,i:z.infer<typeo
   if(!step)throw Error('etapa não pertence ao plano');
   if(step.status==='COMPLETED')return {replayed:true,plan:planView(db,p,true)};
   if(p.status!=='PENDING')throw Error('plano encerrado');
+  if(db.row(`SELECT 1 FROM autonomous_mission_batches b JOIN autonomous_missions m ON m.id=b.mission_id WHERE b.plan_id=? AND (m.enabled=0 OR m.pause_reason IS NOT NULL OR m.user_id<>? OR m.account_id<>?)`,p.id,actor.userId,i.accountId))throw Error('missão suspensa ou fora do escopo');
   const cfg=readDirectorPolicy(db,actor.userId,i.accountId);
   if(!cfg.policy.enabled||cfg.revision!==p.policy_revision)throw Error('política revisada; crie um plano novo');
   if(actor.technicalExecutor&&(p.automatic!==1||!cfg.policy.automatic||p.pause_reason!==null||!p.next_at||p.next_at>stamp()))throw Error('etapa automática indisponível');
@@ -123,6 +124,7 @@ export function directorDue(db:LocalDatabase,now=stamp()){
  return db.rows<DirectorDue>(`SELECT p.id,p.user_id,p.account_id,s.id step_id
  FROM director_plans p JOIN director_plan_steps s ON s.plan_id=p.id
  WHERE p.status='PENDING' AND p.automatic=1 AND p.pause_reason IS NULL AND p.next_at<=?
+ AND NOT EXISTS(SELECT 1 FROM autonomous_mission_batches b JOIN autonomous_missions m ON m.id=b.mission_id WHERE b.plan_id=p.id AND (m.enabled=0 OR m.pause_reason IS NOT NULL OR m.user_id<>p.user_id OR m.account_id<>p.account_id))
  AND s.status='PENDING' AND (s.depends_on IS NULL OR EXISTS(SELECT 1 FROM director_plan_steps q WHERE q.id=s.depends_on AND q.plan_id=p.id AND q.status='COMPLETED'))
  ORDER BY p.next_at,p.id,s.position LIMIT 2`,now);
 }
