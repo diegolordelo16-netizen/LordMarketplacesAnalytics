@@ -5670,10 +5670,25 @@ describe('Jarvis optional read-only browser mission and custom skills',()=>{
   expect((await call('autonomous.update',{action:'CREATE',accountId,mission,confirmed:true})).ok).toBe(true);
   await service.processScheduledWork();
   expect((await call('autonomous.status',{accountId})).result).toMatchObject({missions:[{enabled:false,status:'PAUSED',pauseReason:'BROWSER_ROUTE_UNAVAILABLE',collections:[],plans:[{completed:1}]}],lessons:[{reason:'BROWSER_ROUTE_UNAVAILABLE',count:1,automaticRetry:false}]});
+  const suggestion=(await call('autonomous.status',{accountId})).result as {suggestions:Array<{id:string;fingerprint:string;kind?:string;sourceCount:number}>};
+  const recoverySkill=suggestion.suggestions.find(k=>k.id==='SUGGEST_ROUTE_REVIEW')!;
+  expect(recoverySkill).toMatchObject({kind:'RECOVERY_REVIEW',sourceCount:1});
+  const skillId='12345678-1234-4234-8234-123456789061',approve={action:'APPROVE_SUGGESTION',accountId,suggestionId:recoverySkill.id,fingerprint:recoverySkill.fingerprint,skillId,confirmed:true};
+  expect((await call('autonomous.update',{...approve,confirmed:false})).ok).toBe(false);
+  expect((await call('autonomous.update',{...approve,fingerprint:'0'.repeat(64)})).ok).toBe(false);
+  expect((await call('autonomous.update',approve)).result).toMatchObject({customSkills:[{id:skillId,title:'Revisar rota e sessão autorizada'}],missions:[{enabled:false,status:'PAUSED'}]});
+  expect((await call('autonomous.update',approve)).ok).toBe(true);
+  expect((await call('autonomous.update',{...approve,skillId:'12345678-1234-4234-8234-123456789062'})).ok).toBe(false);
+  expect(db.row<{n:number}>("SELECT COUNT(*) n FROM audit_log WHERE action='AUTONOMOUS_SUGGESTION_APPROVED' AND entity_id=?",skillId)?.n).toBe(1);
+  expect(db.row<{n:number}>('SELECT COUNT(*) n FROM autonomous_mission_batches')?.n).toBe(1);
   db.close();db=new LocalDatabase({file:join(dir,'test.db')});db.migrate();service=build();
   await service.processScheduledWork();
-  expect((await call('autonomous.status',{accountId})).result).toMatchObject({missions:[{enabled:false,status:'PAUSED',pauseReason:'BROWSER_ROUTE_UNAVAILABLE'}]});
+  expect((await call('autonomous.status',{accountId})).result).toMatchObject({missions:[{enabled:false,status:'PAUSED',pauseReason:'BROWSER_ROUTE_UNAVAILABLE'}],customSkills:[{id:skillId,title:'Revisar rota e sessão autorizada'}]});
   expect(db.row<{n:number}>('SELECT COUNT(*) n FROM autonomous_mission_batches')?.n).toBe(1);
+  expect((await call('autonomous.update',{action:'STOP',accountId,missionId:mission.missionId,confirmed:true})).ok).toBe(true);
+  const stopped=(await call('autonomous.status',{accountId})).result as {suggestions:Array<{id:string}>};
+  expect(stopped.suggestions.some(x=>x.id==='SUGGEST_ROUTE_REVIEW')).toBe(false);
+  expect((await call('autonomous.update',approve)).ok).toBe(false);
  });
  it('recovers a missing route only after fresh scoped evidence, without replaying the local analysis',async()=>{
   const accountId='jarvis-recover-browser',other='jarvis-recover-other',listingId='jarvis-recover-list',external='MLB123456789',origin='https://vendedores.mercadolivre.com.br',url=origin+'/anuncios',at=new Date().toISOString();

@@ -17,7 +17,7 @@ const defaultPreferences={name:'Jarvis',tone:'EXECUTIVE',focus:'PROFIT'} as cons
 const createSchema=missionSchema.omit({ownerId:true,accountId:true,enabled:true}).extend({listingIds:z.array(account).min(1).max(20).refine(v=>new Set(v).size===v.length)}).strict();
 export const autonomousUpdateSchema=z.discriminatedUnion('action',[
  rememberSchema,forgetSchema,saveSkillSchema,deleteSkillSchema,
- z.object({action:z.literal('APPROVE_SUGGESTION'),accountId:account,suggestionId:z.enum(['SUGGEST_STOCK','SUGGEST_MARGIN','SUGGEST_EVIDENCE']),fingerprint:z.string().regex(/^[a-f0-9]{64}$/),skillId:uuid,confirmed:z.literal(true)}).strict(),
+ z.object({action:z.literal('APPROVE_SUGGESTION'),accountId:account,suggestionId:z.enum(['SUGGEST_STOCK','SUGGEST_MARGIN','SUGGEST_EVIDENCE','SUGGEST_ROUTE_REVIEW','SUGGEST_RECEIPT_REVIEW']),fingerprint:z.string().regex(/^[a-f0-9]{64}$/),skillId:uuid,confirmed:z.literal(true)}).strict(),
  z.object({action:z.literal('PROFILE'),accountId:account,expectedRevision:uuid.nullable(),preferences:preferencesSchema,confirmed:z.literal(true)}).strict(),
  z.object({action:z.literal('RESET_PROFILE'),accountId:account,expectedRevision:uuid,confirmed:z.literal(true)}).strict(),
  z.object({action:z.literal('CREATE'),accountId:account,mission:createSchema,confirmed:z.literal(true)}).strict(),
@@ -68,6 +68,27 @@ export function missionSuggestions(opportunities:ReturnType<typeof missionOpport
   return [{...definition,sourceCount:sources.length,fingerprint:createHash('sha256').update(JSON.stringify([userId,accountId,definition,sources])).digest('hex'),sources,requiresApproval:true as const}];
  });
 }
+/** Derive inert skill proposals from current, audited operational failures.
+ * A saved template does not grant permissions, change policies or retry the failure. */
+function recoverySkillSuggestions(db:LocalDatabase,actor:Actor,accountId:string){
+ getDirectorPolicy(db,actor,accountId);
+ const definitions=[
+  {id:'SUGGEST_ROUTE_REVIEW',pauseReason:'BROWSER_ROUTE_UNAVAILABLE',title:'Revisar rota e sessão autorizada',days:7,cadenceMinutes:1440,reason:'Missão suspensa: validar nova rota antes da recuperação'},
+  {id:'SUGGEST_RECEIPT_REVIEW',pauseReason:'RECEIPT_REVIEW',title:'Revisar integridade de recibos',days:7,cadenceMinutes:1440,reason:'Missão suspensa: preservar recibos e investigar inconsistências'}
+ ] as const;
+ const rows=db.rows<Pick<Row,'id'|'last_slot'|'pause_reason'|'updated_at'>>(`SELECT m.id,m.last_slot,m.pause_reason,m.updated_at FROM autonomous_missions m
+ WHERE m.user_id=? AND m.account_id=? AND m.enabled=0 AND m.pause_reason IN ('BROWSER_ROUTE_UNAVAILABLE','RECEIPT_REVIEW') AND m.last_slot IS NOT NULL
+ AND EXISTS(SELECT 1 FROM audit_log a WHERE a.action='AUTONOMOUS_MISSION_PAUSED' AND a.entity_id=m.id AND a.account_id=m.account_id AND json_extract(CASE WHEN json_valid(a.after_json) THEN a.after_json ELSE '{}' END,'$.reason')=m.pause_reason AND json_extract(CASE WHEN json_valid(a.after_json) THEN a.after_json ELSE '{}' END,'$.initiatorUserId')=m.user_id)
+ ORDER BY m.updated_at DESC,m.id LIMIT 50`,actor.userId,accountId);
+ return definitions.flatMap(({pauseReason,...definition})=>{
+  const sources=rows.filter(row=>row.pause_reason===pauseReason).map(row=>({missionId:row.id,slot:row.last_slot,reason:pauseReason,updatedAt:row.updated_at})).sort((a,b)=>a.missionId.localeCompare(b.missionId));
+  if(!sources.length)return [];
+  return [{...definition,sourceCount:sources.length,fingerprint:createHash('sha256').update(JSON.stringify([actor.userId,accountId,definition,sources])).digest('hex'),sources,requiresApproval:true as const,kind:'RECOVERY_REVIEW' as const}];
+ });
+}
+function allSkillSuggestions(db:LocalDatabase,actor:Actor,accountId:string,opportunities=missionOpportunities(db,actor,accountId)){
+ return [...missionSuggestions(opportunities,actor.userId,accountId),...recoverySkillSuggestions(db,actor,accountId)];
+}
 export function autonomousStatus(db:LocalDatabase,actor:Actor,accountId:string){
  getDirectorPolicy(db,actor,accountId);
  const context=readAutonomousContext(db,actor,accountId);
@@ -76,7 +97,7 @@ export function autonomousStatus(db:LocalDatabase,actor:Actor,accountId:string){
   return {id:row.id,title:m.title,listingIds:m.listingIds,days:m.days,cadenceMinutes:m.cadenceMinutes,enabled:row.enabled===1,nextAt:row.enabled===1?row.next_at:null,lastSlot:row.last_slot,pauseReason:row.pause_reason,browserRead:m.browserRead===true,plans,collections,receiptIssues,recalledContext:recallContext(context,m.title),status:row.pause_reason?'PAUSED':!row.enabled?'STOPPED':receiptIssues.length?'REVIEW':plans.some(p=>p.pauseReason||p.status==='CANCELLED')||collections.some(c=>c.status==='REVIEW')?'REVIEW':plans.some(p=>p.status==='PENDING')?'RUNNING':collections.some(c=>c.status==='QUEUED'||c.status==='CLAIMED')?'WAITING_BROWSER':'SCHEDULED'};
  });
  const opportunities=missionOpportunities(db,actor,accountId),lessons=missionLessons(db,actor,accountId);
- const suggestions=missionSuggestions(opportunities,actor.userId,accountId);
+ const suggestions=allSkillSuggestions(db,actor,accountId,opportunities);
  const usage=db.row<{completed:number;parallel:number}>(`SELECT COUNT(*) completed,COALESCE(SUM(CASE WHEN json_valid(s.result_json) THEN CASE WHEN json_extract(s.result_json,'$.analyses[0].parallelExecution.mode')='LOCAL_WORKERS' THEN 1 ELSE 0 END ELSE 0 END),0) parallel FROM autonomous_missions m JOIN autonomous_mission_batches b ON b.mission_id=m.id JOIN director_plans p ON p.id=b.plan_id AND p.user_id=m.user_id AND p.account_id=m.account_id JOIN director_plan_steps s ON s.plan_id=p.id WHERE m.user_id=? AND m.account_id=? AND s.status='COMPLETED'`,actor.userId,accountId)??{completed:0,parallel:0};
  const models=missionModelUsage(db,actor.userId,accountId);
  return {profile:profile(db,actor,accountId),missions,context,opportunities,lessons,alertHistory:missionAlertHistory(db,actor,accountId),skills:autonomousSkills,customSkills:listCustomSkills(db,actor,accountId),suggestions,usage:{...usage,advisorAttempts:models.attempts,advisorToday:models.today,advisorInconclusive:models.inconclusive,advisorElapsedMs:models.elapsedMs,advisorDailyLimit:AUTONOMOUS_LOCAL_DAILY_LIMIT,externalAiAllowed:false,localWorkerLimit:2},mode:'RECOMMENDATION_ONLY' as const};
@@ -91,13 +112,15 @@ export function autonomousUpdate(db:LocalDatabase,actor:Actor,raw:unknown,recove
   if(i.action==='REMEMBER'||i.action==='FORGET'){
    updateAutonomousContext(db,actor,i);
   }else if(i.action==='APPROVE_SUGGESTION'){
-   const suggestion=missionSuggestions(missionOpportunities(db,actor,i.accountId),actor.userId,i.accountId).find(k=>k.id===i.suggestionId&&k.fingerprint===i.fingerprint);
+   const suggestion=allSkillSuggestions(db,actor,i.accountId).find(k=>k.id===i.suggestionId&&k.fingerprint===i.fingerprint);
    if(!suggestion)throw Error('sugestão alterada ou evidência indisponível; recarregue');
    const previous=db.row<{user_id:string;account_id:string}>('SELECT user_id,account_id FROM autonomous_custom_skills WHERE id=?',i.skillId);
    if(previous){
     if(previous.user_id!==actor.userId||previous.account_id!==i.accountId||!db.row("SELECT 1 FROM audit_log WHERE action='AUTONOMOUS_SUGGESTION_APPROVED' AND entity_id=? AND account_id=? AND actor_user_id=? AND json_extract(after_json,'$.details.fingerprint')=?",i.skillId,i.accountId,actor.userId,i.fingerprint))throw Error('identificador de habilidade indisponível');
     return autonomousStatus(db,actor,i.accountId);
    }
+   // A different client request ID must not create a duplicate active template.
+   if(db.row(`SELECT 1 FROM audit_log a JOIN autonomous_custom_skills k ON k.id=a.entity_id AND k.account_id=a.account_id AND k.user_id=a.actor_user_id WHERE a.action='AUTONOMOUS_SUGGESTION_APPROVED' AND a.account_id=? AND a.actor_user_id=? AND json_extract(CASE WHEN json_valid(a.after_json) THEN a.after_json ELSE '{}' END,'$.details.fingerprint')=?`,i.accountId,actor.userId,i.fingerprint))throw Error('modelo desta sugestão já salvo');
    updateCustomSkill(db,actor,{action:'SAVE_SKILL',accountId:i.accountId,skillId:i.skillId,expectedRevision:null,title:suggestion.title,days:suggestion.days,cadenceMinutes:suggestion.cadenceMinutes,confirmed:true});
    audit(db,actor,i.accountId,i.skillId,'AUTONOMOUS_SUGGESTION_APPROVED',{suggestionId:suggestion.id,fingerprint:suggestion.fingerprint,sources:suggestion.sources,explicit:true,activated:false});
   }else if(i.action==='SAVE_SKILL'||i.action==='DELETE_SKILL'){
