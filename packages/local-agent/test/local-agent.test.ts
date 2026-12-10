@@ -5655,6 +5655,33 @@ describe('Jarvis contextual memory and operational reviews',()=>{
   expect((await call('autonomous.update',{action:'FORGET',accountId,noteId,expectedRevision:noteId,confirmed:true})).ok).toBe(false);
   expect((await call('autonomous.update',{action:'FORGET',accountId,noteId,expectedRevision:revision,confirmed:true})).result).toMatchObject({context:[]});
  });
+ it('recalls a confirmed constraint after real SQLite reopen even when goals saturate the mission context',async()=>{
+  const accountId='jarvis-recall-saturated',listingId='jarvis-recall-list',at=new Date().toISOString();
+  const {randomUUID}=await import('node:crypto');
+  seedImportAccount(accountId);seedImportAccount('jarvis-recall-other');
+  db.db.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(listingId,accountId,'mercado_livre','MLB1234567','Fixture','ACTIVE',at,at);
+  const constraintId=randomUUID();
+  const remember=(noteId:string,category:string,body:string)=>call('autonomous.update',{action:'REMEMBER',accountId,noteId,expectedRevision:null,category,body,confirmed:true});
+  expect((await remember(constraintId,'CONSTRAINT','Não modificar preços')).ok).toBe(true);
+  for(let n=0;n<6;n++)expect((await remember(randomUUID(),'GOAL','Estoque vendas margem '+n)).ok).toBe(true);
+  const cfg=await call('director.policy.set',{accountId,expectedRevision:null,policy:{enabled:true,automatic:true,objectives:[{goal:'STOCK',weight:80}],maxSpecialists:2},confirmed:true});expect(cfg.ok).toBe(true);
+  const mission={missionId:randomUUID(),title:'Estoque vendas margem',listingIds:[listingId],days:30,cadenceMinutes:60,startsAt:at,expectedRevision:(cfg.result as {revision:string}).revision};
+  expect((await call('autonomous.update',{action:'CREATE',accountId,mission,confirmed:true})).ok).toBe(true);
+  const status=async()=>{
+   const r=await call('autonomous.status',{accountId});expect(r.ok).toBe(true);
+   return r.result as {context:Array<{id:string;revision:string}>,missions:Array<{id:string;recalledContext:Array<{id:string;category:string;revision:string}>}>};
+  };
+  const before=await status();
+  const recalled=before.missions.find(m=>m.id===mission.missionId)!.recalledContext;
+  expect(recalled).toHaveLength(5);expect(recalled.some(n=>n.id===constraintId&&n.category==='CONSTRAINT')).toBe(true);
+  db.close();db=new LocalDatabase({file:join(dir,'test.db')});db.migrate();service=build();
+  const after=await status();expect(after.missions.find(m=>m.id===mission.missionId)!.recalledContext).toEqual(recalled);
+  expect((await call('autonomous.status',{accountId:'jarvis-recall-other'})).result).toMatchObject({context:[],missions:[]});
+  const revision=after.context.find(n=>n.id===constraintId)!.revision;
+  expect((await call('autonomous.update',{action:'FORGET',accountId,noteId:constraintId,expectedRevision:revision,confirmed:true})).ok).toBe(true);
+  expect((await status()).missions.find(m=>m.id===mission.missionId)!.recalledContext.some(n=>n.id===constraintId)).toBe(false);
+  expect(db.row<{n:number}>("SELECT COUNT(*) n FROM audit_log WHERE after_json LIKE '%Não modificar preços%'")?.n).toBe(0);
+ });
  it('records actual scheduler pauses as review lessons without retry or invented commercial results',async()=>{
   const accountId='jarvis-lessons',listingId='jarvis-lesson-list',at=new Date().toISOString();
   seedImportAccount(accountId);
