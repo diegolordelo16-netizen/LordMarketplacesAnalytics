@@ -1,5 +1,5 @@
 import {describe,it,expect,vi} from 'vitest';
-import {classifyAutonomousCommand,autonomousCommandReply,localRecognitionAvailable,localRecognitionProbe,listenLocalCommand} from '../panel/src/autonomous-voice.js';
+import {classifyAutonomousCommand,autonomousCommandReply,buildAutonomousSummary,freshAutonomousReply,localRecognitionAvailable,localRecognitionProbe,listenLocalCommand} from '../panel/src/autonomous-voice.js';
 describe('Jarvis local read-only voice commands',()=>{
  it('classifies bounded Portuguese queries and rejects mutating commands',()=>{
   expect(classifyAutonomousCommand('Jarvis, missões!')).toBe('MISSIONS');
@@ -7,6 +7,29 @@ describe('Jarvis local read-only voice commands',()=>{
   expect(classifyAutonomousCommand('Jarvis, alterar preço')).toBeNull();
   expect(classifyAutonomousCommand('mostrar custos e publicar')).toBeNull();
   expect(autonomousCommandReply('consumo',{brief:'r',missions:'m',opportunities:'o',failures:'f',usage:'u'})).toBe('u');
+ });
+ it('reports prioritized read-only next steps without inventing an opportunity',()=>{
+  const data={profile:{preferences:{name:'Jarvis'}},missions:[],opportunities:[],lessons:[]};
+  expect(buildAutonomousSummary(data).next).toContain('não comprova ausência');
+  expect(buildAutonomousSummary({...data,opportunities:[{tier:'PROTECT_MARGIN'},{tier:'PROTECT_STOCK'}]}).next).toContain('margem observada');
+  expect(buildAutonomousSummary({...data,missions:[{status:'PAUSED'}],opportunities:[{tier:'PROTECT_MARGIN'}]}).next).toContain('suspensa');
+  expect(classifyAutonomousCommand('Jarvis, próximo passo')).toBe('NEXT');
+  expect(classifyAutonomousCommand('próximo passo e publicar')).toBeNull();
+ });
+ it('reads fresh state every time and drops stale or unauthorized responses',async()=>{
+  const data={profile:{preferences:{name:'Jarvis'}},missions:[],opportunities:[],lessons:[]};
+  const read=vi.fn(async()=>data);
+  expect(await freshAutonomousReply('próximo passo',read,()=>true)).toContain('Nenhuma prioridade');
+  read.mockResolvedValue({...data,missions:[{status:'WAITING_BROWSER',enabled:true}] as never[]});
+  expect(await freshAutonomousReply('próximo passo',read,()=>true)).toContain('navegador autorizado');
+  expect(read).toHaveBeenCalledTimes(2);
+  let current=true;
+  const delayed=async()=>{current=false;return data;};
+  expect(await freshAutonomousReply('resumo',delayed,()=>current)).toBeNull();
+  expect(await freshAutonomousReply('resumo',async()=>{throw Error('denied');},()=>true)).toContain('Não foi possível');
+  const untouched=vi.fn(async()=>data);
+  expect(await freshAutonomousReply('alterar preço',untouched,()=>true)).toContain('Comando não reconhecido');
+  expect(untouched).not.toHaveBeenCalled();
  });
  it('does not start legacy or unavailable recognition',async()=>{
   const start=vi.fn();

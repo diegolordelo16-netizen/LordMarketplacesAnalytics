@@ -6,6 +6,7 @@ export function classifyAutonomousCommand(text){
  if(/^(oportunidades|mostrar oportunidades|listar oportunidades)$/.test(s))return 'OPPORTUNITIES';
  if(/^(falhas|mostrar falhas|listar falhas)$/.test(s))return 'FAILURES';
  if(/^(consumo|custos|mostrar consumo|mostrar custos)$/.test(s))return 'USAGE';
+ if(/^(o que falta|proximo passo|proxima prioridade|o que fazer agora|qual o proximo passo)$/.test(s))return 'NEXT';
  return null;
 }
 export function autonomousCommandReply(text,summary){
@@ -15,8 +16,48 @@ export function autonomousCommandReply(text,summary){
  case 'OPPORTUNITIES':return summary.opportunities;
  case 'FAILURES':return summary.failures;
  case 'USAGE':return summary.usage;
- default:return 'Comando não reconhecido. Use resumo, missões, oportunidades, falhas ou consumo. Nenhuma ação foi executada.';
+ case 'NEXT':return summary.next??'Próximo passo indisponível. Consulte o estado atual.';
+ default:return 'Comando não reconhecido. Use resumo, missões, oportunidades, falhas, consumo ou próximo passo. Nenhuma ação foi executada.';
  }
+}
+/** Build a read-only briefing from the current authenticated account. No inferred profit,
+ * task execution, provider calls or cached commercial advice. */
+export function buildAutonomousSummary(data){
+ if(!data||!Array.isArray(data.missions)||!Array.isArray(data.opportunities)||!Array.isArray(data.lessons)||!data.profile?.preferences?.name)throw Error('Estado indisponível');
+ const missions=data.missions,opportunities=data.opportunities,lessons=data.lessons;
+ const active=missions.filter(m=>m.enabled).length;
+ const blocked=missions.filter(m=>m.status==='PAUSED'||m.status==='REVIEW');
+ const waiting=missions.filter(m=>m.status==='WAITING_BROWSER').length;
+ const running=missions.filter(m=>m.status==='RUNNING').length;
+ const margin=opportunities.filter(o=>o.tier==='PROTECT_MARGIN').length;
+ const stock=opportunities.filter(o=>o.tier==='PROTECT_STOCK').length;
+ const evidence=opportunities.filter(o=>o.tier==='COLLECT_EVIDENCE').length;
+ const finance=opportunities.filter(o=>o.tier==='RECONCILE_FINANCE').length;
+ const review=opportunities.filter(o=>o.tier==='REVIEW_RECOMMENDATIONS').length;
+ let next;
+ if(blocked.length)next='Revisar '+blocked.length+' missão(ões) suspensa(s) ou em revisão. Verifique os recibos e a autorização antes de retomar.';
+ else if(margin)next='Revisar '+margin+' alerta(s) de margem observada. Nenhuma alteração de preço autorizada.';
+ else if(stock)next='Revisar '+stock+' alerta(s) de estoque observado. Nenhuma alteração de estoque autorizada.';
+ else if(waiting)next='Conferir '+waiting+' missão(ões) aguardando o navegador autorizado.';
+ else if(evidence||finance)next='Revisar '+(evidence+finance)+' pendência(s) de evidência ou conciliação.';
+ else if(review)next='Revisar '+review+' recomendação(ões) registradas.';
+ else if(running)next='Há '+running+' missão(ões) em execução. Consulte novamente após o ciclo.';
+ else next='Nenhuma prioridade disponível nesta consulta; isso não comprova ausência de riscos comerciais.';
+ return {brief:data.profile.preferences.name+'. '+active+' missões ativas. '+opportunities.length+' prioridades para revisão. '+next+' Nenhuma ação comercial automática.',
+ missions:'Missões ativas: '+active+'. Missões suspensas: '+blocked.length+'. Aguardando navegador: '+waiting+'. Em execução: '+running+'.',
+ opportunities:'Prioridades para revisão: '+opportunities.length+'. Margem: '+margin+'. Estoque: '+stock+'. Evidências: '+evidence+'. Conciliação: '+finance+'. Recomendações: '+review+'. Consulte a tabela de evidências.',
+ failures:'Tipos de falha registrados: '+lessons.length+'. Consulte o histórico operacional.',
+ usage:'Etapas concluídas: '+(data.usage?.completed??0)+'. Consultas Qwen hoje: '+(data.usage?.advisorToday??0)+'. IA externa bloqueada nas missões.',next};
+}
+/** Suppress late responses after account/view/request changes, never reuse a stale snapshot. */
+export async function freshAutonomousReply(text,read,current){
+ if(!current())return null;
+ try{
+  if(!classifyAutonomousCommand(text))return autonomousCommandReply(text,{});
+  const data=await read();
+  if(!current())return null;
+  return autonomousCommandReply(text,buildAutonomousSummary(data));
+ }catch{return current()?'Não foi possível consultar o estado atual do Jarvis. Nenhuma ação foi executada.':null;}
 }
 /** Never start the legacy/network recognition path. Do not install language packs. */
 export async function localRecognitionProbe(Recognition){

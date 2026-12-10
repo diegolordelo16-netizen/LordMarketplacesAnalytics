@@ -1129,14 +1129,13 @@ function directorAccount(){
 function autonomousMarkup(data,director){
  if(!data||!director)return '';
  const p=data.profile.preferences,cfg=director.policy,ready=cfg.enabled&&cfg.automatic&&!cfg.officialApiEvidence&&director.revision;
- const voiceSummary={brief:p.name+'. '+data.missions.filter(m=>m.enabled).length+' missões ativas. '+data.opportunities.length+' prioridades para revisão. Nenhuma ação comercial automática.',missions:'Missões ativas: '+data.missions.filter(m=>m.enabled).length+'. Missões suspensas: '+data.missions.filter(m=>m.status==='PAUSED'||m.status==='REVIEW').length+'.',opportunities:'Prioridades para revisão: '+data.opportunities.length+'. Consulte a tabela de evidências.',failures:'Tipos de falha registrados: '+data.lessons.length+'. Consulte o histórico operacional.',usage:'Etapas concluídas: '+(data.usage?.completed??0)+'. Consultas Qwen hoje: '+(data.usage?.advisorToday??0)+'. IA externa bloqueada nas missões.'};
  return card('Jarvis 5.0 — missões locais',`
  <p class="muted small">Experimental. Recomendações locais e coleta de leitura opcional em rotas verificadas do Director. As preferências não alteram permissões nem ativam voz. Até dois planos avançam por ciclo. O serviço instalado usa até duas threads para especialistas elegíveis; a gravação continua transacional.</p>
- <div id="autonomous-config" data-account="${esc(state.accountId)}" data-revision="${esc(data.profile.revision||'')}" data-policy="${esc(director.revision||'')}" data-voice="${esc(JSON.stringify(voiceSummary))}">
+ <div id="autonomous-config" data-account="${esc(state.accountId)}" data-revision="${esc(data.profile.revision||'')}" data-policy="${esc(director.revision||'')}">
  <div class="form-grid"><label>Identidade<input id="autonomous-name" maxlength="40" value="${esc(p.name)}"></label><label>Estilo<select id="autonomous-tone">${['DIRECT','DETAILED','EXECUTIVE'].map(x=>'<option '+(p.tone===x?'selected':'')+'>'+x+'</option>').join('')}</select></label><label>Foco preferido<select id="autonomous-focus">${['PROFIT','STOCK','CONVERSION','GROWTH'].map(x=>'<option '+(p.focus===x?'selected':'')+'>'+x+'</option>').join('')}</select></label></div>
  <button class="btn" data-act="autonomous-profile">Salvar preferências</button> <button class="btn" data-act="autonomous-reset" ${data.profile.revision?'':'disabled'}>Restaurar padrão</button>
- <button class="btn" data-act="autonomous-brief" data-brief="${esc(p.name+'. '+data.missions.filter(m=>m.enabled).length+' missões ativas. '+data.opportunities.length+' prioridades para revisão. '+data.lessons.length+' tipos de falha registrados. Nenhuma ação comercial automática.')}">Ouvir briefing local</button>
- <div class="form-grid"><label>Consulta ao Jarvis<input id="autonomous-command-text" maxlength="160" placeholder="Ex.: missões, oportunidades, falhas"></label></div>
+ <button class="btn" data-act="autonomous-brief">Ouvir briefing local</button>
+ <div class="form-grid"><label>Consulta ao Jarvis<input id="autonomous-command-text" maxlength="160" placeholder="Ex.: missões, oportunidades, próximo passo"></label></div>
  <button class="btn" data-act="autonomous-command">Consultar</button> <button class="btn" data-act="autonomous-listen">Falar (somente local)</button>
  <p class="muted small">Comandos de consulta somente. Microfone ativado apenas sob demanda, sem reconhecimento remoto; se indisponível, digite.</p>
  <p id="autonomous-brief-status" role="status" class="muted small"></p>
@@ -1171,6 +1170,12 @@ function autonomousAccount(){
  const host=$('#autonomous-config');
  if(!host||host.dataset.account!==state.accountId)throw Error('Loja mudou; recarregue.');
  return host;
+}
+// Each read is bound to the current view, account and most recent request.
+function autonomousReplyContext(host){
+ const accountId=host.dataset.account,request=crypto.randomUUID();
+ host.dataset.replyId=request;
+ return {read:()=>api('autonomous.status',{accountId}),current:()=>host.isConnected&&state.accountId===accountId&&host.dataset.replyId===request};
 }
 async function viewAgents() {
   const failures=[];
@@ -4118,11 +4123,15 @@ const ACTIONS = {
     $('#autonomous-days').value=d.days;
     $('#autonomous-cadence').value=d.cadence;
   },
-  'autonomous-brief':async d=>{
-    autonomousAccount();
+  'autonomous-brief':async()=>{
+    const host=autonomousAccount(),context=autonomousReplyContext(host);
     const status=$('#autonomous-brief-status'),synth=globalThis.speechSynthesis;
     if(!status)return;
-    status.textContent=d.brief||'Briefing indisponível.';
+    status.textContent='Consultando estado atual...';
+    const voiceModule=await import('./autonomous-voice.js');
+    const reply=await voiceModule.freshAutonomousReply('resumo',context.read,context.current);
+    if(reply===null||!context.current())return;
+    status.textContent=reply;
     if(!synth||typeof globalThis.SpeechSynthesisUtterance!=='function'||synth.speaking||synth.pending)return;
     const voice=synth.getVoices().find(v=>v.localService===true&&/^pt-br$/i.test(v.lang.replace('_','-')));
     if(!voice){status.textContent+=' Voz local PT-BR indisponível.';return;}
@@ -4131,18 +4140,21 @@ const ACTIONS = {
     try{synth.speak(utterance);}catch{status.textContent+=' Narração indisponível.';}
   },
   'autonomous-command':async()=>{
-    const host=autonomousAccount(),text=$('#autonomous-command-text')?.value??'';
+    const host=autonomousAccount(),text=$('#autonomous-command-text')?.value??'',context=autonomousReplyContext(host);
+    const status=$('#autonomous-brief-status');
+    status.textContent='Consultando estado atual...';
     const voice=await import('./autonomous-voice.js');
-    if(!host.isConnected||host.dataset.account!==state.accountId)return;
-    $('#autonomous-brief-status').textContent=voice.autonomousCommandReply(text,JSON.parse(host.dataset.voice));
+    const reply=await voice.freshAutonomousReply(text,context.read,context.current);
+    if(reply!==null&&context.current())status.textContent=reply;
   },
   'autonomous-listen':async()=>{
     const host=autonomousAccount(),status=$('#autonomous-brief-status');
     if(host.dataset.listening==='true')return;
     host.dataset.listening='true';
+    const context=autonomousReplyContext(host);
+    const current=()=>context.current()&&!document.hidden;
     try{
       const voice=await import('./autonomous-voice.js');
-      const current=()=>host.isConnected&&host.dataset.account===state.accountId&&!document.hidden;
       if(!current())return;
       status.textContent='Verificando reconhecimento local PT-BR...';
       let diagnostic='UNAVAILABLE';
@@ -4156,8 +4168,9 @@ const ACTIONS = {
         status.textContent=(messages[diagnostic]||'Reconhecimento local indisponível ou encerrado.')+' Digite a consulta. Nenhum áudio será enviado a serviços externos.';
         return;
       }
-      status.textContent=voice.autonomousCommandReply(text,JSON.parse(host.dataset.voice));
-    }catch{if(host.isConnected)status.textContent='Reconhecimento local indisponível. Digite a consulta.';}
+      const reply=await voice.freshAutonomousReply(text,context.read,current);
+      if(reply!==null&&current())status.textContent=reply;
+    }catch{if(current())status.textContent='Reconhecimento local indisponível. Digite a consulta.';}
     finally{delete host.dataset.listening;}
   },
   'autonomous-approve-suggestion':async d=>{
