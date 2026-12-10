@@ -2656,7 +2656,7 @@ async function browserAgentCommand(action,input={},directorJobId=null){
    if(input.goal==='CUSTOM'&&!browserAgentWords(custom).length)throw Error('descreva o objetivo personalizado');
    const maxAi=Number.isInteger(input.maxAi)&&input.maxAi>=0&&input.maxAi<=5?input.maxAi:0;
    if(maxAi&&(input.aiWeb===true||input.aiApi===true)&&input.confirmedExternal!==true)throw Error('confirme o planejamento externo');
-   const job={id:directorJobId??crypto.randomUUID(),...(directorJobId?{directorJob:true}:{}),ownerId:s.ownerId,status:'RUNNING',goal:input.goal,custom,aiWeb:input.aiWeb===true,aiApi:input.aiApi===true,maxAi,aiUsed:0,menus:input.menus===true,explore:input.explore===true,readRoutes:input.readRoutes===true,readTabs:input.readTabs===true,collectTabs:input.collectTabs===true,autoRecover:input.autoRecover===true,maxRetries:Number.isInteger(input.maxRetries)&&input.maxRetries>=1&&input.maxRetries<=5?input.maxRetries:3,maxMenus:Number.isInteger(input.maxMenus)&&input.maxMenus>=1&&input.maxMenus<=20?input.maxMenus:6,discovered:[],accountId,maxPages:input.maxPages,scroll:input.scroll===true,queue:[...new Set(seeds)],seeds:[...new Set(seeds)],seen:[],results:[],current:null,tabId:null,attempts:0,startedAt:Date.now()};
+   const job={id:directorJobId??crypto.randomUUID(),...(directorJobId?{directorJob:true}:{}),ownerId:s.ownerId,status:'RUNNING',handoffOffer:!directorJobId&&input.handoffOffer===true,goal:input.goal,custom,aiWeb:input.aiWeb===true,aiApi:input.aiApi===true,maxAi,aiUsed:0,menus:input.menus===true,explore:input.explore===true,readRoutes:input.readRoutes===true,readTabs:input.readTabs===true,collectTabs:input.collectTabs===true,autoRecover:input.autoRecover===true,maxRetries:Number.isInteger(input.maxRetries)&&input.maxRetries>=1&&input.maxRetries<=5?input.maxRetries:3,maxMenus:Number.isInteger(input.maxMenus)&&input.maxMenus>=1&&input.maxMenus<=20?input.maxMenus:6,discovered:[],accountId,maxPages:input.maxPages,scroll:input.scroll===true,queue:[...new Set(seeds)],seeds:[...new Set(seeds)],seen:[],results:[],current:null,tabId:null,attempts:0,startedAt:Date.now()};
    await browserAgentEvent(job,'START',undefined,job.queue.length);
    if(accountId)for(const origin of new Set(seeds.map(u=>new URL(u).origin))){
     try{const saved=await callService('navigation.experience.get',{accountId,origin,goal:job.goal});
@@ -2743,7 +2743,7 @@ async function directorVerifiedPage(job,tabId,url){
 // Release the page lock once on the first manual page, after the verified load.
 // A short, persisted offer survives worker suspension; the normal alarm is a fallback.
 function browserAgentHandoffDelay(job,now){
- if(job.directorJob||job.handoffDetached||job.captureStarted||job.pendingReceipt||job.tabProgress||job.planPending||job.seen.length)return 0;
+ if(job.handoffOffer!==true||job.directorJob||job.handoffDetached||job.captureStarted||job.pendingReceipt||job.tabProgress||job.planPending||job.seen.length)return 0;
  if(job.handoffReadyUntil===undefined)job.handoffReadyUntil=now+15000;
  return Math.max(0,job.handoffReadyUntil-now);
 }

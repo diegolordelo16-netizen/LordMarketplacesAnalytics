@@ -80,9 +80,16 @@ try{
   await panel.locator('#agent-account').selectOption('');
   for(const name of ['scroll','menus','explore','read-routes','read-tabs','collect-tabs','ai-web','ai-api'])await panel.locator('#agent-'+name).uncheck();
   await panel.locator('#agent-max-ai').fill('0');
+  await panel.locator('#agent-handoff-offer').check();
   panel.once('dialog',d=>d.accept());
   await panel.locator('#agent-start').click();
-  await panel.waitForFunction(()=>document.querySelector('#agent-state')?.textContent?.includes('Página pronta:'),{},{timeout:45000});
+  const deadline=Date.now()+45000;
+  while(Date.now()<deadline){
+   await panel.locator('#agent-refresh').click();
+   if((await panel.locator('#agent-state').textContent())?.includes('Página pronta:'))break;
+   await sleep(200);
+  }
+  assert.match(await panel.locator('#agent-state').textContent(),/Página pronta:/);
   const before=await worker.evaluate(()=>browserAgentLoad());
   assert.equal(before.job.status,'RUNNING');assert.ok(Number.isInteger(before.job.tabId));
   const tabId=before.job.tabId,jobId=before.job.id;
