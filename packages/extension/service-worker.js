@@ -2670,6 +2670,28 @@ async function browserAgentCommand(action,input={},directorJobId=null){
   }
   if(!s.job)throw Error('nenhum trabalho');
   const job=s.job;
+  if(action==='handoff'){
+   if(input.confirmed!==true||job.directorJob||!['RUNNING','PAUSED'].includes(job.status))throw Error('transferência disponível apenas em navegação iniciada no painel');
+   if(job.captureStarted||job.pendingReceipt||job.tabProgress||job.planPending)throw Error('aguarde a confirmação da etapa em curso antes de assumir');
+   const raw=job.current??job.seen.at(-1)??job.queue[0];
+   if(!raw)throw Error('nenhuma página disponível para assumir');
+   const url=browserAgentUrl(raw,s.sites,job.seeds.includes(raw)||(job.explore===true&&(job.discovered??[]).includes(raw)));
+   if(!url||url!==raw)throw Error('página fora do escopo autorizado');
+   const origin=new URL(url).origin;
+   if(!await browserAgentPermission(origin))throw Error('permissão do site revogada');
+   const tab=job.tabId?await chrome.tabs.get(job.tabId).catch(()=>null):null;
+   if(tab&&tab.url!==url)throw Error('a aba mudou; confirme a página antes de assumir');
+   await browserAgentEvent(job,'PAUSED',origin);
+   job.status='PAUSED';job.tabId=null;
+   browserAgentLog(s,'HANDOFF',origin);
+   await browserAgentSave(s);
+   // The durable pause and detach come first. No resume, stop or cleanup owns this tab again.
+   if(tab){
+    await chrome.tabs.update(tab.id,{active:true});
+    await chrome.windows.update(tab.windowId,{focused:true});
+   }else await chrome.tabs.create({url,active:true});
+   return s;
+  }
   if(action==='pause'){if(job.status!=='RUNNING')throw Error('trabalho não está ativo');await browserAgentEvent(job,'PAUSED');job.status='PAUSED';}
   else if(action==='resume'){if(job.status!=='PAUSED')throw Error('trabalho não está pausado');if(job.captureStarted&&!job.pendingReceipt)throw Error('captura incerta: confira a fila e encerre o trabalho antes de iniciar outro');if(Date.now()-job.startedAt>86400000)throw Error('trabalho expirado; inicie outro');await browserAgentEvent(job,'RESUME');job.status='RUNNING';job.attempts=0;if(job.pendingReceipt)job.pendingReceipt.at=Date.now();}
   else throw Error('comando desconhecido');
