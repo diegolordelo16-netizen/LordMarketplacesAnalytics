@@ -58,6 +58,29 @@ describe('Lord Profit do Cockpit', () => {
     expect(() => simulate({ ...input, cost: -1 })).toThrow('Valor inválido');
     expect(() => simulate({ ...input, platform: '__proto__' })).toThrow('canal válido');
   });
+  it('inverte descontos sequenciais em centavos sem ultrapassar o limite da vitrine', () => {
+    const example = simulate(input);
+    expect(example.listFloor).toBe(13504);
+    expect(example.listTarget).toBe(18858);
+    expect(example.listTargetAffiliate).toBe(20671);
+    const pairs = [['floor','listFloor'],['affiliateFloor','listAffiliateFloor'],
+      ['target','listTarget'],['targetAffiliate','listTargetAffiliate']];
+    for (const mode of ['manual','v15']) for (const platform of ['shopee','mercado','tiktok','shein','temu'])
+      for (const offer of [0,1000,4999,9999]) for (const coupon of [0,500,3333,9999])
+        for (const tax of [600,10000]) {
+          const x = {...input, mode, platform, offer, coupon, tax, listPrice:100000000};
+          const final = (p: number) => Math.round(Math.round(p*(10000-offer)/10000)*(10000-coupon)/10000);
+          const result = simulate(x);
+          for (const [k,l] of pairs) {
+            const target = result[k], list = result[l];
+            if (target === null || final(x.listPrice) < target) expect(list).toBeNull();
+            else {
+              expect(final(list)).toBe(target);
+              expect(list === 1 || final(list-1) < target).toBe(true);
+            }
+          }
+        }
+  });
   it('protege CSV contra fórmulas e não usa bibliotecas externas', () => {
     expect(csvCell(' =1+1')).toBe('"\' =1+1"');
     expect(csvCell('ABC;"X"')).toBe('"ABC;""X"""');
