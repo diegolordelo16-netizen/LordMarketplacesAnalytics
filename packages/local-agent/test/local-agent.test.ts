@@ -5392,6 +5392,14 @@ describe('Director collection — real SQLite and capture receipts',()=>{
   expect((await call('director.learning.observe',input)).result).toMatchObject({ok:true,replayed:true,causalProof:false});
   expect((await call('director.learning.observe',{...input,metric:'gmv'})).ok).toBe(false);
   expect(db.row<{n:number}>('SELECT COUNT(*) n FROM director_verified_outcomes WHERE recommendation_id=?',recommendationId)?.n).toBe(1);
+  const {observedLearning,learningPolicySchema}=await import('../src/control/observed-learning');
+  const owner=db.row<{user_id:string}>('SELECT user_id FROM director_verified_outcomes WHERE recommendation_id=?',recommendationId)!.user_id;
+  db.close();db=new LocalDatabase({file:join(dir,'test.db')});db.migrate();service=build();
+  const validated=learningPolicySchema.parse(policy);
+  const own=observedLearning(db,accountId,validated,new Date(),true,owner);
+  expect(own.groups).toEqual([expect.objectContaining({observations:1,successes:1,status:'INSUFFICIENT'})]);
+  expect(observedLearning(db,accountId,validated,new Date(),true,'unrelated-owner').groups).toEqual([]);
+  expect(observedLearning(db,accountId,validated,new Date(),true).groups).toEqual(own.groups);
  });
  it('persists a confirmed local reader and revalidates a different capture after SQLite restart',async()=>{
   const {base,job,revision}=await setup();
@@ -5579,6 +5587,21 @@ describe('Jarvis contextual memory and operational reviews',()=>{
 });
 
 describe('Jarvis optional read-only browser mission and custom skills',()=>{
+ it('pauses a browser mission with missing verified route and preserves analysis receipts',async()=>{
+  const accountId='jarvis-no-route',listingId='jarvis-no-route-list',at=new Date().toISOString();
+  seedImportAccount(accountId);
+  db.db.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(listingId,accountId,'mercado_livre','MLB1234567','Fixture','ACTIVE',at,at);
+  const cfg=await call('director.policy.set',{accountId,expectedRevision:null,policy:{enabled:true,automatic:true,collectEvidence:true,objectives:[{goal:'PROFIT',weight:100}],maxSpecialists:1},confirmed:true});
+  expect(cfg.ok).toBe(true);
+  const mission={missionId:'12345678-1234-4234-8234-123456789048',title:'Revisar dados faltantes',listingIds:[listingId],days:30,cadenceMinutes:60,startsAt:at,expectedRevision:(cfg.result as {revision:string}).revision,browserRead:true};
+  expect((await call('autonomous.update',{action:'CREATE',accountId,mission,confirmed:true})).ok).toBe(true);
+  await service.processScheduledWork();
+  expect((await call('autonomous.status',{accountId})).result).toMatchObject({missions:[{enabled:false,status:'PAUSED',pauseReason:'BROWSER_ROUTE_UNAVAILABLE',collections:[],plans:[{completed:1}]}],lessons:[{reason:'BROWSER_ROUTE_UNAVAILABLE',count:1,automaticRetry:false}]});
+  db.close();db=new LocalDatabase({file:join(dir,'test.db')});db.migrate();service=build();
+  await service.processScheduledWork();
+  expect((await call('autonomous.status',{accountId})).result).toMatchObject({missions:[{enabled:false,status:'PAUSED',pauseReason:'BROWSER_ROUTE_UNAVAILABLE'}]});
+  expect(db.row<{n:number}>('SELECT COUNT(*) n FROM autonomous_mission_batches')?.n).toBe(1);
+ });
  it('learns from distinct persisted Qwen outcomes and enforces the UTC budget after restart',async()=>{
   const accountId='jarvis-budget',listingId='jarvis-budget-list',external='MLB123456789',origin='https://vendedores.mercadolivre.com.br',url=origin+'/anuncios',at=new Date().toISOString();
   seedImportAccount(accountId);

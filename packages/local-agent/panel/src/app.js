@@ -4145,9 +4145,17 @@ const ACTIONS = {
       const current=()=>host.isConnected&&host.dataset.account===state.accountId&&!document.hidden;
       if(!current())return;
       status.textContent='Verificando reconhecimento local PT-BR...';
-      const text=await voice.listenLocalCommand(globalThis.SpeechRecognition??globalThis.webkitSpeechRecognition,current);
+      let diagnostic='UNAVAILABLE';
+      const text=await voice.listenLocalCommand(globalThis.SpeechRecognition??globalThis.webkitSpeechRecognition,current,value=>{
+        diagnostic=value;
+        if(current()&&value==='LISTENING')status.textContent='Ouvindo localmente (PT-BR)...';
+      });
       if(!current())return;
-      if(text===null){status.textContent='Reconhecimento local indisponível ou encerrado. Digite a consulta.';return;}
+      if(text===null){
+        const messages={UNSUPPORTED:'Este navegador não oferece reconhecimento local compatível.',PROBE_TIMEOUT:'A verificação de voz local excedeu o tempo limite.',LANGUAGE_UNAVAILABLE:'Pacote de voz local PT-BR indisponível.',PERMISSION_DENIED:'Permissão de microfone negada.',MICROPHONE_UNAVAILABLE:'Microfone indisponível.',NO_SPEECH:'Nenhuma fala reconhecida.',CAPTURE_TIMEOUT:'Tempo de escuta encerrado.',PROBE_FAILED:'Falha ao consultar a voz local.',CAPTURE_FAILED:'Falha na captura local.'};
+        status.textContent=(messages[diagnostic]||'Reconhecimento local indisponível ou encerrado.')+' Digite a consulta. Nenhum áudio será enviado a serviços externos.';
+        return;
+      }
       status.textContent=voice.autonomousCommandReply(text,JSON.parse(host.dataset.voice));
     }catch{if(host.isConnected)status.textContent='Reconhecimento local indisponível. Digite a consulta.';}
     finally{delete host.dataset.listening;}

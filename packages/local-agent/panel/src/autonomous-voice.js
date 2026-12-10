@@ -19,26 +19,33 @@ export function autonomousCommandReply(text,summary){
  }
 }
 /** Never start the legacy/network recognition path. Do not install language packs. */
-export async function localRecognitionAvailable(Recognition){
- if(typeof Recognition!=='function'||typeof Recognition.available!=='function'||!('processLocally' in Recognition.prototype))return false;
+export async function localRecognitionProbe(Recognition){
+ if(typeof Recognition!=='function'||typeof Recognition.available!=='function'||!('processLocally' in Recognition.prototype))return 'UNSUPPORTED';
  let timer;
- try{return await Promise.race([Recognition.available({langs:['pt-BR'],processLocally:true}),new Promise(resolve=>{timer=setTimeout(()=>resolve('unavailable'),5000);})])==='available';}catch{return false;}finally{clearTimeout(timer);}
+ try{
+  const result=await Promise.race([Recognition.available({langs:['pt-BR'],processLocally:true}),new Promise(resolve=>{timer=setTimeout(()=>resolve('timeout'),5000);})]);
+  return result==='available'?'READY':result==='timeout'?'PROBE_TIMEOUT':result==='downloadable'||result==='downloading'?'LANGUAGE_UNAVAILABLE':'UNAVAILABLE';
+ }catch{return 'PROBE_FAILED';}finally{clearTimeout(timer);}
 }
-export async function listenLocalCommand(Recognition,onReady=()=>true){
- if(!await localRecognitionAvailable(Recognition)||!onReady())return null;
+export async function localRecognitionAvailable(Recognition){return await localRecognitionProbe(Recognition)==='READY';}
+export async function listenLocalCommand(Recognition,onReady=()=>true,onStatus=()=>{}){
+ const capability=await localRecognitionProbe(Recognition);
+ if(!onReady()){onStatus('CANCELLED');return null;}
+ if(capability!=='READY'){onStatus(capability);return null;}
  return await new Promise(resolve=>{
   let settled=false,rec;
-  const finish=value=>{if(settled)return;settled=true;clearTimeout(timer);clearInterval(watch);try{rec?.abort();}catch{}resolve(value);};
-  const timer=setTimeout(()=>finish(null),12000);
-  const watch=setInterval(()=>{if(!onReady())finish(null);},150);
+  const finish=(value,status)=>{if(settled)return;settled=true;clearTimeout(timer);clearInterval(watch);try{rec?.abort();}catch{}onStatus(status);resolve(value);};
+  const timer=setTimeout(()=>finish(null,'CAPTURE_TIMEOUT'),12000);
+  const watch=setInterval(()=>{if(!onReady())finish(null,'CANCELLED');},150);
   try{
    rec=new Recognition();rec.processLocally=true;
-   if(rec.processLocally!==true){finish(null);return;}
+   if(rec.processLocally!==true){finish(null,'UNSUPPORTED');return;}
    rec.lang='pt-BR';rec.continuous=false;rec.interimResults=false;rec.maxAlternatives=1;
-   rec.onresult=e=>finish(onReady()?String(e.results?.[0]?.[0]?.transcript??'').slice(0,160):null);
-   rec.onerror=()=>finish(null);rec.onend=()=>finish(null);
-   if(!onReady()){finish(null);return;}
-   rec.start();
-  }catch{finish(null);}
+   rec.onresult=e=>{if(!onReady()){finish(null,'CANCELLED');return;}const value=String(e.results?.[0]?.[0]?.transcript??'').slice(0,160);finish(value||null,value?'RESULT':'NO_SPEECH');};
+   rec.onerror=e=>finish(null,e?.error==='not-allowed'||e?.error==='service-not-allowed'?'PERMISSION_DENIED':e?.error==='audio-capture'?'MICROPHONE_UNAVAILABLE':e?.error==='no-speech'?'NO_SPEECH':'CAPTURE_FAILED');
+   rec.onend=()=>finish(null,'NO_SPEECH');
+   if(!onReady()){finish(null,'CANCELLED');return;}
+   onStatus('LISTENING');rec.start();
+  }catch{finish(null,'CAPTURE_FAILED');}
  });
 }
