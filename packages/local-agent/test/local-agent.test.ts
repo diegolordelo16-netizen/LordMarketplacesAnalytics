@@ -5774,8 +5774,12 @@ describe('Jarvis optional read-only browser mission and custom skills',()=>{
    expect((await call('director.collection.finish',{jobId,status:'NO_DATA'})).ok).toBe(true);
    await service.processScheduledWork();
   }
+  const duplicate=db.db.prepare("INSERT INTO audit_log(at,actor_user_id,action,entity,entity_id,result,after_json) VALUES(?,?,'DIRECTOR_QWEN_ADVICE','director_collection',?,'OK',?)");
+  duplicate.run(new Date().toISOString(),owner,jobs[0]!,JSON.stringify({accountId,layoutHash,visualRevision:revision,attempted:true,state:'INCONCLUSIVE',elapsedMs:42}));
   db.close();db=new LocalDatabase({file:join(dir,'test.db')});db.migrate();service=build();
   expect(missionModelUsage(db,owner,accountId)).toMatchObject({attempts:5,today:5,inconclusive:3,elapsedMs:126});
+  db.db.prepare("INSERT INTO audit_log(at,actor_user_id,action,entity,entity_id,result,after_json) VALUES(?,?,'DIRECTOR_QWEN_ADVICE','director_collection',?,'OK',?)").run(new Date().toISOString(),owner,jobs[0]!,JSON.stringify({accountId,layoutHash,visualRevision:revision,attempted:true,state:'INCONCLUSIVE',elapsedMs:43}));
+  expect(missionModelUsage(db,owner,accountId)).toMatchObject({attempts:5,today:5,inconclusive:3,elapsedMs:84});
   expect(missionAdvisorGate(db,jobs[5]!,owner,accountId,layoutHash,revision)).toBe('DAILY_LOCAL_LIMIT');
   expect(missionModelUsage(db,owner,'unrelated-account')).toMatchObject({attempts:0,today:0,inconclusive:0});
   expect(missionModelUsage(db,owner,accountId,Date.now()+86400000)).toMatchObject({attempts:5,today:0});

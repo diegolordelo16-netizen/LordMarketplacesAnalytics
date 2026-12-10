@@ -7,22 +7,30 @@ const iso=(n:number)=>new Date(n).toISOString();
 /** Audit entries for the existing Qwen advisor put accountId in after_json, not
  * necessarily in audit_log.account_id. Join the trusted job AND owner/account.
  * Count a reserved attempt even if inference crashed. Never count an advice as
- * commercial evidence or assume its hint is correct. */
+ * commercial evidence or assume its hint is correct. Identical durations are
+ * counted once per job; conflicting valid durations contribute zero rather than
+ * reporting a guessed elapsed time. */
 export function missionModelUsage(db:LocalDatabase,userId:string,accountId:string,now=Date.now()):Usage{
  const today=iso(now).slice(0,10)+'T00:00:00.000Z';
  const row=db.row<Usage>(`WITH scoped AS (
- SELECT c.id FROM autonomous_missions m JOIN autonomous_mission_batches b ON b.mission_id=m.id
+ SELECT DISTINCT c.id FROM autonomous_missions m JOIN autonomous_mission_batches b ON b.mission_id=m.id
  JOIN director_collections c ON c.plan_id=b.plan_id AND c.user_id=m.user_id AND c.account_id=m.account_id
  WHERE m.user_id=? AND m.account_id=?
  ), events AS (
  SELECT a.entity_id,a.action,a.at,CASE WHEN json_valid(a.after_json) THEN a.after_json ELSE '{}' END detail
  FROM audit_log a JOIN scoped s ON s.id=a.entity_id
  WHERE a.action IN ('DIRECTOR_QWEN_ATTEMPT','DIRECTOR_QWEN_ADVICE') AND a.at<=?
+ ), filtered AS (
+ SELECT * FROM events WHERE json_extract(detail,'$.accountId')=?
+ ), durations AS (
+ SELECT entity_id, CASE WHEN MIN(json_extract(detail,'$.elapsedMs'))=MAX(json_extract(detail,'$.elapsedMs')) THEN MAX(json_extract(detail,'$.elapsedMs')) ELSE 0 END duration
+ FROM filtered WHERE action='DIRECTOR_QWEN_ADVICE' AND json_extract(detail,'$.attempted')=1 AND typeof(json_extract(detail,'$.elapsedMs')) IN ('integer','real') AND json_extract(detail,'$.elapsedMs')>=0
+ GROUP BY entity_id
  ) SELECT COUNT(DISTINCT CASE WHEN action='DIRECTOR_QWEN_ATTEMPT' THEN entity_id END) attempts,
  COUNT(DISTINCT CASE WHEN action='DIRECTOR_QWEN_ATTEMPT' AND at>=? THEN entity_id END) today,
  COUNT(DISTINCT CASE WHEN action='DIRECTOR_QWEN_ADVICE' AND json_extract(detail,'$.attempted')=1 AND json_extract(detail,'$.state')='INCONCLUSIVE' THEN entity_id END) inconclusive,
- COALESCE(SUM(CASE WHEN action='DIRECTOR_QWEN_ADVICE' AND json_extract(detail,'$.attempted')=1 AND typeof(json_extract(detail,'$.elapsedMs')) IN ('integer','real') AND json_extract(detail,'$.elapsedMs')>=0 THEN json_extract(detail,'$.elapsedMs') ELSE 0 END),0) elapsedMs
- FROM events WHERE json_extract(detail,'$.accountId')=?`,userId,accountId,iso(now),today,accountId);
+ COALESCE((SELECT SUM(duration) FROM durations),0) elapsedMs
+ FROM filtered`,userId,accountId,iso(now),accountId,today);
  return row??{attempts:0,today:0,inconclusive:0,elapsedMs:0};
 }
 export function chooseLocalAdvisor(today:number,layoutFailures:number){
