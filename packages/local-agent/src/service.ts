@@ -65,7 +65,7 @@ import { revenueDrivers } from './growth/revenue-drivers';
 import { growthOpportunity } from './growth/growth-opportunity';
 import { financialOpportunity } from './growth/financial-opportunity';
 import {directorPriority} from './ai/director-priority';
-import {directorObservationSchema,compareDirectorObservations} from './ai/director-learning';
+import {directorObservationSchema,compareDirectorObservations,observedWindow} from './ai/director-learning';
 import {crossCheckDirectorCapture,readDirectorReader,saveDirectorReader,invalidateDirectorReader} from './ai/director-evidence';
 import {collectionById,collectionAllowed,queueCollection,claimCollection,reviewCollection,captureKeyFor,collectionAnalysisInput,reconcileCollection,collectionFinishSchema,type CollectionRow} from './ai/director-collections';
 import { adsPolicySchema,adsPolicyKey,readAdsPolicy,hourlyBucketsSchema,hourlyStudy,adsIntelligence } from './growth/ads-intelligence';
@@ -5101,20 +5101,6 @@ export class LocalService {
     });
 
     // Explicit, closed source windows only. Never assume a capture date describes the sales window.
-    const observedWindow=(evidence:Record<string,unknown>)=>{
-      if(typeof evidence.filtersAndPeriod!=='string'||evidence.coverageWarnings)return null;
-      const entries=evidence.filtersAndPeriod.split('|').map(x=>x.split('='));
-      if(entries.some(x=>x.length!==2)||new Set(entries.map(x=>x[0])).size!==entries.length)return null;
-      const starts=entries.filter(([k])=>/^(start_date|date_from|data inicial|start date)$/.test(k??''));
-      const ends=entries.filter(([k])=>/^(end_date|date_to|data final|end date)$/.test(k??''));
-      const from=starts[0]?.[1],to=ends[0]?.[1];
-      const valid=(v:string|undefined)=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
-      if(starts.length!==1||ends.length!==1||!valid(from)||!valid(to)||!from||!to||from>to||to+'T23:59:59.999Z'>=nowIso())return null;
-      const days=Math.round((Date.parse(to)-Date.parse(from))/86400000)+1;
-      if(days<1||days>366)return null;
-      const filters=JSON.stringify(entries.filter(([k])=>!/^(start_date|date_from|data inicial|start date|end_date|date_to|data final|end date)$/.test(k??'')).sort((a,b)=>(a[0]??'').localeCompare(b[0]??'')));
-      return {from,to,days,filters};
-    };
     const knownNumber=(o:Record<string,unknown>,key:string)=>typeof o[key]==='number'&&Number.isFinite(o[key])&&(o[key] as number)>=0?o[key] as number:null;
     const operationAccount=(id:string)=>{
       const account=db.row<{id:string;marketplace:string}>('SELECT id,marketplace FROM accounts WHERE id=? AND is_active=1 AND verified_by_user=1',id);
