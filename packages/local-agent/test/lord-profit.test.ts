@@ -64,7 +64,7 @@ describe('Lord Profit do Cockpit', () => {
     expect(example.listTarget).toBe(18858);
     expect(example.listTargetAffiliate).toBe(20671);
     const pairs = [['floor','listFloor'],['affiliateFloor','listAffiliateFloor'],
-      ['target','listTarget'],['targetAffiliate','listTargetAffiliate']];
+      ['target','listTarget'],['targetAffiliate','listTargetAffiliate']] as const;
     for (const mode of ['manual','v15']) for (const platform of ['shopee','mercado','tiktok','shein','temu'])
       for (const offer of [0,1000,4999,9999]) for (const coupon of [0,500,3333,9999])
         for (const tax of [600,10000]) {
