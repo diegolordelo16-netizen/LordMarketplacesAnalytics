@@ -183,7 +183,7 @@ jobs:
           "PLAYWRIGHT_BROWSERS_PATH=$env:PLAYWRIGHT_BROWSERS_PATH" >> $env:GITHUB_ENV
           "LORD_COCKPIT_INSTALLED_TEST=1" >> $env:GITHUB_ENV
       - name: Jarvis manual browser handoff on Windows Chromium
-        if: startsWith(github.ref_name, 'validation/5.0-browser-handoff-')
+        if: startsWith(github.ref_name, 'validation/5.0-browser-handoff-') || startsWith(github.ref_name, 'validation/5.0-director-learning-') || startsWith(github.ref_name, 'validation/5.0-integrated-')
         shell: pwsh
         env:
           LORD_HANDOFF_BROWSER_TEST: '1'
@@ -264,6 +264,12 @@ jobs:
           node scripts/qwen-download-browser-e2e.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "LORD_QWEN_DATA_DIR=$env:LORD_QWEN_DATA_DIR" >> $env:GITHUB_ENV
+      - uses: actions/upload-artifact@v4
+        if: always() && startsWith(github.ref_name, 'validation/5.0-integrated-')
+        with:
+          name: Lord-Qwen-download-progress
+          path: cockpit-windows-evidence/qwen-download-progress.json
+          if-no-files-found: warn
       - name: Real Director selective Qwen benchmark on synthetic PT-BR screens
         if: (github.head_ref == 'pilot/cockpit-director-compat' || github.ref_name == 'pilot/cockpit-director-compat' || github.head_ref == 'validation/4.2.3-release-candidate' || github.ref_name == 'validation/4.2.3-release-candidate' || github.head_ref == 'feature/5.0-autonomous-intelligence' || github.ref_name == 'feature/5.0-autonomous-intelligence' || startsWith(github.head_ref, 'validation/5.0-') || startsWith(github.ref_name, 'validation/5.0-'))
         shell: pwsh

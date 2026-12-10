@@ -55,25 +55,10 @@ try{
  const panel=await context.newPage();await panel.goto('chrome-extension://'+id+'/panel/panel.html');
  await panel.locator('#manual-port').fill(origin.split(':').at(-1));await panel.locator('#manual-token').fill(token);await panel.locator('#manual-save').click();
  await panel.waitForFunction(()=>document.querySelector('#manual-out')?.textContent?.includes('sinal de vida confirmado'),{},{timeout:60000});
- const seller=await context.newPage();await seller.goto(url);
- const info=await worker.evaluate(async url=>{const tabs=await chrome.tabs.query({url});return readCapturePageInfo(tabs[0].id);},url);
- assert.equal(info.pageKind,'seller_listings');assert.equal(info.accountHandle,'Loja Director CI');assert.ok(info.accountId);
- const accountId=info.accountId;
- await ipc('account.upsert',{accountId,marketplace:'mercado_livre',displayName:info.accountHandle,handle:info.accountHandle,confidence:.6,verifiedByUser:false});
- await ipc('account.confirmDetected',{accountId,confirmed:true});
- const initial=await worker.evaluate(async url=>{const tabs=await chrome.tabs.query({url});const tab=tabs[0];const capture=await captureTab(tab.id);if(capture.ok)await learnCapturedRoute(tab.id,capture.snapshot);return capture;},url);
- assert.equal(initial.ok,true,JSON.stringify(initial.error));assert.equal(initial.snapshot.listings[0].listingId,external);assert.equal(initial.snapshot.listings[0].stockAvailable,9);
- const listing=query('SELECT id FROM listings WHERE account_id=? AND external_id=?',accountId,external);
- assert.ok(listing);
- await ipc('navigation.observe',{accountId,origin:sellerOrigin,route:'/anuncios',pageKind:'seller_listings'});
- const hash=await worker.evaluate(async url=>{const tabs=await chrome.tabs.query({url});return (await visualContext(tabs[0].id,false)).layoutHash;},url);
- await ipc('navigation.experience.record',{accountId,origin:sellerOrigin,url,goal:'LISTINGS',filterSignature:initial.snapshot.filterSignature,captureKey:initial.captureKey,methods:initial.receiptMethods,hash});
- const policy=await ipc('director.policy.set',{accountId,expectedRevision:null,policy:{enabled:true,automatic:true,collectEvidence:true,objectives:[{goal:'PROFIT',weight:90}],maxSpecialists:1},confirmed:true});
- const vision=await ipc('capture.vision.set',{accountId,origin:sellerOrigin,expectedRevision:null,enabled:true,localQwen:false,confirmed:true});assert.equal(vision.localQwen,undefined);
- await worker.evaluate(async origin=>browserAgentCommand('siteAdd',{origin,confirmed:true}),sellerOrigin);
  if(process.env.LORD_HANDOFF_BROWSER_TEST==='1'){
   // Use the actual panel, worker, browser tabs and real local service, no injected job state.
-  await seller.close();await panel.bringToFront();
+  await panel.bringToFront();
+  await worker.evaluate(async origin=>browserAgentCommand('siteAdd',{origin,confirmed:true}),sellerOrigin);
   await panel.locator('#agent-refresh').click();
   await panel.locator('#agent-seeds').fill(url);
   await panel.locator('#agent-limit').fill('1');
@@ -90,6 +75,7 @@ try{
    await sleep(200);
   }
   assert.match(await panel.locator('#agent-state').textContent(),/Página pronta:/);
+  assert.ok(served.some(x=>x.path==='/anuncios'),'actual fixture page was requested');
   const before=await worker.evaluate(()=>browserAgentLoad());
   assert.equal(before.job.status,'RUNNING');assert.ok(Number.isInteger(before.job.tabId));
   const tabId=before.job.tabId,jobId=before.job.id;
@@ -116,6 +102,22 @@ try{
   writeFileSync(join(output,'browser-handoff-'+process.platform+'.json'),JSON.stringify(report,null,2));
   console.log('BROWSER_HANDOFF_EVIDENCE '+JSON.stringify(report));
  }else{
+ const seller=await context.newPage();await seller.goto(url);
+ const info=await worker.evaluate(async url=>{const tabs=await chrome.tabs.query({url});return readCapturePageInfo(tabs[0].id);},url);
+ assert.equal(info.pageKind,'seller_listings');assert.equal(info.accountHandle,'Loja Director CI');assert.ok(info.accountId);
+ const accountId=info.accountId;
+ await ipc('account.upsert',{accountId,marketplace:'mercado_livre',displayName:info.accountHandle,handle:info.accountHandle,confidence:.6,verifiedByUser:false});
+ await ipc('account.confirmDetected',{accountId,confirmed:true});
+ const initial=await worker.evaluate(async url=>{const tabs=await chrome.tabs.query({url});const tab=tabs[0];const capture=await captureTab(tab.id);if(capture.ok)await learnCapturedRoute(tab.id,capture.snapshot);return capture;},url);
+ assert.equal(initial.ok,true,JSON.stringify(initial.error));assert.equal(initial.snapshot.listings[0].listingId,external);assert.equal(initial.snapshot.listings[0].stockAvailable,9);
+ const listing=query('SELECT id FROM listings WHERE account_id=? AND external_id=?',accountId,external);
+ assert.ok(listing);
+ await ipc('navigation.observe',{accountId,origin:sellerOrigin,route:'/anuncios',pageKind:'seller_listings'});
+ const hash=await worker.evaluate(async url=>{const tabs=await chrome.tabs.query({url});return (await visualContext(tabs[0].id,false)).layoutHash;},url);
+ await ipc('navigation.experience.record',{accountId,origin:sellerOrigin,url,goal:'LISTINGS',filterSignature:initial.snapshot.filterSignature,captureKey:initial.captureKey,methods:initial.receiptMethods,hash});
+ const policy=await ipc('director.policy.set',{accountId,expectedRevision:null,policy:{enabled:true,automatic:true,collectEvidence:true,objectives:[{goal:'PROFIT',weight:90}],maxSpecialists:1},confirmed:true});
+ const vision=await ipc('capture.vision.set',{accountId,origin:sellerOrigin,expectedRevision:null,enabled:true,localQwen:false,confirmed:true});assert.equal(vision.localQwen,undefined);
+ await worker.evaluate(async origin=>browserAgentCommand('siteAdd',{origin,confirmed:true}),sellerOrigin);
  const autonomous=process.env.LORD_AUTONOMOUS_BROWSER_TEST==='1';
  let missionId=null,jobId;
  if(autonomous){
