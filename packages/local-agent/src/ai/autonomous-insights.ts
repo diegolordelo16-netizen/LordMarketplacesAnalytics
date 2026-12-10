@@ -42,27 +42,28 @@ const observedSchema=z.object({
   })
  })).length(1)
 });
-type EvidenceRow={mission_id:string;plan_id:string;step_id:string;listing_id:string;result_json:string;completed_at:string};
+type EvidenceRow={mission_id:string;plan_id:string;step_id:string;listing_id:string;result_json:string|null;completed_at:string};
 /** Derived from the latest completed mission step per listing. No estimated gains. */
-export function missionOpportunities(db:LocalDatabase,actor:Actor,accountId:string,now=Date.now()){
+export function missionOpportunities(db:LocalDatabase,actor:Actor,accountId:string,now=Date.now(),scope?:{missionId:string;slot:string}){
  getDirectorPolicy(db,actor,accountId);
  const rows=db.rows<EvidenceRow>(`WITH scoped AS (
  SELECT m.id mission_id,p.id plan_id,s.id step_id,s.listing_id,s.result_json,s.completed_at
  FROM autonomous_missions m JOIN autonomous_mission_batches b ON b.mission_id=m.id
  JOIN director_plans p ON p.id=b.plan_id AND p.user_id=m.user_id AND p.account_id=m.account_id
  JOIN director_plan_steps s ON s.plan_id=p.id
- WHERE m.user_id=? AND m.account_id=? AND s.status='COMPLETED' AND s.result_json IS NOT NULL
+ WHERE m.user_id=? AND m.account_id=? AND s.status='COMPLETED' AND (? IS NULL OR m.id=?) AND (? IS NULL OR b.slot=?)
  ), observations AS (
  SELECT mission_id,plan_id,step_id,listing_id,result_json,completed_at,0 source_order FROM scoped
  UNION ALL
  SELECT s.mission_id,s.plan_id,s.step_id,s.listing_id,c.result_json,c.finished_at,1
  FROM scoped s JOIN director_collections c ON c.plan_id=s.plan_id AND c.step_id=s.step_id
  JOIN listing_snapshots snap ON snap.id=c.snapshot_id AND snap.account_id=c.account_id AND snap.listing_id=s.listing_id
- WHERE c.user_id=? AND c.account_id=? AND c.status='RECONCILED' AND c.result_json IS NOT NULL AND c.finished_at IS NOT NULL
+ WHERE c.user_id=? AND c.account_id=? AND c.status='RECONCILED' AND c.finished_at IS NOT NULL
  ), ranked AS (
  SELECT *,ROW_NUMBER() OVER(PARTITION BY listing_id ORDER BY completed_at DESC,source_order DESC,step_id DESC) rn FROM observations
- ) SELECT * FROM ranked WHERE rn=1 ORDER BY completed_at DESC LIMIT 100`,actor.userId,accountId,actor.userId,accountId);
+ ) SELECT * FROM ranked WHERE rn=1 ORDER BY completed_at DESC LIMIT 100`,actor.userId,accountId,scope?.missionId??null,scope?.missionId??null,scope?.slot??null,scope?.slot??null,actor.userId,accountId);
  return rows.flatMap(row=>{
+  if(row.result_json===null)return [];
   let decoded:unknown;try{decoded=JSON.parse(row.result_json);}catch{return [];}
   const checked=observedSchema.safeParse(decoded);
   if(!checked.success)return [];

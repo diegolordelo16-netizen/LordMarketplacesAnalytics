@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { approvedMissionRequests, previewMission, reviewMissionReceipts } from '../src/ai/autonomous-missions';
+import { approvedMissionRequests, previewMission, reviewMissionReceipts, adaptiveListingOrder } from '../src/ai/autonomous-missions';
 const now = Date.parse('2026-12-09T20:00:00Z');
 const mission = {
   missionId:'12345678-1234-4234-8234-123456789012',ownerId:'owner',accountId:'store',
@@ -51,6 +51,25 @@ describe('autonomous mission preview',()=>{
     expect(()=>approvedMissionRequests(previewMission({...mission,title:'Outra'},policy,now),approval)).toThrow();
     expect(()=>approvedMissionRequests(previewMission(mission,{...policy,collectEvidence:true},now),approval)).toThrow();
     expect(()=>approvedMissionRequests(previewMission(mission,{...policy,automatic:false},now),approval)).toThrow();
+  });
+  it('adapts execution order to confirmed financial and stock risks without changing scope',()=>{
+    const observation={snapshotId:'snapshot',observedAt:new Date(now-1000).toISOString(),observedProfitCents:null,observedStockDays:null};
+    const result=adaptiveListingOrder(['normal','stock','margin','other'],[
+      {...observation,listingId:'stock',tier:'PROTECT_STOCK',observedStockDays:2},
+      {...observation,listingId:'margin',tier:'PROTECT_MARGIN',observedProfitCents:-1200},
+      {...observation,listingId:'not-authorized',tier:'PROTECT_MARGIN',observedProfitCents:-5000},
+    ],now);
+    expect(result.listingIds).toEqual(['margin','stock','normal','other']);
+    expect(result.priorities.map(p=>p.listingId)).toEqual(['margin','stock']);
+    const preview=previewMission({...mission,listingIds:result.listingIds},policy,now);
+    expect(preview.batches.flatMap(b=>b.listingIds)).toEqual(result.listingIds);
+    expect(previewMission({...mission,listingIds:result.listingIds},policy,now,preview.slot!).status).toBe('ALREADY_COMPLETED');
+  });
+  it('does not prioritize stale, conflicting, future, missing or unverified observations',()=>{
+    const good={listingId:'b',tier:'PROTECT_MARGIN',snapshotId:'snapshot',observedAt:new Date(now-1000).toISOString(),observedProfitCents:-10,observedStockDays:null};
+    for(const observations of [[good,good],[{...good,snapshotId:null}],[{...good,observedAt:new Date(now-8*86400000).toISOString()}],[{...good,observedAt:new Date(now+1).toISOString()}],[{...good,observedProfitCents:0}],[{...good,tier:'COLLECT_EVIDENCE'}]]){
+      expect(adaptiveListingOrder(['a','b'],observations,now)).toEqual({listingIds:['a','b'],priorities:[]});
+    }
   });
   it('never marks partial, unrelated, duplicate or unproven receipts as verified',()=>{
     const verified={requestId:'a',status:'VERIFIED' as const,evidenceId:'receipt'};

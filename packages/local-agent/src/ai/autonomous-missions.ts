@@ -63,6 +63,25 @@ export function previewMission(raw: unknown, rawPolicy: unknown, now: number, la
     mode: 'RECOMMENDATION_ONLY' as const, skippedHistoricalSlots: true as const};
 }
 export type MissionPreview = ReturnType<typeof previewMission>;
+/** Only reorders explicitly authorized listings, never adds or drops work.
+ * Caller supplies scoped current observations; the strict checks below prevent
+ * ambiguous or unverified findings from gaining precedence. */
+export function adaptiveListingOrder(listingIds:readonly string[],observations:readonly {
+ listingId:string;tier:string;snapshotId:string|null;observedAt:string|null;
+ observedProfitCents:number|null;observedStockDays:number|null;
+}[],now:number){
+ const byListing=new Map<string,typeof observations[number][]>();
+ for(const o of observations){const items=byListing.get(o.listingId)??[];items.push(o);byListing.set(o.listingId,items);}
+ const ranked=listingIds.map((listingId,index)=>{
+  const matches=byListing.get(listingId)??[],o=matches.length===1?matches[0]:undefined;
+  const age=now-Date.parse(o?.observedAt??'');
+  const current=!!o?.snapshotId&&Number.isFinite(age)&&age>=0&&age<=7*86400000;
+  const margin=current&&o?.tier==='PROTECT_MARGIN'&&Number.isSafeInteger(o.observedProfitCents)&&o.observedProfitCents!<0;
+  const stock=current&&o?.tier==='PROTECT_STOCK'&&typeof o.observedStockDays==='number'&&Number.isFinite(o.observedStockDays)&&o.observedStockDays>=0&&o.observedStockDays<7;
+  return {listingId,index,rank:margin?0:stock?1:2,source:margin||stock?o!:null};
+ }).sort((a,b)=>a.rank-b.rank||a.index-b.index);
+ return {listingIds:ranked.map(r=>r.listingId),priorities:ranked.flatMap(r=>r.source?[{listingId:r.listingId,tier:r.source.tier,snapshotId:r.source.snapshotId,observedAt:r.source.observedAt}]:[])};
+}
 
 /** Converts an explicitly approved current preview to the existing Director schema.
  * Approval must come from trusted authenticated service code; this helper cannot grant permissions.

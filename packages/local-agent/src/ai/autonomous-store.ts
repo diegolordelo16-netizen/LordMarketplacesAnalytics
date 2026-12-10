@@ -7,7 +7,7 @@ import {randomUUID,createHash} from 'node:crypto';
 import {z} from 'zod';
 import type {LocalDatabase} from '../db/database';
 import {getDirectorPolicy,createDirectorPlan,cancelDirectorPlan,missionReceiptIssues,getDirectorPlan} from './director-plans';
-import {missionSchema,previewMission,approvedMissionRequests} from './autonomous-missions';
+import {missionSchema,previewMission,approvedMissionRequests,adaptiveListingOrder} from './autonomous-missions';
 
 type Actor=Parameters<typeof getDirectorPolicy>[1];
 const account=z.string().min(1).max(200);
@@ -179,7 +179,11 @@ export function dispatchAutonomousMission(db:LocalDatabase,actor:Actor,accountId
   if(Date.parse(row.next_at)>now)return 0;
   if(collections.some(c=>c.status==='QUEUED'||c.status==='CLAIMED')){db.db.prepare('UPDATE autonomous_missions SET next_at=? WHERE id=?').run(new Date(now+60000).toISOString(),id);return 0;}
   if(prior.some(p=>p.status==='PENDING')){db.db.prepare('UPDATE autonomous_missions SET next_at=? WHERE id=?').run(new Date(now+60000).toISOString(),id);return 0;}
-  const p=previewMission(m,cfg.policy,now,row.last_slot??undefined);
+  // Adapt only at a new slot, from the same mission's last completed cycle.
+  // The transaction commits the resulting batch IDs and slot together.
+  const previousObservations=row.last_slot?missionOpportunities(db,actor,accountId,now,{missionId:row.id,slot:row.last_slot}):[];
+  const adaptive=adaptiveListingOrder(m.listingIds,previousObservations,now);
+  const p=previewMission({...m,listingIds:adaptive.listingIds},cfg.policy,now,row.last_slot??undefined);
   if(p.status!=='READY'||!p.slot){db.db.prepare('UPDATE autonomous_missions SET next_at=? WHERE id=?').run(p.nextAt,id);return 0;}
   const requests=approvedMissionRequests(p,{fingerprint:p.fingerprint,slot:p.slot,confirmed:true});
   for(const request of requests){
@@ -187,7 +191,7 @@ export function dispatchAutonomousMission(db:LocalDatabase,actor:Actor,accountId
    db.db.prepare('INSERT INTO autonomous_mission_batches(mission_id,slot,request_id,plan_id) VALUES(?,?,?,?)').run(id,p.slot,request.requestId,plan.id);
   }
   db.db.prepare('UPDATE autonomous_missions SET last_slot=?,next_at=?,updated_at=? WHERE id=?').run(p.slot,p.nextAt,stamp(),id);
-  audit(db,actor,accountId,id,'AUTONOMOUS_MISSION_DISPATCHED',{slot:p.slot,batches:requests.length});
+  audit(db,actor,accountId,id,'AUTONOMOUS_MISSION_DISPATCHED',{slot:p.slot,batches:requests.length,adaptivePriorities:adaptive.priorities,authorizedListingCount:m.listingIds.length});
   return requests.length;
  });
 }
