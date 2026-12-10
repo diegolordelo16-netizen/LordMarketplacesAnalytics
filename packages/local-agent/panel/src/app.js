@@ -1170,6 +1170,9 @@ function autonomousMarkup(data,director){
  <h3>Alertas detectados durante as missões</h3>
  <p class="muted small">Histórico de detecções, não representa necessariamente risco atual. Consulte as prioridades acima para a evidência atual. Nenhuma ação comercial automática.</p>
  ${table(['Detectado em','Anúncio','Tipo','Fonte'],(data.alertHistory||[]).map(x=>'<tr><td>'+dt(x.detectedAt)+'</td><td>'+esc(x.listingId)+'</td><td>'+esc(x.tier)+'</td><td>'+esc(x.snapshotId||'Evidência insuficiente')+'</td></tr>'),'Nenhum alerta registrado pelas missões.')}
+ <h3>Diagnósticos para evolução supervisionada</h3>
+ <p class="muted small">Hipóteses derivadas da auditoria local. Não comprovam defeito de código. Revise o módulo, reproduza o cenário e valide um diff em CI isolada.</p>
+ ${table(['Motivo / ocorrências','Módulo sugerido','Regressão proposta'],(data.engineeringBriefs||[]).map(x=>'<tr><td>'+esc(x.reason)+' · '+num(x.count)+'<br>'+esc(x.symptom)+'</td><td>'+esc(x.module)+'</td><td>'+esc(x.regression)+'</td></tr>'),'Nenhum diagnóstico de engenharia disponível.')}
  <h3>Lições operacionais de falhas registradas</h3>
  ${table(['Motivo','Ocorrências','Última','Revisão necessária'],(data.lessons||[]).map(l=>'<tr><td>'+esc(l.reason)+'</td><td>'+num(l.count)+'</td><td>'+esc(l.lastAt)+'</td><td>'+esc(l.nextReview)+'</td></tr>'),'Nenhuma falha registrada.')}
  <p class="muted small">Etapa concluída significa análise executada, não evidência comercial verificada. Valores históricos não são ganhos projetados. Atualize a tela para consultar o progresso.</p>`);
@@ -1618,7 +1621,7 @@ async function viewAdmin() {
     <div class="form-row">
       <label class="grow">Módulo <input id="au-mod" maxlength="200" placeholder="adapters/mercado-livre"></label><label class="grow">Sintoma observado <input id="au-sym" maxlength="8000" placeholder="Seletor de preço parou de funcionar"></label>
       <button class="btn" data-act="au-propose">Propor diagnóstico</button>
-    </div><label class="wide">Código atual (sem credenciais ou dados pessoais)<textarea id="au-code" maxlength="40000" rows="5"></textarea></label><p class="muted small">A proposta usa Gemini mediante confirmação. Não executa código gerado; exporte e valide o diff em ambiente isolado antes de distribuir uma atualização.</p><p class="muted small">Atualização efetiva de versões: use o atualizador Windows instalado, com pacote de CI aprovada e SHA-256 confirmado. Feche o navegador antes de executar. <a href="https://github.com/diegolordelo16-netizen/LordMarketplacesAnalytics/actions" target="_blank" rel="noopener noreferrer">Consultar builds e artefatos</a>. O rollback preserva o banco atual antes de restaurar o anterior.</p><pre class="json">node.exe update-manager.mjs install &lt;pasta do pacote&gt; &lt;SHA-256 aprovado&gt; --approve\nnode.exe update-manager.mjs rollback --approve\nnode.exe update-manager.mjs recover --approve</pre><div id="au-out" class="out"></div><div hidden>
+    </div><label class="wide">Código atual (sem credenciais ou dados pessoais)<textarea id="au-code" maxlength="40000" rows="5"></textarea></label><p class="muted small">A proposta usa Gemini mediante confirmação. Não executa código gerado; exporte e valide o diff em ambiente isolado antes de distribuir uma atualização.</p><p class="muted small">Atualização efetiva de versões: use o atualizador Windows instalado, com pacote de CI aprovada e SHA-256 confirmado. Feche o navegador antes de executar. <a href="https://github.com/diegolordelo16-netizen/LordMarketplacesAnalytics/actions" target="_blank" rel="noopener noreferrer">Consultar builds e artefatos</a>. O rollback preserva o banco atual antes de restaurar o anterior.</p><pre class="json">node.exe update-manager.mjs install &lt;pasta do pacote&gt; &lt;SHA-256 aprovado&gt; --approve\nnode.exe update-manager.mjs rollback --approve\nnode.exe update-manager.mjs recover --approve</pre><label class="wide">Diff local revisado (sem execução)<textarea id="au-local-diff" maxlength="200000" rows="5"></textarea></label><button class="btn" data-act="au-propose-local">Registrar proposta local</button><p class="muted small">Não envia código ao Gemini. Não executa testes ou aplica alterações.</p><div id="au-out" class="out"></div><div hidden>
     </div>
     ${table(['Quando', 'Módulo', 'Risco', 'Status', 'Ações'],
       (upgrades || []).map((u) => `<tr><td>${dt(u.created_at)}</td><td>${esc(u.module || '—')}</td>
@@ -5227,6 +5230,14 @@ const ACTIONS = {
     if(!confirm('Enviar o código e o sintoma ao Gemini? Confirme que não há credenciais ou dados pessoais.'))return;
     const result=await api('autoupgrade.propose',{module,symptoms,currentCode,confirmedExternal:true});
     if(!result?.ok)throw Error(result?.message||'Proposta não gerada.');
+    toast(result.message);renderView();
+  },
+  'au-propose-local':async()=>{
+    const module=$('#au-mod').value.trim(),symptoms=$('#au-sym').value.trim(),localDiff=$('#au-local-diff').value;
+    if(!module||symptoms.length<5||!localDiff.trim())throw Error('Informe módulo, sintoma e diff local.');
+    if(!confirm('Registrar somente uma proposta local não testada, sem alterar arquivos?'))return;
+    const result=await api('autoupgrade.propose',{module,symptoms,localDiff,confirmedLocal:true});
+    if(!result?.ok)throw Error(result?.message||'Proposta local não registrada.');
     toast(result.message);renderView();
   },
   'au-inspect': async d=>{

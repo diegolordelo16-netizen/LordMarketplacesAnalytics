@@ -6817,9 +6817,10 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
 
     // ------------------------------------------------------------ auto-upgrade
     this.register('autoupgrade.propose', async (payload, auth) => {
-      const i = z.object({ module: z.string().trim().min(1).max(200), symptoms: z.string().trim().min(5).max(8000), currentCode: z.string().min(1).max(40000), confirmedExternal:z.literal(true),testCommand: z.literal('npx vitest run').default('npx vitest run') }).strict().parse(payload);
+      const common=z.object({module:z.string().trim().min(1).max(200),symptoms:z.string().trim().min(5).max(8000)});
+      const i=z.union([common.extend({currentCode:z.string().min(1).max(40000),confirmedExternal:z.literal(true),testCommand:z.literal('npx vitest run').default('npx vitest run')}).strict(),common.extend({localDiff:z.string().min(1).max(200000),confirmedLocal:z.literal(true)}).strict()]).parse(payload);
       if(auth?.role!=='super_admin')throw Error('somente super_admin');
-      const res = await autoUpgrade.proposeAdapterFix(i);
+      const res = 'localDiff' in i?autoUpgrade.proposeLocalDiff({module:i.module,symptoms:i.symptoms,diff:i.localDiff}):await autoUpgrade.proposeAdapterFix(i);
       this.audit(auth, 'AUTOUPGRADE_PROPOSE', 'auto_upgrade_proposal', res.proposalId ?? null, res.ok ? 'OK' : 'FAILED', res.message);
       return res;
     });

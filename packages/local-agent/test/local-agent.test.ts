@@ -5087,6 +5087,18 @@ describe('4.2.2 final positive IPC evidence',()=>{
     expect(benchmark.result).toMatchObject({requested:1,completed:1,rows:[{ok:true,quality:'VALID'}]});
     expect(db.row("SELECT quality FROM ai_provider_attempts WHERE credential_id=? AND task='benchmark.arithmetic'",id)).toMatchObject({quality:'VALID'});
   });
+  it('registers a local diff without a provider or execution and refuses direct application',async()=>{
+    const diff='diff --git a/safe.ts b/safe.ts\n--- a/safe.ts\n+++ b/safe.ts\n@@ -1 +1 @@\n-a\n+b\n';
+    const input={module:'fixture',symptoms:'Falha reproduzida em fixture',localDiff:diff,confirmedLocal:true};
+    expect((await call('autoupgrade.propose',input,false)).ok).toBe(false);
+    expect((await call('autoupgrade.propose',{...input,confirmedLocal:false})).ok).toBe(false);
+    expect((await call('autoupgrade.propose',{...input,localDiff:'invalid'})).result).toMatchObject({ok:false});
+    const result=await call('autoupgrade.propose',input);expect(result.ok,JSON.stringify(result.error)).toBe(true);
+    const proposalId=(result.result as {proposalId:string}).proposalId;
+    expect((await call('autoupgrade.inspect',{proposalId})).result).toMatchObject({diff,status:'PROPOSTO',tests:[{passed:false,output:'não executado'}]});
+    expect((await call('autoupgrade.apply',{proposalId,approved:true})).result).toMatchObject({applied:false});
+    expect(db.row('SELECT status FROM auto_upgrade_proposals WHERE id=?',proposalId)).toMatchObject({status:'PROPOSTO'});
+  });
   it('creates a valid proposed patch without applying or pretending to roll back code',async()=>{
     const diff='diff --git a/safe.ts b/safe.ts\n--- a/safe.ts\n+++ b/safe.ts\n@@ -1 +1 @@\n-a\n+b\n';
     service=build(diff);
@@ -5845,6 +5857,7 @@ describe('Jarvis parallel Director integration',()=>{
   expect(db.row('SELECT result_json FROM director_plan_steps WHERE id=?',step.id)).toMatchObject({result_json:step.result_json});
   expect(db.row<{n:number}>('SELECT COUNT(*) n FROM agent_runs WHERE account_id=?',accountId)?.n).toBe(2);
   expect(db.row<{n:number}>("SELECT COUNT(*) n FROM audit_log WHERE action='AUTONOMOUS_WORKER_RECOVERED' AND entity_id=?",step.id)?.n).toBe(1);
+  expect((await call('autonomous.status',{accountId})).result).toMatchObject({engineeringBriefs:[{reason:'WORKER_RECOVERED',count:1,requiresReview:true}]});
  },20000);
  it('persists real worker receipts after restart and keeps local transactions idempotent',async()=>{
   const {buildSync}=await import('esbuild');

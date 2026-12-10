@@ -116,6 +116,18 @@ export function missionLessons(db:LocalDatabase,actor:Actor,accountId:string){
  GROUP BY reason ORDER BY lastAt DESC LIMIT 20`,actor.userId,accountId);
  return rows.filter(r=>Object.hasOwn(lessons,r.reason)).map(r=>({...r,nextReview:lessons[r.reason],automaticRetry:false}));
 }
+/** Fixed diagnostic briefs from scoped audit records. These are hypotheses
+ * for engineering review, never source code or permission to patch. */
+export function missionEngineeringBriefs(db:LocalDatabase,actor:Actor,accountId:string){
+ const definitions={
+  RECEIPT_REVIEW:{module:'packages/local-agent/src/ai/director-plans.ts',symptom:'Recibo ausente ou inválido registrado; investigar a origem antes de corrigir.',regression:'Reproduzir recibo nulo, ausente e de outra loja; preservar recibos válidos e impedir repetição.'},
+  BROWSER_ROUTE_UNAVAILABLE:{module:'packages/local-agent/src/ai/autonomous-store.ts',symptom:'Rota autorizada indisponível; investigar sessão e evidência, sem presumir defeito no código.',regression:'Reproduzir rota ausente e recuperação com recibo novo; rejeitar rota antiga e outra loja.'}
+ } as const;
+ const briefs:Array<{reason:string;count:number;lastAt:string;module:string;symptom:string;regression:string;requiresReview:true}>=missionLessons(db,actor,accountId).flatMap(l=>{const d=definitions[l.reason as keyof typeof definitions];return d?[{reason:l.reason,count:l.count,lastAt:l.lastAt,...d,requiresReview:true as const}]:[];});
+ const recovered=db.row<{count:number;lastAt:string}>(`SELECT COUNT(*) count,MAX(a.at) lastAt FROM audit_log a JOIN director_plan_steps s ON s.id=a.entity_id JOIN director_plans p ON p.id=s.plan_id AND p.account_id=a.account_id JOIN autonomous_mission_batches b ON b.plan_id=p.id JOIN autonomous_missions m ON m.id=b.mission_id AND m.user_id=p.user_id AND m.account_id=p.account_id WHERE a.action='AUTONOMOUS_WORKER_RECOVERED' AND a.result='OK' AND m.user_id=? AND m.account_id=? AND json_extract(CASE WHEN json_valid(a.after_json) THEN a.after_json ELSE '{}' END,'$.initiatorUserId')=m.user_id`,actor.userId,accountId);
+ if(recovered?.count)briefs.push({reason:'WORKER_RECOVERED',count:recovered.count,lastAt:recovered.lastAt,module:'packages/local-agent/src/ai/parallel-specialists.ts',symptom:'Worker indisponível; recuperação sequencial confirmada. Investigar infraestrutura, não presumir defeito de código.',regression:'Testar worker ausente, recibo único, reinício e ausência de chamadas externas.',requiresReview:true});
+ return briefs;
+}
 /** Built-in declarative skill templates. No generated scripts, permissions or implicit activation. */
 export const autonomousSkills=[
  {id:'DAILY_REVIEW',title:'Revisão diária da loja',days:30,cadenceMinutes:1440},
