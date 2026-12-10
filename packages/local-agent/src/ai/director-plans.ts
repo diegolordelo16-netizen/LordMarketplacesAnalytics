@@ -42,11 +42,32 @@ function requirePlan(db:LocalDatabase,actor:Actor,accountId:string,planId:string
  if(!p)throw Error('plano próprio não encontrado nesta loja');
  return p;
 }
+// Read historical receipts independently; corrupted data cannot erase sibling evidence.
+const receiptSchema=z.object({ok:z.literal(true),listingCount:z.literal(1),analyses:z.array(z.object({
+ accountId:id,listingId:id,
+ directorPriority:z.object({rank:z.number().int(),tier:z.enum(['PROTECT_MARGIN','PROTECT_STOCK','COLLECT_EVIDENCE','RECONCILE_FINANCE','REVIEW_RECOMMENDATIONS','NO_ACTION'])}).passthrough().optional(),
+ recommendationRefs:z.array(z.object({id:id}).passthrough()).optional(),
+ contextEvidence:z.object({snapshotId:z.string().nullable()}).passthrough().optional()
+}).passthrough()).length(1)}).passthrough();
+function scopedReceipt(value:unknown,accountId:string,listingId:string){
+ const checked=receiptSchema.safeParse(value);
+ if(!checked.success||checked.data.analyses[0]!.accountId!==accountId||checked.data.analyses[0]!.listingId!==listingId)return null;
+ return checked.data;
+}
+function readReceipt(raw:string|null,finished:boolean,accountId:string,listingId:string):{receiptStatus:'MISSING'|'PENDING'|'INVALID'|'AVAILABLE';result?:z.infer<typeof receiptSchema>}{
+ if(raw===null)return {receiptStatus:finished?'MISSING' as const:'PENDING' as const};
+ if(!finished)return {receiptStatus:'INVALID' as const};
+ try{const result=scopedReceipt(JSON.parse(raw),accountId,listingId);return result?{receiptStatus:'AVAILABLE' as const,result}:{receiptStatus:'INVALID' as const};}
+ catch{return {receiptStatus:'INVALID' as const};}
+}
 function planView(db:LocalDatabase,p:PlanRow,includeResults=false){
- const steps=db.rows<StepRow>('SELECT * FROM director_plan_steps WHERE plan_id=? ORDER BY position',p.id);
- const priorities=steps.flatMap(step=>{if(!includeResults||!step.result_json)return [];const result=JSON.parse(step.result_json) as {analyses?:Array<{listingId:string;directorPriority?:{rank:number;tier:string}}>};return (result.analyses??[]).filter(a=>a.directorPriority&&Number.isInteger(a.directorPriority.rank)).map(a=>({listingId:a.listingId,stepId:step.id,...a.directorPriority!}));}).sort((a,b)=>a.rank-b.rank||a.listingId.localeCompare(b.listingId));
- const collections=db.rows<{id:string;step_id:string;status:string;reason:string|null;created_at:string;finished_at:string|null;snapshot_id:string|null;result_json:string|null}>('SELECT id,step_id,status,reason,created_at,finished_at,snapshot_id,result_json FROM director_collections WHERE plan_id=? ORDER BY created_at,id',p.id).map(({result_json,...row})=>({...row,...(includeResults&&result_json?{result:JSON.parse(result_json) as unknown}:{})}));
- return {id:p.id,accountId:p.account_id,policyRevision:p.policy_revision,priorities,collections,days:p.days,agents:z.array(z.enum(AGENT_KEYS)).min(1).max(14).parse(JSON.parse(p.agents_json)),status:p.status,automatic:p.automatic===1,nextAt:p.next_at,pauseReason:p.pause_reason,createdAt:p.created_at,updatedAt:p.updated_at,mode:'RECOMMENDATION_ONLY' as const,steps:steps.map(s=>({id:s.id,position:s.position,listingId:s.listing_id,dependsOn:s.depends_on,status:s.status,completedAt:s.completed_at,...(includeResults&&s.result_json?{result:JSON.parse(s.result_json) as unknown}:{})}))};
+ const steps=db.rows<StepRow>('SELECT * FROM director_plan_steps WHERE plan_id=? ORDER BY position',p.id).map(s=>({id:s.id,position:s.position,listingId:s.listing_id,dependsOn:s.depends_on,status:s.status,completedAt:s.completed_at,...(includeResults?readReceipt(s.result_json,s.status==='COMPLETED',p.account_id,s.listing_id):{result:undefined})}));
+ const priorities=steps.flatMap(step=>{if(!('result' in step)||!step.result)return [];return step.result.analyses.flatMap(a=>a.directorPriority?[{...a.directorPriority,listingId:a.listingId,stepId:step.id}]:[]);}).sort((a,b)=>a.rank-b.rank||a.listingId.localeCompare(b.listingId));
+ const collections=db.rows<{id:string;step_id:string;status:string;reason:string|null;created_at:string;finished_at:string|null;snapshot_id:string|null;result_json:string|null}>('SELECT id,step_id,status,reason,created_at,finished_at,snapshot_id,result_json FROM director_collections WHERE plan_id=? AND user_id=? AND account_id=? ORDER BY created_at,id',p.id,p.user_id,p.account_id).map(({result_json,...row})=>{
+  const step=steps.find(s=>s.id===row.step_id);
+  return {...row,...(includeResults?(step?readReceipt(result_json,row.status==='RECONCILED',p.account_id,step.listingId):{receiptStatus:'INVALID' as const,result:undefined}):{result:undefined})};
+ });
+ return {id:p.id,accountId:p.account_id,policyRevision:p.policy_revision,priorities,collections,days:p.days,agents:z.array(z.enum(AGENT_KEYS)).min(1).max(14).parse(JSON.parse(p.agents_json)),status:p.status,automatic:p.automatic===1,nextAt:p.next_at,pauseReason:p.pause_reason,createdAt:p.created_at,updatedAt:p.updated_at,mode:'RECOMMENDATION_ONLY' as const,steps};
 }
 export function listDirectorPlans(db:LocalDatabase,actor:Actor,accountId:string){
  scope(db,actor,accountId);
@@ -98,7 +119,7 @@ export function executeDirectorStep(db:LocalDatabase,actor:Actor,i:z.infer<typeo
   if(!db.row("SELECT id FROM listings WHERE id=? AND account_id=? AND status<>'CLOSED'",step.listing_id,i.accountId))throw Error('anúncio indisponível');
   const agents=agentsSchema.parse(JSON.parse(p.agents_json));
   const result=execute({accountId:i.accountId,listingId:step.listing_id,days:p.days,agents});
-  if(!result||typeof result!=='object'||result instanceof Promise||!('ok' in result)||result.ok!==true||!('listingCount' in result)||result.listingCount!==1)throw Error('análise local não confirmada');
+  if(!scopedReceipt(result,i.accountId,step.listing_id))throw Error('análise local não confirmada ou fora do escopo');
   const at=stamp();
   db.db.prepare("UPDATE director_plan_steps SET status='COMPLETED',result_json=?,completed_at=? WHERE id=? AND status='PENDING'").run(JSON.stringify(result),at,step.id);
   const pending=db.row<{n:number}>("SELECT COUNT(*) n FROM director_plan_steps WHERE plan_id=? AND status='PENDING'",p.id)?.n??0;

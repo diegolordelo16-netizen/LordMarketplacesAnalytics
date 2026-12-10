@@ -5173,6 +5173,40 @@ describe('Lord Director 4.2.3 — scoped policy and transactional local plans',(
   expect(count()).toBe(4);
   expect(db.row('SELECT actor_user_id,account_id FROM audit_log WHERE action=? AND entity_id=?','DIRECTOR_STEP_COMPLETED',plan.steps[1]!.id)).toMatchObject({actor_user_id:expect.any(String),account_id:accountId});
  });
+ it('isolates null, missing, malformed and cross-listing historical receipts without replaying work',async()=>{
+  fixture();const revision=await configure();const {plan}=await create(revision);
+  const step=(stepId:string)=>call('director.plan.step',{accountId,planId:plan.id,stepId,confirmed:true});
+  const detail=()=>call('director.plan.get',{accountId,planId:plan.id});
+  expect((await detail()).result).toMatchObject({steps:[{receiptStatus:'PENDING'},{receiptStatus:'PENDING'}]});
+  expect((await step(plan.steps[0]!.id)).ok).toBe(true);
+  expect((await step(plan.steps[1]!.id)).ok).toBe(true);
+  const get=db.db.prepare('SELECT result_json FROM director_plan_steps WHERE id=?');
+  const original=db.row<{result_json:string}>('SELECT result_json FROM director_plan_steps WHERE id=?',plan.steps[0]!.id)!.result_json;
+  const validOther=db.row<{result_json:string}>('SELECT result_json FROM director_plan_steps WHERE id=?',plan.steps[1]!.id)!.result_json;
+  const set=db.db.prepare('UPDATE director_plan_steps SET result_json=? WHERE id=?');
+  const count=()=>db.row<{n:number}>('SELECT COUNT(*) n FROM agent_runs WHERE account_id=?',accountId)?.n;
+  const before=count();
+  for(const [raw,state] of [[null,'MISSING'],['null','INVALID'],['{','INVALID'],[validOther,'INVALID']] as const){
+   set.run(raw,plan.steps[0]!.id);
+   const result=await detail();expect(result.ok,JSON.stringify(result.error)).toBe(true);
+   expect(result.result).toMatchObject({steps:[{receiptStatus:state},{receiptStatus:'AVAILABLE'}],priorities:[{listingId:listingIds[1]}]});
+   expect((await step(plan.steps[0]!.id)).result).toMatchObject({replayed:true,plan:{steps:[{receiptStatus:state},{receiptStatus:'AVAILABLE'}]}});
+   expect(count()).toBe(before);
+   expect(get.get(plan.steps[0]!.id)).toMatchObject({result_json:raw});
+  }
+  set.run(original,plan.steps[0]!.id);
+  expect((await detail()).result).toMatchObject({steps:[{receiptStatus:'AVAILABLE'},{receiptStatus:'AVAILABLE'}]});
+ });
+ it('rejects a newly produced receipt for a different account or listing transactionally',async()=>{
+  fixture();const revision=await configure();const {plan}=await create(revision);
+  const owner=db.row<{user_id:string}>('SELECT user_id FROM director_plans WHERE id=?',plan.id)!.user_id;
+  const role=db.row<{role:string}>('SELECT role FROM users WHERE id=?',owner)!.role;
+  const {executeDirectorStep}=await import('../src/ai/director-plans');
+  for(const analysis of [{accountId:other,listingId:listingIds[0]},{accountId,listingId:listingIds[1]}]){
+   expect(()=>executeDirectorStep(db,{userId:owner,role},{accountId,planId:plan.id,stepId:plan.steps[0]!.id,confirmed:true},()=>({ok:true,listingCount:1,analyses:[analysis]}))).toThrow('fora do escopo');
+   expect(db.row('SELECT status,result_json FROM director_plan_steps WHERE id=?',plan.steps[0]!.id)).toMatchObject({status:'PENDING',result_json:null});
+  }
+ });
  it('blocks emergency, policy changes and cancelled plans without creating agent runs',async()=>{
   fixture();const revision=await configure();const {plan}=await create(revision);
   const payload={accountId,planId:plan.id,stepId:plan.steps[0]!.id,confirmed:true};
