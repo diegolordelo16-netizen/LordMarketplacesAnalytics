@@ -64,6 +64,8 @@ export const IPC_METHODS = [
   'director.collection.claim',
   'director.collection.receipt',
   'director.collection.finish',
+  'autonomous.status',
+  'autonomous.update',
   'director.policy.get',
   'director.policy.set',
   'director.plan.create',

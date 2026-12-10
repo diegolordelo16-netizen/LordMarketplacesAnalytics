@@ -20,7 +20,7 @@ export function readLearningPolicy(db:LocalDatabase,accountId:string){
 const outcomeSchema=z.object({success:z.boolean(),measuredAt:z.string().datetime(),baseline:z.record(z.string(),z.number().finite()),after:z.record(z.string(),z.number().finite()),sampleSize:z.number().int().min(1).max(10000000),source:sourceSchema});
 export function learningActionKey(agent:string,action:string){return agent+':'+createHash('sha256').update(action).digest('hex');}
 type Group={key:string;agentKey:string;action:string;observations:number;successes:number;failures:number;sources:Record<string,number>};
-export function observedLearning(db:LocalDatabase,accountId:string,policy:LearningPolicy,now=new Date(),verifiedOnly=false){
+export function observedLearning(db:LocalDatabase,accountId:string,policy:LearningPolicy,now=new Date(),verifiedOnly=false,verifiedOwner?:string){
  const base={accountId,policy,generatedAt:now.toISOString(),causalProof:false,groups:[] as Array<Group&{observedSuccessPct:number;status:string}>};
  if(!policy.enabled)return {...base,status:'DISABLED',excluded:0};
  const from=new Date(now.getTime()-policy.days*86400000).toISOString();
@@ -28,8 +28,8 @@ export function observedLearning(db:LocalDatabase,accountId:string,policy:Learni
  FROM agent_recommendations r JOIN agent_runs a ON a.id=r.agent_run_id AND a.account_id=r.account_id
  JOIN human_feedback f ON f.id=(SELECT ff.id FROM human_feedback ff WHERE ff.recommendation_id=r.id ORDER BY ff.created_at DESC,ff.rowid DESC LIMIT 1)
  WHERE r.account_id=? AND r.action_proposed IS NOT NULL AND f.created_at>=? AND f.created_at<=? AND f.decision IN ('IMPLEMENTADO','FALHOU') AND f.outcome_json IS NOT NULL
- AND (?=0 OR EXISTS(SELECT 1 FROM director_verified_outcomes v WHERE v.feedback_id=f.id AND v.account_id=r.account_id AND v.recommendation_id=r.id))
- ORDER BY f.created_at DESC,r.id LIMIT 50001`,accountId,from,now.toISOString(),verifiedOnly?1:0);
+ AND (?=0 OR EXISTS(SELECT 1 FROM director_verified_outcomes v WHERE v.feedback_id=f.id AND v.account_id=r.account_id AND v.recommendation_id=r.id AND (? IS NULL OR v.user_id=?)))
+ ORDER BY f.created_at DESC,r.id LIMIT 50001`,accountId,from,now.toISOString(),verifiedOnly?1:0,verifiedOwner??null,verifiedOwner??null);
  if(rows.length>50000)return {...base,status:'LIMIT_EXCEEDED',excluded:0};
  const grouped=new Map<string,Group>();let excluded=0;
  for(const row of rows){
