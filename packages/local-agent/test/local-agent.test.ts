@@ -5560,6 +5560,33 @@ describe('IPC closure — local vision boundary',()=>{
 });
 
 describe('Jarvis autonomous persistent local missions',()=>{
+ it('diagnoses missing receipts, pauses the next cycle and preserves audit and work across restart',async()=>{
+  const accountId='jarvis-receipt-review',listingId='jarvis-receipt-list',at=new Date().toISOString();
+  seedImportAccount(accountId);
+  db.db.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(listingId,accountId,'mercado_livre','MLB1234567','Fixture','ACTIVE',at,at);
+  const cfg=await call('director.policy.set',{accountId,expectedRevision:null,policy:{enabled:true,automatic:true,objectives:[{goal:'PROFIT',weight:80}],maxSpecialists:1},confirmed:true});expect(cfg.ok).toBe(true);
+  const mission={missionId:'12345678-1234-4234-8234-123456789059',title:'Revisar recibos',listingIds:[listingId],days:30,cadenceMinutes:60,startsAt:at,expectedRevision:(cfg.result as {revision:string}).revision};
+  expect((await call('autonomous.update',{action:'CREATE',accountId,mission,confirmed:true})).ok).toBe(true);
+  await service.processScheduledWork();await service.processScheduledWork();
+  const step=db.row<{id:string;plan_id:string;status:string}>('SELECT s.id,s.plan_id,s.status FROM director_plan_steps s JOIN director_plans p ON p.id=s.plan_id WHERE p.account_id=?',accountId)!;
+  expect(step.status).toBe('COMPLETED');
+  db.db.prepare('UPDATE director_plan_steps SET result_json=? WHERE id=?').run('null',step.id);
+  const status=()=>call('autonomous.status',{accountId});
+  expect((await status()).result).toMatchObject({missions:[{status:'REVIEW',receiptIssues:[{stepId:step.id,listingId,origin:'STEP',state:'INVALID'}]}],opportunities:[]});
+  const owner=db.row<{user_id:string}>('SELECT user_id FROM autonomous_missions WHERE id=?',mission.missionId)!.user_id;
+  const role=db.row<{role:string}>('SELECT role FROM users WHERE id=?',owner)!.role;
+  const {dispatchAutonomousMission}=await import('../src/ai/autonomous-store');
+  const count=()=>db.row<{n:number}>('SELECT COUNT(*) n FROM agent_runs WHERE account_id=?',accountId)?.n;
+  const before=count();
+  expect(dispatchAutonomousMission(db,{userId:owner,role},accountId,mission.missionId,Date.parse(at)+3600001)).toBe(0);
+  db.close();db=new LocalDatabase({file:join(dir,'test.db')});db.migrate();service=build();
+  await service.processScheduledWork();
+  expect((await status()).result).toMatchObject({missions:[{enabled:false,status:'PAUSED',pauseReason:'RECEIPT_REVIEW',receiptIssues:[{state:'INVALID'}]}],lessons:[{reason:'RECEIPT_REVIEW',count:1,automaticRetry:false}]});
+  expect(db.row('SELECT result_json FROM director_plan_steps WHERE id=?',step.id)).toMatchObject({result_json:'null'});
+  expect(count()).toBe(before);
+  expect(db.row<{n:number}>('SELECT COUNT(*) n FROM autonomous_mission_batches')?.n).toBe(1);
+ });
+
  it('persists scoped preferences and dispatches once across restart; stop preserves receipts',async()=>{
   const accountId='jarvis-local',listingId='jarvis-listing',at=new Date().toISOString();
   seedImportAccount(accountId);seedImportAccount('jarvis-other');

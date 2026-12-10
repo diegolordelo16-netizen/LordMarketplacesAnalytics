@@ -6,7 +6,7 @@ import {rememberSchema,forgetSchema,readAutonomousContext,updateAutonomousContex
 import {randomUUID,createHash} from 'node:crypto';
 import {z} from 'zod';
 import type {LocalDatabase} from '../db/database';
-import {getDirectorPolicy,createDirectorPlan,cancelDirectorPlan} from './director-plans';
+import {getDirectorPolicy,createDirectorPlan,cancelDirectorPlan,missionReceiptIssues} from './director-plans';
 import {missionSchema,previewMission,approvedMissionRequests} from './autonomous-missions';
 
 type Actor=Parameters<typeof getDirectorPolicy>[1];
@@ -71,8 +71,8 @@ export function autonomousStatus(db:LocalDatabase,actor:Actor,accountId:string){
  getDirectorPolicy(db,actor,accountId);
  const context=readAutonomousContext(db,actor,accountId);
  const missions=db.rows<Row>('SELECT * FROM autonomous_missions WHERE user_id=? AND account_id=? ORDER BY enabled DESC,created_at DESC,id LIMIT 50',actor.userId,accountId).map(row=>{
-  const m=missionSchema.parse(JSON.parse(row.definition_json)),plans=batches(db,row),collections=collectionRows(db,row).map(c=>({id:c.id,planId:c.plan_id,status:c.status,reason:c.reason}));
-  return {id:row.id,title:m.title,listingIds:m.listingIds,days:m.days,cadenceMinutes:m.cadenceMinutes,enabled:row.enabled===1,nextAt:row.enabled===1?row.next_at:null,lastSlot:row.last_slot,pauseReason:row.pause_reason,browserRead:m.browserRead===true,plans,collections,recalledContext:recallContext(context,m.title),status:row.pause_reason?'PAUSED':!row.enabled?'STOPPED':plans.some(p=>p.pauseReason||p.status==='CANCELLED')||collections.some(c=>c.status==='REVIEW')?'REVIEW':plans.some(p=>p.status==='PENDING')?'RUNNING':collections.some(c=>c.status==='QUEUED'||c.status==='CLAIMED')?'WAITING_BROWSER':'SCHEDULED'};
+  const m=missionSchema.parse(JSON.parse(row.definition_json)),plans=batches(db,row),collections=collectionRows(db,row).map(c=>({id:c.id,planId:c.plan_id,status:c.status,reason:c.reason})),receiptIssues=missionReceiptIssues(db,row.id,row.last_slot,row.user_id,row.account_id);
+  return {id:row.id,title:m.title,listingIds:m.listingIds,days:m.days,cadenceMinutes:m.cadenceMinutes,enabled:row.enabled===1,nextAt:row.enabled===1?row.next_at:null,lastSlot:row.last_slot,pauseReason:row.pause_reason,browserRead:m.browserRead===true,plans,collections,receiptIssues,recalledContext:recallContext(context,m.title),status:row.pause_reason?'PAUSED':!row.enabled?'STOPPED':receiptIssues.length?'REVIEW':plans.some(p=>p.pauseReason||p.status==='CANCELLED')||collections.some(c=>c.status==='REVIEW')?'REVIEW':plans.some(p=>p.status==='PENDING')?'RUNNING':collections.some(c=>c.status==='QUEUED'||c.status==='CLAIMED')?'WAITING_BROWSER':'SCHEDULED'};
  });
  const opportunities=missionOpportunities(db,actor,accountId),lessons=missionLessons(db,actor,accountId);
  const suggestions=missionSuggestions(opportunities,actor.userId,accountId);
@@ -129,7 +129,7 @@ export function dueAutonomousMissions(db:LocalDatabase,now=stamp()){
  OR EXISTS(SELECT 1 FROM autonomous_mission_batches b JOIN director_collections c ON c.plan_id=b.plan_id WHERE b.mission_id=m.id AND b.slot=m.last_slot AND (c.status='REVIEW' OR c.status='QUEUED' AND c.created_at<=? OR c.status='CLAIMED' AND (c.claimed_at IS NULL OR c.claimed_at<=?)))
  ) ORDER BY CASE WHEN m.next_at>? THEN 0 ELSE 1 END,m.next_at,m.id LIMIT 2`,now,new Date(Date.parse(now)-86400000).toISOString(),new Date(Date.parse(now)-1800000).toISOString(),now);
 }
-export function pauseAutonomousMission(db:LocalDatabase,id:string,reason:'OWNER_REVOKED'|'POLICY_OR_DISPATCH_FAILED'|'PLAN_REVIEW'|'BROWSER_ROUTE_UNAVAILABLE'){
+export function pauseAutonomousMission(db:LocalDatabase,id:string,reason:'OWNER_REVOKED'|'POLICY_OR_DISPATCH_FAILED'|'PLAN_REVIEW'|'BROWSER_ROUTE_UNAVAILABLE'|'RECEIPT_REVIEW'){
  db.transaction(()=>{
   const row=db.row<Row>('SELECT * FROM autonomous_missions WHERE id=? AND enabled=1',id);
   if(!row||row.pause_reason)return;
@@ -148,6 +148,7 @@ export function dispatchAutonomousMission(db:LocalDatabase,actor:Actor,accountId
   if(m.ownerId!==actor.userId||m.accountId!==accountId||cfg.revision!==m.expectedRevision||!cfg.policy.enabled||!cfg.policy.automatic||cfg.policy.collectEvidence!==(m.browserRead===true)||cfg.policy.officialApiEvidence)throw Error('política ou escopo mudou');
   const prior=batches(db,row);
   const collections=collectionRows(db,row);
+  if(missionReceiptIssues(db,row.id,row.last_slot,row.user_id,row.account_id).length){pauseAutonomousMission(db,id,'RECEIPT_REVIEW');return 0;}
   for(const c of collections){if((c.status==='QUEUED'&&now-Date.parse(c.created_at)>86400000)||(c.status==='CLAIMED'&&(!c.claimed_at||now-Date.parse(c.claimed_at)>1800000))){reviewCollection(db,null,c,'MISSION_COLLECTION_TIMEOUT');pauseAutonomousMission(db,id,'PLAN_REVIEW');return 0;}}
   if(collections.some(c=>c.status==='REVIEW')){pauseAutonomousMission(db,id,'PLAN_REVIEW');return 0;}
   if(prior.some(p=>p.pauseReason||p.status==='CANCELLED')){pauseAutonomousMission(db,id,'PLAN_REVIEW');return 0;}

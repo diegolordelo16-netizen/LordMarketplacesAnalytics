@@ -49,16 +49,28 @@ const receiptSchema=z.object({ok:z.literal(true),listingCount:z.literal(1),analy
  recommendationRefs:z.array(z.object({id:id}).passthrough()).optional(),
  contextEvidence:z.object({snapshotId:z.string().nullable()}).passthrough().optional()
 }).passthrough()).length(1)}).passthrough();
-function scopedReceipt(value:unknown,accountId:string,listingId:string){
+export function scopedReceipt(value:unknown,accountId:string,listingId:string){
  const checked=receiptSchema.safeParse(value);
  if(!checked.success||checked.data.analyses[0]!.accountId!==accountId||checked.data.analyses[0]!.listingId!==listingId)return null;
  return checked.data;
 }
-function readReceipt(raw:string|null,finished:boolean,accountId:string,listingId:string):{receiptStatus:'MISSING'|'PENDING'|'INVALID'|'AVAILABLE';result?:z.infer<typeof receiptSchema>}{
+export function readReceipt(raw:string|null,finished:boolean,accountId:string,listingId:string):{receiptStatus:'MISSING'|'PENDING'|'INVALID'|'AVAILABLE';result?:z.infer<typeof receiptSchema>}{
  if(raw===null)return {receiptStatus:finished?'MISSING' as const:'PENDING' as const};
  if(!finished)return {receiptStatus:'INVALID' as const};
  try{const result=scopedReceipt(JSON.parse(raw),accountId,listingId);return result?{receiptStatus:'AVAILABLE' as const,result}:{receiptStatus:'INVALID' as const};}
  catch{return {receiptStatus:'INVALID' as const};}
+}
+/** A bounded, scoped diagnosis of the last mission slot. Never rewrites evidence. */
+export function missionReceiptIssues(db:LocalDatabase,missionId:string,slot:string|null,userId:string,accountId:string){
+ if(!slot)return [];
+ const steps=db.rows<{plan_id:string;id:string;listing_id:string;result_json:string|null}>(`SELECT p.id plan_id,s.id,s.listing_id,s.result_json FROM autonomous_missions m JOIN autonomous_mission_batches b ON b.mission_id=m.id JOIN director_plans p ON p.id=b.plan_id AND p.user_id=m.user_id AND p.account_id=m.account_id JOIN director_plan_steps s ON s.plan_id=p.id WHERE m.id=? AND b.slot=? AND m.user_id=? AND m.account_id=? AND s.status='COMPLETED' ORDER BY p.id,s.position`,missionId,slot,userId,accountId);
+ const issues=steps.flatMap(s=>{const state=readReceipt(s.result_json,true,accountId,s.listing_id).receiptStatus;return state==='AVAILABLE'?[]:[{planId:s.plan_id,stepId:s.id,listingId:s.listing_id,origin:'STEP' as const,state}];});
+ const collections=db.rows<{plan_id:string;step_id:string;listing_id:string;result_json:string|null}>(`SELECT p.id plan_id,s.id step_id,s.listing_id,c.result_json FROM autonomous_missions m JOIN autonomous_mission_batches b ON b.mission_id=m.id JOIN director_plans p ON p.id=b.plan_id AND p.user_id=m.user_id AND p.account_id=m.account_id JOIN director_plan_steps s ON s.plan_id=p.id JOIN director_collections c ON c.plan_id=p.id AND c.step_id=s.id AND c.user_id=m.user_id AND c.account_id=m.account_id WHERE m.id=? AND b.slot=? AND m.user_id=? AND m.account_id=? AND c.status='RECONCILED' ORDER BY p.id,s.position`,missionId,slot,userId,accountId);
+ return [...issues,...collections.flatMap(c=>{const state=readReceipt(c.result_json,true,accountId,c.listing_id).receiptStatus;return state==='AVAILABLE'?[]:[{planId:c.plan_id,stepId:c.step_id,listingId:c.listing_id,origin:'COLLECTION' as const,state}];})];
+}
+export function planMissionReceiptIssues(db:LocalDatabase,planId:string,userId:string,accountId:string){
+ const batch=db.row<{mission_id:string;slot:string}>(`SELECT b.mission_id,b.slot FROM autonomous_mission_batches b JOIN autonomous_missions m ON m.id=b.mission_id WHERE b.plan_id=? AND m.user_id=? AND m.account_id=?`,planId,userId,accountId);
+ return batch?missionReceiptIssues(db,batch.mission_id,batch.slot,userId,accountId):[];
 }
 function planView(db:LocalDatabase,p:PlanRow,includeResults=false){
  const steps=db.rows<StepRow>('SELECT * FROM director_plan_steps WHERE plan_id=? ORDER BY position',p.id).map(s=>({id:s.id,position:s.position,listingId:s.listing_id,dependsOn:s.depends_on,status:s.status,completedAt:s.completed_at,...(includeResults?readReceipt(s.result_json,s.status==='COMPLETED',p.account_id,s.listing_id):{result:undefined})}));
@@ -110,6 +122,7 @@ export function executeDirectorStep(db:LocalDatabase,actor:Actor,i:z.infer<typeo
   if(!step)throw Error('etapa não pertence ao plano');
   if(step.status==='COMPLETED')return {replayed:true,plan:planView(db,p,true)};
   if(p.status!=='PENDING')throw Error('plano encerrado');
+  if(planMissionReceiptIssues(db,p.id,actor.userId,i.accountId).length)throw Error('recibo de missão indisponível; revisão necessária');
   if(db.row(`SELECT 1 FROM autonomous_mission_batches b JOIN autonomous_missions m ON m.id=b.mission_id WHERE b.plan_id=? AND (m.enabled=0 OR m.pause_reason IS NOT NULL OR m.user_id<>? OR m.account_id<>?)`,p.id,actor.userId,i.accountId))throw Error('missão suspensa ou fora do escopo');
   if(db.row(`SELECT 1 FROM autonomous_mission_batches b JOIN autonomous_mission_batches sibling ON sibling.mission_id=b.mission_id AND sibling.slot=b.slot JOIN director_plans q ON q.id=sibling.plan_id WHERE b.plan_id=? AND (q.pause_reason IS NOT NULL OR q.status='CANCELLED' OR EXISTS(SELECT 1 FROM director_collections c WHERE c.plan_id=q.id AND c.status='REVIEW'))`,p.id))throw Error('lote da missão requer revisão; não executar etapa isolada');
   const cfg=readDirectorPolicy(db,actor.userId,i.accountId);
