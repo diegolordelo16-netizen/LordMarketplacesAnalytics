@@ -942,6 +942,7 @@ async function renderBrowserAgent(){
  sites.replaceChildren(...s.sites.map(origin=>{const option=document.createElement('option');option.value=origin;option.textContent=origin;return option;}));
  if(s.sites.includes(selected))sites.value=selected;
  out.textContent=j?j.status+' · '+j.seen.length+'/'+j.maxPages+' páginas · '+j.queue.length+' na fila · '+j.results.filter(r=>r.state==='CAPTURED').length+' capturas confirmadas · '+(j.aiUsed??0)+'/'+(j.maxAi??0)+' planejamentos externos':'Nenhuma tarefa iniciada.';
+ if(j?.status==='RUNNING'&&j.handoffReadyUntil>Date.now())out.textContent+=' · Página pronta: você pode assumir ou deixar a leitura continuar.';
  if(j?.pendingReceipt)$('agent-state').textContent+=' · Aguardando confirmação da captura'+(j.pendingReceipt.kind==='TAB'?' da aba de relatório':'')+'. A retomada é automática.';
  $('agent-log').textContent=[...(j?.results??[]).slice(-15).map(v=>v.state+' · '+v.url+(v.tabCaptures?.length?' · abas: '+v.tabCaptures.map(t=>t.state).join(', '):'')+(v.layoutChanged?' · layout alterado':'')+(v.controls?' · '+JSON.stringify(v.controls):'')+(v.planSource?' · plano '+v.planSource+(v.category?' / '+v.category:''):'')),...s.log.slice(-10).map(v=>v.at+' · '+v.event+(v.origin?' · '+v.origin:''))].join('\n');
  const busy=j&&['RUNNING','PAUSED'].includes(j.status);

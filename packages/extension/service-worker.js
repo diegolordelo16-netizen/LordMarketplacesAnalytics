@@ -2740,6 +2740,13 @@ async function directorVerifiedPage(job,tabId,url){
  }
  return {reason:'ACCOUNT_UNVERIFIED'};
 }
+// Release the page lock once on the first manual page, after the verified load.
+// A short, persisted offer survives worker suspension; the normal alarm is a fallback.
+function browserAgentHandoffDelay(job,now){
+ if(job.directorJob||job.handoffDetached||job.captureStarted||job.pendingReceipt||job.tabProgress||job.planPending||job.seen.length)return 0;
+ if(job.handoffReadyUntil===undefined)job.handoffReadyUntil=now+15000;
+ return Math.max(0,job.handoffReadyUntil-now);
+}
 async function browserAgentTick(){
  if(browserAgentTickBusy)return;browserAgentTickBusy=true;
  try{await browserAgentLock(async()=>{
@@ -2809,6 +2816,12 @@ async function browserAgentTick(){
    await waitForTabComplete(tab.id,url,15000);
    readOnlyFailure=false;
    const before=await chrome.tabs.get(tab.id);if(before.active||before.url!==url){await finish('PAUSED','TAB_CHANGED');return;}
+   const handoffDelay=browserAgentHandoffDelay(j,Date.now());
+   if(handoffDelay>0){
+    await browserAgentSave(s);
+    setTimeout(()=>void browserAgentTick().catch(()=>{}),handoffDelay+25);
+    return;
+   }
    await browserAgentEvent(j,'INSPECT',origin);
    if(j.directorJob){const verified=await directorVerifiedPage(j,tab.id,url);if(!verified.info){await finish('PAUSED',verified.reason);return;}}
    readOnlyFailure=true;

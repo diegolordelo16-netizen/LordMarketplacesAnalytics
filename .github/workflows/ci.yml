@@ -182,6 +182,16 @@ jobs:
           "LORD_PLAYWRIGHT_MODULE=$env:RUNNER_TEMP/lord-qwen-browser/node_modules/playwright/index.mjs" >> $env:GITHUB_ENV
           "PLAYWRIGHT_BROWSERS_PATH=$env:PLAYWRIGHT_BROWSERS_PATH" >> $env:GITHUB_ENV
           "LORD_COCKPIT_INSTALLED_TEST=1" >> $env:GITHUB_ENV
+      - name: Jarvis manual browser handoff on Windows Chromium
+        if: startsWith(github.ref_name, 'validation/5.0-browser-handoff-')
+        shell: pwsh
+        env:
+          LORD_HANDOFF_BROWSER_TEST: '1'
+          LORD_UI_ARTIFACTS: cockpit-windows-evidence
+        run: |
+          if (-not (Get-Command openssl -ErrorAction SilentlyContinue)) { $env:PATH = "$env:ProgramFiles\Git\usr\bin;$env:PATH" }
+          node scripts/director-browser-pilot-e2e.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Compile and inspect standard EXE without publishing
         if: (github.head_ref == 'pilot/cockpit-director-compat' || github.ref_name == 'pilot/cockpit-director-compat')
         env:
