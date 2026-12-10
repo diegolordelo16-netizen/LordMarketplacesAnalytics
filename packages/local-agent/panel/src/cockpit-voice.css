@@ -16,3 +16,7 @@
 .lord-command-dialog p{margin:8px 0}
 .lord-command-dialog [hidden]{display:none!important}
 @media(max-width:400px){.lord-command-dialog form{grid-template-columns:minmax(0,1fr)}}
+
+.lord-voice-profile{display:inline-flex;flex-wrap:wrap;align-items:center;gap:5px;color:#b9d1de;font-size:12px}
+.lord-voice-select{max-width:100%;padding:5px 8px;border-radius:5px;border:1px solid #548a9e;background:#123142;color:#cbf2fa}
+.lord-voice-preview[hidden]{display:none}
