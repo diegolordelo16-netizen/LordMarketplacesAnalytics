@@ -1,6 +1,6 @@
 import {rankMissionReview} from './ai/autonomous-review';
 import {missionAdvisorGate} from './ai/autonomous-model-budget';
-import {runParallelSpecialists} from './ai/parallel-specialists';
+import {runParallelSpecialists,RecoverableWorkerFailure,type WorkerFailureReason} from './ai/parallel-specialists';
 import {autonomousStatus,autonomousUpdate,autonomousUpdateSchema,dueAutonomousMissions,dispatchAutonomousMission,pauseAutonomousMission,missionBrowserRequested,missionDecisionContext} from './ai/autonomous-store';
 import {recordMissionAlert} from './ai/autonomous-insights';
 import { captureIdentity } from './capture/receipt';
@@ -6357,7 +6357,7 @@ export class LocalService {
 
     // ------------------------------------------------------------ agentes
     type ParallelContext={context:AgentContext;agents:AgentKey[];fingerprint:string};
-    type ParallelPrepared={clock:string;capture?:(value:ParallelContext)=>never;result?:{fingerprint:string;recommendations:AgentRecommendation[];threadIds:number[]}};
+    type ParallelPrepared={clock:string;recovery?:WorkerFailureReason;capture?:(value:ParallelContext)=>never;result?:{fingerprint:string;recommendations:AgentRecommendation[];threadIds:number[]}};
     const runObservedAnalysis=(payload:unknown,auth:AuthContext|null,forDirector=false,parallel?:ParallelPrepared,missionContext?:ReturnType<typeof missionDecisionContext>)=>db.transaction(() => {
       const i = z.object({ mode: z.enum(['RAPIDA','PADRAO','FORENSE','360']), accountId: z.string().optional(), listingId: z.string().optional(), catalogProductId: z.string().optional(), days: z.number().int().min(1).max(365).default(30),agents:z.array(z.enum(AGENT_KEYS)).min(1).max(14).optional(),offset:z.number().int().min(0).max(1000000).default(0),limit:z.number().int().min(1).max(300).optional() }).refine((value) => !(value.listingId && value.catalogProductId), 'selecione anúncio ou produto, não ambos').parse(payload);
       if(i.accountId&&!db.row('SELECT id FROM accounts WHERE id=? AND is_active=1',i.accountId))throw Error('conta ativa não encontrada');
@@ -6450,7 +6450,7 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
           const canNavigate=this.permitted(auth,'execute_task')&&!this.readEmergency().paused;
           directorRouting={goal,requiresEvidence:priority.tier==='COLLECT_EVIDENCE'||priority.tier==='RECONCILE_FINANCE',verifiedRouteCount:routes.length,latestReceiptAt:routes.map(r=>r.receiptAt).sort().at(-1)??null,dom:canNavigate?'EXISTING_BROWSER_AGENT':'NOT_AUTHORIZED',ocr:canNavigate&&visual.enabled&&localOcrAvailable()?'AVAILABLE':'UNAVAILABLE_OR_DISABLED',onnx:canNavigate&&visual.enabled&&localOmniAvailable()?'AVAILABLE':'UNAVAILABLE_OR_DISABLED',geminiWeb:!missionContext&&canNavigate&&visual.enabled&&visual.automatic&&ai.enabled?'POLICY_PERMITS':'DISABLED',apiFallback:!missionContext&&canNavigate&&visual.enabled&&visual.apiFallback&&ai.enabled&&gemini.hasKey()?'POLICY_PERMITS':'DISABLED_OR_NO_KEY',next:'AUTHORIZED_EXTENSION_HANDOFF',externalCallsMade:0,learning:{status:learning.status,causalProof:false,appliedGroups:recs.filter(r=>observed.get(learningActionKey(r.agentKey,r.actionProposed))?.status==='CAUTION').length}};
         }
-        return { listingId:listing.id,accountId:listing.account_id,marketplace:listing.marketplace,missingData:missing,recommendationCount:recs.length,recommendations:recs,disabledAgents:selected.filter(key=>!available.includes(key)),director:summary,...(forDirector?{directorPriority:priority,directorRouting,recommendationRefs,...(missionContext?{missionContext}:{}),...(parallel?.result?{parallelExecution:{threadIds:parallel.result.threadIds,mode:'LOCAL_WORKERS',externalCallsMade:0}}:{})}:{}),contextEvidence:{snapshotId:verified?snapshot?.id??null:null,capturedAt:snapshot?.captured_at??null,windowVerified:verified,period:{start,end},realizedProfitId:validProfit?profit?.id??null:null,marginPct:margin,returnReasonGroups:reasons.length,externalSeo} };
+        return { listingId:listing.id,accountId:listing.account_id,marketplace:listing.marketplace,missingData:missing,recommendationCount:recs.length,recommendations:recs,disabledAgents:selected.filter(key=>!available.includes(key)),director:summary,...(forDirector?{directorPriority:priority,directorRouting,recommendationRefs,...(missionContext?{missionContext}:{}),...(parallel?.result?{parallelExecution:{threadIds:parallel.result.threadIds,mode:'LOCAL_WORKERS',externalCallsMade:0}}:parallel?.recovery?{parallelExecution:{threadIds:[],mode:'LOCAL_SEQUENTIAL_RECOVERY',reason:parallel.recovery,externalCallsMade:0}}:{})}:{}),contextEvidence:{snapshotId:verified?snapshot?.id??null:null,capturedAt:snapshot?.captured_at??null,windowVerified:verified,period:{start,end},realizedProfitId:validProfit?profit?.id??null:null,marginPct:margin,returnReasonGroups:reasons.length,externalSeo} };
       });
       this.audit(auth, 'ANALYSIS_RUN', 'analysis', null, 'OK', `${i.mode}: ${analyses.length} anúncios`);
       return { ok: true, mode: i.mode, scope: i.catalogProductId ? 'catalog_product' : i.listingId ? 'listing' : i.accountId ? 'account' : 'all_accounts', catalogProductId: i.catalogProductId ?? null, agents: selected, listingCount: analyses.length, totalMatched: listingRows.length, truncated, limit: requestedLimit,offset,nextOffset:truncated?offset+targets.length:null,analyses };
@@ -6507,6 +6507,7 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
           }
         }
       }
+      if(!executed.replayed&&parallel?.recovery)db.db.prepare('INSERT INTO audit_log(at,actor_user_id,actor_role,action,entity,entity_id,account_id,result,after_json,correlation_id) VALUES(?,?,?,?,?,?,?,?,?,?)').run(nowIso(),actor.technicalExecutor?null:actor.userId,actor.technicalExecutor?null:actor.role,'AUTONOMOUS_WORKER_RECOVERED','director',input.stepId,input.accountId,'OK',JSON.stringify({planId:input.planId,initiatorUserId:actor.userId,reason:parallel.recovery,mode:'LOCAL_SEQUENTIAL_RECOVERY',externalCallsMade:0}),actor.correlationId??randomUUID());
       if(!executed.replayed)recordMissionAlert(db,actor,input.accountId,input.planId,input.stepId);
       return {...executed,plan:getDirectorPlan(db,actor,{accountId:input.accountId,planId:input.planId})};
       });
@@ -6524,7 +6525,15 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
       if(!captured)throw Error('contexto paralelo indisponível');
       const prepared:ParallelContext=captured;
       if(prepared.agents.length<2)return runDirectorStep(payload,actor);
-      const computed=await runParallelSpecialists(workerPath,prepared.agents,prepared.context);
+      let computed:Awaited<ReturnType<typeof runParallelSpecialists>>;
+      try{computed=await runParallelSpecialists(workerPath,prepared.agents,prepared.context);}
+      catch(error){
+        // Only worker infrastructure failures are recoverable. The preview
+        // transaction rolled back; workers have terminated and never write.
+        // Re-enter the guarded executor once with fresh evidence, no worker output.
+        if(!(error instanceof RecoverableWorkerFailure))throw error;
+        return runDirectorStep(payload,actor,{clock:nowIso(),recovery:error.reason});
+      }
       // Re-enter the original synchronous executor: rechecks owner, emergency,
       // policy, mission, dependencies, evidence and limits before atomic commit.
       return runDirectorStep(payload,actor,{clock,result:{fingerprint:prepared.fingerprint,recommendations:computed.recommendations,threadIds:computed.threadIds}});

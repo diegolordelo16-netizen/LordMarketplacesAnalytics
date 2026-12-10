@@ -4,7 +4,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {runParallelSpecialists} from '../src/ai/parallel-specialists';
+import {runParallelSpecialists,RecoverableWorkerFailure} from '../src/ai/parallel-specialists';
 import {runAgents,type AgentContext,type AgentKey} from '../src/ai/agents';
 describe('parallel specialist pilot (actual Node worker threads)',()=>{
  it('uses two independent threads and preserves sequential recommendation parity',async()=>{
@@ -17,7 +17,7 @@ describe('parallel specialist pilot (actual Node worker threads)',()=>{
    const result=await runParallelSpecialists(worker,keys,ctx);
    expect(new Set(result.threadIds).size).toBe(2);
    expect(result.recommendations).toEqual(runAgents(keys,ctx));
-   await expect(runParallelSpecialists(join(dir,'missing.cjs'),keys,ctx,1000)).rejects.toThrow();
+   await expect(runParallelSpecialists(join(dir,'missing.cjs'),keys,ctx,1000)).rejects.toBeInstanceOf(RecoverableWorkerFailure);
   }finally{rmSync(dir,{recursive:true,force:true});}
  },20000);
 });
