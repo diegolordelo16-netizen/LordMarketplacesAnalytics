@@ -5464,7 +5464,11 @@ describe('Director collection — real SQLite and capture receipts',()=>{
   const connectorId='mercado_livre_official_api',sellerId='123456789',accessToken='fixture-only-token';
   const owner=db.row<{user_id:string}>('SELECT user_id FROM director_collections WHERE id=?',job.id)!;
   db.db.prepare('INSERT INTO settings(key,value_json,updated_at,updated_by) VALUES(?,?,?,?)').run('seller_identity:'+accountId,JSON.stringify({officialSellerId:sellerId,origin,source:'VISIBLE_LABEL'}),new Date().toISOString(),owner.user_id);
-  const filterSignature=period(),date=filterSignature.split('|')[0]!.split('=')[1]!;
+  // The official API accepts only days closed in Brasília, not UTC.
+  // At 00:00–02:59 UTC, yesterday in UTC is still today in Brazil.
+  const brNow=Date.now()-3*3600000,day=86400000;
+  const date=new Date(brNow-30*day).toISOString().slice(0,10);
+  const filterSignature='start_date='+date+'|end_date='+new Date(brNow-day).toISOString().slice(0,10);
   const basis='ML_PAID_DATE_CLOSED_BRASILIA_MARKETPLACE_GROSS_BEFORE_DISCOUNTS_V1';
   const order={id:'12345',seller:{id:Number(sellerId)},status:'paid',cancel_detail:null,context:{channel:'marketplace',site:'MLB'},currency_id:'BRL',date_closed:date+'T12:00:00-03:00',order_items:[{item:{id:external,seller_sku:null,variation_id:null},quantity:2,currency_id:'BRL',gross_price:200}]};
   const transport=vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({id:Number(sellerId),site_id:'MLB'})).mockResolvedValueOnce(Response.json({id:Number(sellerId),site_id:'MLB'})).mockResolvedValueOnce(Response.json({results:[order],paging:{offset:0,limit:50,total:1}}));
