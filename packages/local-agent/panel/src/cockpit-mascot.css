@@ -1,0 +1,24 @@
+.exec-hero-stage{position:relative;min-width:0;display:grid;place-items:center;isolation:isolate}
+.exec-hero-stage>.exec-hero-art{position:absolute;inset:0;z-index:-1;opacity:.55;mask-image:radial-gradient(ellipse,#000 30%,transparent 85%)}
+.lord-zeus{margin:0;padding:9px 14px 14px;display:grid;justify-items:center;text-align:center;min-width:0}
+.lord-zeus-sprite{width:clamp(136px,19vw,245px);aspect-ratio:12/13;
+ background:url('mini-zeus.webp') 0 0 / 700% 100% no-repeat;
+ filter:drop-shadow(0 8px 18px #051429) drop-shadow(0 0 19px #52c6fd61)}
+.lord-zeus figcaption{display:grid;justify-items:center;gap:3px;border:1px solid #579aba7a;border-radius:12px;
+ padding:6px 13px;background:#0c1f2eee;color:#f0f9ff;font-size:12px;letter-spacing:.04em}
+.lord-zeus figcaption small{color:#c3e7f5}
+.lord-zeus-toggle{font:inherit;font-size:11px;color:#addef2;background:transparent;border:0;border-radius:3px;
+ padding:4px 6px;cursor:pointer;text-decoration:underline;text-underline-offset:2px}
+.lord-zeus-toggle[aria-pressed="true"]{color:#f9dc9f}
+.lord-zeus[data-motion="work"] .lord-zeus-sprite{
+ animation:zeus-open 560ms steps(1,end),zeus-type 760ms steps(1,end) 560ms infinite
+}
+@keyframes zeus-open{0%{background-position-x:16.666667%}52%,100%{background-position-x:33.333333%}}
+@keyframes zeus-type{0%{background-position-x:50%}25%{background-position-x:66.666667%}
+ 50%{background-position-x:83.333333%}75%,100%{background-position-x:100%}}
+@media(max-width:680px){
+ .lord-zeus{grid-template-columns:auto minmax(0,1fr);align-items:center;padding:0 18px 14px;gap:5px}
+ .lord-zeus-sprite{width:102px}
+ .exec-hero-stage>.exec-hero-art{opacity:.4}
+}
+@media(prefers-reduced-motion:reduce){.lord-zeus .lord-zeus-sprite{animation:none!important}}

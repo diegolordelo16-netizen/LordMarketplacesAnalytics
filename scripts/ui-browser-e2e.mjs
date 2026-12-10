@@ -59,6 +59,35 @@ try{
   await page.goto(origin+'/app');
   await page.locator('.workspace-directory').waitFor();
   await page.locator('.lord-pulse-grid[aria-busy=false]').waitFor();
+  const zeus = page.locator('[data-zeus]');
+  const zeusButton = zeus.locator('[data-zeus-toggle]');
+  const zeusSprite = zeus.locator('.lord-zeus-sprite');
+  assert.equal(await zeus.getAttribute('data-motion'),'rest');
+  assert.equal(await zeusButton.isHidden(),true,'Respect reduced motion');
+  const mascotAsset = await page.request.get(origin+'/mini-zeus.webp');
+  assert.equal(mascotAsset.status(),200);
+  assert.match(mascotAsset.headers()['content-type'],/^image\/webp/);
+  const runningFixture = async route => {
+    const req = route.request().postDataJSON();
+    if(req.method==='task.list' && req.payload?.summaryOnly){
+      return route.fulfill({json:{ok:true,result:[{status:'RUNNING',total:2}]}});
+    }
+    return route.continue();
+  };
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  await page.route('**/api/ipc',runningFixture);
+  await page.locator('[data-pulse-refresh]').click();
+  await page.locator('[data-zeus][data-activity=working][data-motion=work]').waitFor();
+  assert.match(await zeusSprite.evaluate(el=>getComputedStyle(el).animationName),/zeus-type/);
+  await zeusButton.click();
+  await page.locator('[data-zeus][data-motion=rest]').waitFor();
+  assert.equal(await zeusButton.getAttribute('aria-pressed'),'true');
+  await zeusButton.click();
+  await page.locator('[data-zeus][data-motion=work]').waitFor();
+  await page.unroute('**/api/ipc',runningFixture);
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.locator('[data-pulse-refresh]').click();
+  await page.locator('[data-zeus][data-activity=idle][data-motion=rest]').waitFor();
   assert.equal(await page.locator('.workspace-module').count(),56);
   assert.equal(await page.evaluate(()=>window.__boardVoice.calls.length),0,'No autoplay');
   await page.getByRole('button',{name:'Ouvir briefing',exact:true}).click();
