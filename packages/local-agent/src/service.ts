@@ -6474,11 +6474,17 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
       if(!auth||auth.technicalExecutor)throw Error('sessão de usuário necessária');
       return auth;
     };
+    // Same trusted route selection for initial dispatch and explicitly authorized recovery.
+    const verifiedListingRoute=(accountId:string,userId:string)=>experiences(accountId,userId).filter(m=>m.goal==='LISTINGS'&&m.accountId===accountId).sort((a,b)=>b.lastAt-a.lastAt).find(m=>{try{const u=new URL(m.url);navigationAccount({accountId,origin:u.origin});return u.protocol==='https:'&&!u.username&&!u.password&&!!db.row('SELECT 1 FROM navigation_memory WHERE account_id=? AND origin=? AND route=? AND page_kind=?',accountId,u.origin,u.pathname,'seller_listings');}catch{return false;}});
     this.register('autonomous.status',(payload,auth)=>autonomousStatus(db,directorActor(auth),directorScopeSchema.parse(payload).accountId));
     this.register('autonomous.update',(payload,auth)=>{
       const actor=directorActor(auth),i=autonomousUpdateSchema.parse(payload);
       if(i.action==='CREATE'&&this.readEmergency().paused)throw Error('parada de emergência ativa');
       if(i.action==='CREATE'&&i.mission.browserRead&&!this.permitted(actor,'execute_task'))throw Error('permissão de navegação necessária');
+      if(i.action==='RECOVER_BROWSER'){
+        if(this.readEmergency().paused||!this.permitted(actor,'execute_task')||!this.permitted(actor,'use_gemini_workspace'))throw Error('recuperação suspensa ou não autorizada');
+        return autonomousUpdate(db,actor,i,verifiedListingRoute(i.accountId,actor.userId));
+      }
       return autonomousUpdate(db,actor,i);
     });
     this.register('director.policy.get',(payload,auth)=>getDirectorPolicy(db,directorActor(auth),directorScopeSchema.parse(payload).accountId));
@@ -6500,7 +6506,7 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
         const step=executed.plan.steps.find(x=>x.id===input.stepId);
         const result=step?.result as {analyses?:Array<{directorPriority?:{tier:string}}> }|undefined;
         if(result?.analyses?.[0]?.directorPriority?.tier==='COLLECT_EVIDENCE'){
-          const route=experiences(input.accountId,actor.userId).filter(m=>m.goal==='LISTINGS'&&m.accountId===input.accountId).sort((a,b)=>b.lastAt-a.lastAt).find(m=>{try{const u=new URL(m.url);navigationAccount({accountId:input.accountId,origin:u.origin});return u.protocol==='https:'&&!u.username&&!u.password&&!!db.row('SELECT 1 FROM navigation_memory WHERE account_id=? AND origin=? AND route=? AND page_kind=?',input.accountId,u.origin,u.pathname,'seller_listings');}catch{return false;}});
+          const route=verifiedListingRoute(input.accountId,actor.userId);
           if(route)queueCollection(db,actor.userId,input.accountId,input.planId,input.stepId,route.url,executed.plan.policyRevision);
         }
       }

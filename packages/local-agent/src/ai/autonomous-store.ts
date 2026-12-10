@@ -1,12 +1,12 @@
 import {missionModelUsage,AUTONOMOUS_LOCAL_DAILY_LIMIT} from './autonomous-model-budget';
 import {saveSkillSchema,deleteSkillSchema,listCustomSkills,updateCustomSkill} from './autonomous-skills';
 import {recallContext} from './autonomous-recall';
-import {reviewCollection,type CollectionRow} from './director-collections';
+import {reviewCollection,queueCollection,type CollectionRow} from './director-collections';
 import {rememberSchema,forgetSchema,readAutonomousContext,updateAutonomousContext,missionOpportunities,missionLessons,autonomousSkills} from './autonomous-insights';
 import {randomUUID,createHash} from 'node:crypto';
 import {z} from 'zod';
 import type {LocalDatabase} from '../db/database';
-import {getDirectorPolicy,createDirectorPlan,cancelDirectorPlan,missionReceiptIssues} from './director-plans';
+import {getDirectorPolicy,createDirectorPlan,cancelDirectorPlan,missionReceiptIssues,getDirectorPlan} from './director-plans';
 import {missionSchema,previewMission,approvedMissionRequests} from './autonomous-missions';
 
 type Actor=Parameters<typeof getDirectorPolicy>[1];
@@ -22,6 +22,7 @@ export const autonomousUpdateSchema=z.discriminatedUnion('action',[
  z.object({action:z.literal('RESET_PROFILE'),accountId:account,expectedRevision:uuid,confirmed:z.literal(true)}).strict(),
  z.object({action:z.literal('CREATE'),accountId:account,mission:createSchema,confirmed:z.literal(true)}).strict(),
  z.object({action:z.literal('STOP'),accountId:account,missionId:uuid,confirmed:z.literal(true)}).strict(),
+ z.object({action:z.literal('RECOVER_BROWSER'),accountId:account,missionId:uuid,confirmed:z.literal(true)}).strict(),
 ]);
 type Row={id:string;user_id:string;account_id:string;definition_json:string;enabled:number;next_at:string;last_slot:string|null;pause_reason:string|null;created_at:string;updated_at:string};
 const stamp=()=>new Date().toISOString();
@@ -80,7 +81,10 @@ export function autonomousStatus(db:LocalDatabase,actor:Actor,accountId:string){
  const models=missionModelUsage(db,actor.userId,accountId);
  return {profile:profile(db,actor,accountId),missions,context,opportunities,lessons,skills:autonomousSkills,customSkills:listCustomSkills(db,actor,accountId),suggestions,usage:{...usage,advisorAttempts:models.attempts,advisorToday:models.today,advisorInconclusive:models.inconclusive,advisorElapsedMs:models.elapsedMs,advisorDailyLimit:AUTONOMOUS_LOCAL_DAILY_LIMIT,externalAiAllowed:false,localWorkerLimit:2},mode:'RECOMMENDATION_ONLY' as const};
 }
-export function autonomousUpdate(db:LocalDatabase,actor:Actor,raw:unknown){
+type RecoveryRoute={url:string;receiptAt:string};
+/** Trusted service supplies a freshly verified route, never the IPC caller.
+ * Recover only a missing browser route, never replay local analysis or claimed work. */
+export function autonomousUpdate(db:LocalDatabase,actor:Actor,raw:unknown,recoveryRoute?:RecoveryRoute){
  const i=autonomousUpdateSchema.parse(raw);
  return db.transaction(()=>{
   const cfg=getDirectorPolicy(db,actor,i.accountId),at=stamp();
@@ -112,6 +116,26 @@ export function autonomousUpdate(db:LocalDatabase,actor:Actor,raw:unknown){
    for(const listing of m.listingIds)if(!db.row("SELECT id FROM listings WHERE id=? AND account_id=? AND status<>'CLOSED'",listing,i.accountId))throw Error('anúncio indisponível ou fora da loja');
    db.db.prepare('INSERT INTO autonomous_missions(id,user_id,account_id,definition_json,enabled,next_at,created_at,updated_at) VALUES(?,?,?,?,1,?,?,?)').run(m.missionId,actor.userId,i.accountId,definition,new Date(m.startsAt).toISOString(),at,at);
    audit(db,actor,i.accountId,m.missionId,'AUTONOMOUS_MISSION_CREATED',{explicit:true,revision:cfg.revision});
+  }else if(i.action==='RECOVER_BROWSER'){
+   const row=db.row<Row>('SELECT * FROM autonomous_missions WHERE id=? AND user_id=? AND account_id=?',i.missionId,actor.userId,i.accountId);
+   if(!row||row.enabled!==0||row.pause_reason!=='BROWSER_ROUTE_UNAVAILABLE'||!row.last_slot)throw Error('missão sem recuperação de rota elegível');
+   const m=missionSchema.parse(JSON.parse(row.definition_json));
+   if(m.ownerId!==actor.userId||m.accountId!==i.accountId||m.browserRead!==true||m.expectedRevision!==cfg.revision||!cfg.policy.enabled||!cfg.policy.automatic||!cfg.policy.collectEvidence||cfg.policy.officialApiEvidence)throw Error('política ou escopo mudou; crie outra missão');
+   const observed=Date.parse(recoveryRoute?.receiptAt??'');
+   if(!recoveryRoute||!Number.isFinite(observed)||observed<=Date.parse(row.updated_at)||observed>Date.now())throw Error('nova rota comprovada após a suspensão necessária');
+   if(missionReceiptIssues(db,row.id,row.last_slot,row.user_id,row.account_id).length)throw Error('recibo indisponível; revisão necessária');
+   const previous=batches(db,row),collections=collectionRows(db,row);
+   if(!previous.length||previous.some(p=>p.pauseReason||p.status==='CANCELLED')||collections.some(c=>c.status!=='RECONCILED'))throw Error('lote exige revisão; não repetir coleta anterior');
+   if((db.row<{n:number}>('SELECT COUNT(*) n FROM autonomous_missions WHERE user_id=? AND account_id=? AND enabled=1',actor.userId,i.accountId)?.n??0)>=10)throw Error('limite de missões ativas');
+   const pending=previous.flatMap(p=>getDirectorPlan(db,actor,{accountId:i.accountId,planId:p.planId}).steps.filter(step=>step.status==='COMPLETED'&&step.result?.analyses[0]?.directorPriority?.tier==='COLLECT_EVIDENCE'&&!collections.some(c=>c.step_id===step.id)).map(step=>({planId:p.planId,stepId:step.id,listingId:step.listingId})));
+   if(!pending.length)throw Error('nenhuma coleta pendente recuperável');
+   for(const listing of m.listingIds)if(!db.row("SELECT id FROM listings WHERE id=? AND account_id=? AND status<>'CLOSED'",listing,i.accountId))throw Error('anúncio indisponível');
+   db.db.prepare('UPDATE autonomous_missions SET enabled=1,pause_reason=NULL,updated_at=? WHERE id=?').run(at,row.id);
+   for(const step of pending){
+    queueCollection(db,actor.userId,i.accountId,step.planId,step.stepId,recoveryRoute.url,m.expectedRevision);
+    if(!db.row("SELECT 1 FROM director_collections WHERE plan_id=? AND step_id=? AND account_id=? AND user_id=? AND status='QUEUED'",step.planId,step.stepId,i.accountId,actor.userId))throw Error('coleta recuperada sem confirmação');
+   }
+   audit(db,actor,i.accountId,row.id,'AUTONOMOUS_MISSION_BROWSER_RECOVERED',{slot:row.last_slot,steps:pending.map(x=>x.stepId),routeReceiptAt:recoveryRoute.receiptAt,analysisReplayed:false,explicit:true});
   }else{
    const row=db.row<Row>('SELECT * FROM autonomous_missions WHERE id=? AND user_id=? AND account_id=?',i.missionId,actor.userId,i.accountId);
    if(!row)throw Error('missão pessoal não encontrada');
