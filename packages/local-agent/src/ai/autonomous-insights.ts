@@ -84,6 +84,29 @@ export function missionOpportunities(db:LocalDatabase,actor:Actor,accountId:stri
   return [{missionId:row.mission_id,planId:row.plan_id,stepId:row.step_id,listingId:a.listingId,tier:reviewTier,observedProfitCents:margin,observedStockDays:stock,snapshotId:evidenceCurrent?e.snapshotId:null,observedAt:evidenceCurrent?e.capturedAt:null,requiresHumanReview:true,projectedGainCents:null}];
  }).sort((a,b)=>['PROTECT_MARGIN','PROTECT_STOCK','COLLECT_EVIDENCE','RECONCILE_FINANCE','REVIEW_RECOMMENDATIONS'].indexOf(a.tier)-['PROTECT_MARGIN','PROTECT_STOCK','COLLECT_EVIDENCE','RECONCILE_FINANCE','REVIEW_RECOMMENDATIONS'].indexOf(b.tier));
 }
+// Operational events are recorded by the actual executor, never by opening a panel.
+type AlertRow={id:string;at:string;after_json:string};
+const alertSchema=z.object({listingId:account,planId:uuid,stepId:uuid,tier:z.enum(['PROTECT_MARGIN','PROTECT_STOCK','COLLECT_EVIDENCE','RECONCILE_FINANCE','REVIEW_RECOMMENDATIONS']),snapshotId:z.string().nullable(),observedAt:z.string().nullable(),observedProfitCents:z.number().int().nullable(),observedStockDays:z.number().nonnegative().nullable(),initiatorUserId:account}).strict();
+export function recordMissionAlert(db:LocalDatabase,actor:Actor,accountId:string,planId:string,stepId:string){
+ return db.transaction(()=>{
+  const scope=db.row<{mission_id:string;slot:string}>(`SELECT m.id mission_id,b.slot FROM autonomous_mission_batches b JOIN autonomous_missions m ON m.id=b.mission_id JOIN director_plans p ON p.id=b.plan_id AND p.account_id=m.account_id AND p.user_id=m.user_id JOIN director_plan_steps s ON s.plan_id=p.id WHERE p.id=? AND s.id=? AND m.user_id=? AND m.account_id=? AND s.status='COMPLETED'`,planId,stepId,actor.userId,accountId);
+  if(!scope)return false;
+  const current=missionOpportunities(db,actor,accountId,Date.now(),{missionId:scope.mission_id,slot:scope.slot}).find(o=>o.planId===planId&&o.stepId===stepId);
+  if(!current)return false;
+  if(!db.row("SELECT id FROM listings WHERE id=? AND account_id=? AND status<>'CLOSED'",current.listingId,accountId))return false;
+  const detail=alertSchema.parse({listingId:current.listingId,planId,stepId,tier:current.tier,snapshotId:current.snapshotId,observedAt:current.observedAt,observedProfitCents:current.observedProfitCents,observedStockDays:current.observedStockDays,initiatorUserId:actor.userId});
+  const prior=db.row<AlertRow>(`SELECT id,at,after_json FROM audit_log WHERE action='AUTONOMOUS_ALERT_OBSERVED' AND account_id=? AND entity_id=? AND json_extract(CASE WHEN json_valid(after_json) THEN after_json ELSE '{}' END,'$.initiatorUserId')=? ORDER BY at DESC,rowid DESC LIMIT 1`,accountId,detail.listingId,actor.userId);
+  if(prior){try{const prev=alertSchema.parse(JSON.parse(prior.after_json));if(prev.tier===detail.tier&&prev.snapshotId===detail.snapshotId&&prev.observedProfitCents===detail.observedProfitCents&&prev.observedStockDays===detail.observedStockDays)return false;}catch{/* Invalid historical event never becomes evidence. */}}
+  db.db.prepare('INSERT INTO audit_log(at,actor_user_id,actor_role,action,entity,entity_id,account_id,result,after_json,correlation_id) VALUES(?,?,?,?,?,?,?,?,?,?)').run(nowIso(),actor.technicalExecutor?null:actor.userId,actor.technicalExecutor?null:actor.role,'AUTONOMOUS_ALERT_OBSERVED','autonomous_alert',detail.listingId,accountId,'OK',JSON.stringify(detail),actor.correlationId??randomUUID());
+  return true;
+ });
+}
+export function missionAlertHistory(db:LocalDatabase,actor:Actor,accountId:string){
+ getDirectorPolicy(db,actor,accountId);
+ return db.rows<AlertRow>(`SELECT id,at,after_json FROM audit_log WHERE action='AUTONOMOUS_ALERT_OBSERVED' AND account_id=? AND json_extract(CASE WHEN json_valid(after_json) THEN after_json ELSE '{}' END,'$.initiatorUserId')=? ORDER BY at DESC,rowid DESC LIMIT 50`,accountId,actor.userId).flatMap(row=>{
+  try{const d=alertSchema.parse(JSON.parse(row.after_json));return [{id:row.id,detectedAt:row.at,...d,historical:true as const,requiresHumanReview:true as const}];}catch{return [];}
+ });
+}
 const lessons:Record<string,string>={RECEIPT_REVIEW:'Inspecionar os recibos ausentes ou inválidos; preservar o histórico e não repetir etapas automaticamente.',BROWSER_ROUTE_UNAVAILABLE:'Verifique a sessão e registre uma rota de leitura autorizada antes de criar nova missão.',OWNER_REVOKED:'Revalidar permissão do responsável; não tentar novamente automaticamente.',POLICY_OR_DISPATCH_FAILED:'Conferir revisão, anúncios e limites antes de autorizar nova missão.',PLAN_REVIEW:'Revisar plano e recibos antes de criar outra missão.'};
 export function missionLessons(db:LocalDatabase,actor:Actor,accountId:string){
  getDirectorPolicy(db,actor,accountId);

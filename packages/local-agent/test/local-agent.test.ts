@@ -5610,6 +5610,14 @@ describe('Jarvis autonomous persistent local missions',()=>{
   expect(db.row<{n:number}>('SELECT COUNT(*) n FROM autonomous_mission_batches')?.n).toBe(1);
   expect(db.row('SELECT status FROM director_plans WHERE account_id=?',accountId)).toMatchObject({status:'COMPLETED'});
   expect((await call('autonomous.status',{accountId})).result).toMatchObject({missions:[{plans:[{status:'COMPLETED',steps:1,completed:1}]}]});
+  expect((await call('autonomous.status',{accountId})).result).toMatchObject({alertHistory:[{listingId,tier:'COLLECT_EVIDENCE',snapshotId:null,historical:true,requiresHumanReview:true}]});
+  expect((await call('autonomous.status',{accountId:'jarvis-other'})).result).toMatchObject({alertHistory:[]});
+  const {recordMissionAlert}=await import('../src/ai/autonomous-insights');
+  const row=db.row<{plan_id:string;id:string;user_id:string;role:string}>(`SELECT p.id plan_id,s.id,p.user_id,u.role FROM director_plans p JOIN director_plan_steps s ON s.plan_id=p.id JOIN users u ON u.id=p.user_id WHERE p.account_id=?`,accountId)!;
+  expect(recordMissionAlert(db,{userId:row.user_id,role:row.role},accountId,row.plan_id,row.id)).toBe(false);
+  db.close();db=new LocalDatabase({file:join(dir,'test.db')});db.migrate();service=build();
+  expect((await call('autonomous.status',{accountId})).result).toMatchObject({alertHistory:[{listingId,tier:'COLLECT_EVIDENCE'}]});
+  expect(db.row<{n:number}>("SELECT COUNT(*) n FROM audit_log WHERE action='AUTONOMOUS_ALERT_OBSERVED' AND account_id=?",accountId)?.n).toBe(1);
   expect((await call('autonomous.update',{action:'STOP',accountId,missionId:mission.missionId,confirmed:true})).ok).toBe(true);
   await service.processScheduledWork();
   expect((await call('autonomous.status',{accountId})).result).toMatchObject({missions:[{enabled:false,status:'STOPPED',plans:[{status:'COMPLETED'}]}]});

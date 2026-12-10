@@ -2,6 +2,7 @@ import {rankMissionReview} from './ai/autonomous-review';
 import {missionAdvisorGate} from './ai/autonomous-model-budget';
 import {runParallelSpecialists} from './ai/parallel-specialists';
 import {autonomousStatus,autonomousUpdate,autonomousUpdateSchema,dueAutonomousMissions,dispatchAutonomousMission,pauseAutonomousMission,missionBrowserRequested,missionDecisionContext} from './ai/autonomous-store';
+import {recordMissionAlert} from './ai/autonomous-insights';
 import { captureIdentity } from './capture/receipt';
 import {directorScopeSchema,directorSetSchema,directorCreateSchema,directorPlanSchema,directorStepSchema,getDirectorPolicy,readDirectorPolicy,setDirectorPolicy,createDirectorPlan,listDirectorPlans,getDirectorPlan,executeDirectorStep,cancelDirectorPlan,directorDue,pauseDirectorDue} from './ai/director-plans';
 /**
@@ -6506,6 +6507,7 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
           }
         }
       }
+      if(!executed.replayed)recordMissionAlert(db,actor,input.accountId,input.planId,input.stepId);
       return {...executed,plan:getDirectorPlan(db,actor,{accountId:input.accountId,planId:input.planId})};
       });
     };
@@ -6546,6 +6548,7 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
       const result=runObservedAnalysis({mode:'360',...request},actor,true,undefined,missionDecisionContext(db,actor,request.accountId,row.plan_id));
       if(!result.ok||result.listingCount!==1)throw Error('reanálise não confirmada');
       reconcileCollection(db,actor,row,i.captureKey,snapshot.id,result);
+      recordMissionAlert(db,actor,row.account_id,row.plan_id,row.step_id);
       return {ok:true,status:'RECONCILED',replayed:false};
     }));
     this.register('director.learning.observe',(payload,auth)=>db.transaction(()=>{

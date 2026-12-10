@@ -2,7 +2,7 @@ import {missionModelUsage,AUTONOMOUS_LOCAL_DAILY_LIMIT} from './autonomous-model
 import {saveSkillSchema,deleteSkillSchema,listCustomSkills,updateCustomSkill} from './autonomous-skills';
 import {recallContext} from './autonomous-recall';
 import {reviewCollection,queueCollection,type CollectionRow} from './director-collections';
-import {rememberSchema,forgetSchema,readAutonomousContext,updateAutonomousContext,missionOpportunities,missionLessons,autonomousSkills} from './autonomous-insights';
+import {rememberSchema,forgetSchema,readAutonomousContext,updateAutonomousContext,missionOpportunities,missionLessons,missionAlertHistory,autonomousSkills} from './autonomous-insights';
 import {randomUUID,createHash} from 'node:crypto';
 import {z} from 'zod';
 import type {LocalDatabase} from '../db/database';
@@ -79,7 +79,7 @@ export function autonomousStatus(db:LocalDatabase,actor:Actor,accountId:string){
  const suggestions=missionSuggestions(opportunities,actor.userId,accountId);
  const usage=db.row<{completed:number;parallel:number}>(`SELECT COUNT(*) completed,COALESCE(SUM(CASE WHEN json_valid(s.result_json) THEN CASE WHEN json_extract(s.result_json,'$.analyses[0].parallelExecution.mode')='LOCAL_WORKERS' THEN 1 ELSE 0 END ELSE 0 END),0) parallel FROM autonomous_missions m JOIN autonomous_mission_batches b ON b.mission_id=m.id JOIN director_plans p ON p.id=b.plan_id AND p.user_id=m.user_id AND p.account_id=m.account_id JOIN director_plan_steps s ON s.plan_id=p.id WHERE m.user_id=? AND m.account_id=? AND s.status='COMPLETED'`,actor.userId,accountId)??{completed:0,parallel:0};
  const models=missionModelUsage(db,actor.userId,accountId);
- return {profile:profile(db,actor,accountId),missions,context,opportunities,lessons,skills:autonomousSkills,customSkills:listCustomSkills(db,actor,accountId),suggestions,usage:{...usage,advisorAttempts:models.attempts,advisorToday:models.today,advisorInconclusive:models.inconclusive,advisorElapsedMs:models.elapsedMs,advisorDailyLimit:AUTONOMOUS_LOCAL_DAILY_LIMIT,externalAiAllowed:false,localWorkerLimit:2},mode:'RECOMMENDATION_ONLY' as const};
+ return {profile:profile(db,actor,accountId),missions,context,opportunities,lessons,alertHistory:missionAlertHistory(db,actor,accountId),skills:autonomousSkills,customSkills:listCustomSkills(db,actor,accountId),suggestions,usage:{...usage,advisorAttempts:models.attempts,advisorToday:models.today,advisorInconclusive:models.inconclusive,advisorElapsedMs:models.elapsedMs,advisorDailyLimit:AUTONOMOUS_LOCAL_DAILY_LIMIT,externalAiAllowed:false,localWorkerLimit:2},mode:'RECOMMENDATION_ONLY' as const};
 }
 type RecoveryRoute={url:string;receiptAt:string};
 /** Trusted service supplies a freshly verified route, never the IPC caller.
