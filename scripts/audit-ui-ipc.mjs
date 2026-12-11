@@ -15,6 +15,8 @@ const exceptions={
   "guard.evaluate": "internal automation guard",
   "keyword.googleVolume": "superseded by seo.external.volume",
   "competitor.alerts": "superseded by alerts.list",
+  "market.categorySnapshot": "read-only scoped compatibility query; registration uses market.categorySnapshot.record",
+  "market.opportunities": "read-only scoped compatibility query; registration uses market.opportunity.record",
   "competitor.monitoring.record": "technical evidence ingestion",
   "competitor.evidence.record": "technical evidence ingestion",
   "task.verifySaved": "technical page verification",
