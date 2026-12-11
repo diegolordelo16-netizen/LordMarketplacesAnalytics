@@ -5987,3 +5987,24 @@ it('exporta a mesma execução pública para JSON, XLSX e PDF sem usar preços d
  expect((await call('report.export',{...input,accountId:other})).ok).toBe(false);
  expect((await call('report.export',{...input,days:30})).ok).toBe(false);
 });
+
+it('separa falhas IPC de bloqueios, limita a janela e omite motivos livres e payloads',async()=>{
+ const at=new Date(Date.now()-1000).toISOString(),old=new Date(Date.now()-25*3600000).toISOString();
+ const insert=db.db.prepare("INSERT INTO audit_log(at,action,entity,entity_id,result,reason) VALUES(?,'IPC_COMMAND','ipc',?,?,?)");
+ insert.run(at,'fixture.validation','FAILED','VALIDATION_ERROR');
+ insert.run(at,'fixture.validation','FAILED','VALIDATION_ERROR');
+ insert.run(at,'fixture.guard','DENIED','EMERGENCY_STOP');
+ insert.run(at,'fixture.handler','FAILED','token=fixture-sensitive-not-for-display');
+ insert.run(old,'fixture.old','FAILED','HANDLER_ERROR');
+ const result=await call('control.health.get',{integrity:false});expect(result.ok).toBe(true);
+ const health=result.result as any;
+ expect(health.thresholds).toMatchObject({failureLimit:20,failureWindowHours:24});
+ expect(health.checks.find((x:any)=>x.key==='ipc_failures').value).toBe(3);
+ expect(health.ipcDiagnostics).toMatchObject({failed:3,denied:1,byCommand:expect.arrayContaining([
+ {method:'fixture.validation',result:'FAILED',reason:'VALIDATION_ERROR',count:2,lastAt:at},
+ {method:'fixture.guard',result:'DENIED',reason:'EMERGENCY_STOP',count:1,lastAt:at},
+ {method:'fixture.handler',result:'FAILED',reason:'UNCLASSIFIED',count:1,lastAt:at}
+ ])});
+ expect(JSON.stringify(health.ipcDiagnostics)).not.toContain('fixture-sensitive-not-for-display');
+ expect(JSON.stringify(health.ipcDiagnostics)).not.toContain('fixture.old');
+});

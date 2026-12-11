@@ -8,6 +8,14 @@ export function systemHealth(db:LocalDatabase,thresholds:HealthThresholds,integr
  const checks:Array<{key:string;status:'OK'|'WARNING'|'CRITICAL'|'NOT_CHECKED';value:number|string|null;detail:string}>=[];
  const add=(key:string,n:number,warning:number,detail:string)=>checks.push({key,status:n>=warning?'WARNING':'OK',value:n,detail});
  const count=(sql:string,...params:unknown[])=>Number(db.row<{n:number}>(sql,...params)?.n??0);
+ // Only fixed diagnostic reason codes; never return raw exception messages,
+ // request payloads, tokens, or customer/account details.
+ const ipcWhere="action='IPC_COMMAND' AND at>=? AND at<=? AND result IN ('FAILED','DENIED')";
+ const ipcCounts=db.rows<{result:string;n:number}>(`SELECT result,COUNT(*) n FROM audit_log WHERE ${ipcWhere} GROUP BY result`,failureSince,nowIso);
+ const ipcReason="CASE WHEN reason IN ('SESSION_REQUIRED','NO_PERMISSION_POLICY','ROLE_PERMISSION','EMERGENCY_STOP','VALIDATION_ERROR','HANDLER_ERROR') THEN reason WHEN reason IS NULL AND result='FAILED' THEN 'HANDLER_REPORTED_FAILURE' ELSE 'UNCLASSIFIED' END";
+ const ipcByCommand=db.rows<{method:string;result:string;reason:string;count:number;lastAt:string}>(`SELECT entity_id method,result,${ipcReason} reason,COUNT(*) count,MAX(at) lastAt FROM audit_log WHERE ${ipcWhere} GROUP BY entity_id,result,3 ORDER BY count DESC,method,result,3 LIMIT 100`,failureSince,nowIso);
+ const ipcRecent=db.rows<{method:string;result:string;reason:string;at:string}>(`SELECT entity_id method,result,${ipcReason} reason,at FROM audit_log WHERE ${ipcWhere} ORDER BY at DESC,id DESC LIMIT 100`,failureSince,nowIso);
+ const ipcDiagnostics={from:failureSince,to:nowIso,failed:ipcCounts.find(x=>x.result==='FAILED')?.n??0,denied:ipcCounts.find(x=>x.result==='DENIED')?.n??0,byCommand:ipcByCommand,recent:ipcRecent,limit:100,scope:'LOCAL_AUDITED_COMMANDS_ONLY'};
  const rss=Math.round(process.memoryUsage().rss/1048576);
  add('memory_rss_mb',rss,thresholds.rssLimitMb,'Memória residente do serviço; não mede consumo total do computador.');
  add('ipc_failures',count("SELECT COUNT(*) n FROM audit_log WHERE action='IPC_COMMAND' AND result='FAILED' AND at>=? AND at<=?",failureSince,nowIso),thresholds.failureLimit,'Falhas de comandos no intervalo móvel configurado.');
@@ -25,5 +33,5 @@ export function systemHealth(db:LocalDatabase,thresholds:HealthThresholds,integr
    const fk=db.db.prepare('PRAGMA foreign_key_check').get();
    checks.push({key:'sqlite_integrity',status:valid&&!fk?'OK':'CRITICAL',value:valid&&!fk?'ok':'falha',detail:'Quick check e primeira violação de chave estrangeira; nenhuma reparação automática.'});
  }else checks.push({key:'sqlite_integrity',status:'NOT_CHECKED',value:null,detail:'Solicite verificação explícita de integridade.'});
- return {generatedAt:nowIso,uptimeSeconds:Math.floor(process.uptime()),thresholds,checks,overall:checks.some(c=>c.status==='CRITICAL')?'CRITICAL':checks.some(c=>c.status==='WARNING')?'WARNING':'NO_DETECTED_ISSUES',externalConnectivityVerified:false,automaticRepairPerformed:false};
+ return {generatedAt:nowIso,uptimeSeconds:Math.floor(process.uptime()),thresholds,checks,ipcDiagnostics,overall:checks.some(c=>c.status==='CRITICAL')?'CRITICAL':checks.some(c=>c.status==='WARNING')?'WARNING':'NO_DETECTED_ISSUES',externalConnectivityVerified:false,automaticRepairPerformed:false};
 }

@@ -7235,7 +7235,7 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
         if(!scoped.length)throw Error('execução pública sem evidência neste escopo; dados insuficientes');
         const observations=scoped.map(row=>({...row,priceKind:'UNCLASSIFIED_OBSERVED',fullPriceCents:null,pixPriceCents:null,couponPriceCents:null}));
         rows=observations.slice(i.offset,i.offset+i.limit+1);
-        summary={publicSearchRunId:i.publicSearchRunId,observedCards:observations.length,distinctIds:new Set(observations.map(row=>row.external_id)).size,coverageVerified:false,priceClassification:'NOT_VERIFIED'};
+        summary={publicSearchRunId:i.publicSearchRunId,observedCards:observations.length,distinctIds:new Set(scoped.map(row=>row.external_id)).size,coverageVerified:false,priceClassification:'NOT_VERIFIED'};
         note='Cartões observados nesta execução; ordem parcial, não ranking completo. Preço exibido sem classificação de preço cheio, Pix ou cupom. Ausência não significa zero.';
       }else if(i.type==='CONCORRENCIA'){
         rows=page(`SELECT r.*,o.account_id,o.title AS own_product_title,c.marketplace,c.external_id,c.title AS competitor_title,c.price_cents
