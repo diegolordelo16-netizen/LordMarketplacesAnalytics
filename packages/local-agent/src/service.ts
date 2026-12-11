@@ -633,6 +633,35 @@ export class LocalService {
       );
   }
 
+  /** Reconcile abandoned manual advanced collections without browser redispatch. Caller owns the transaction. */
+  private expireAdvancedBrowserBatches(){
+    const {db}=this.deps;
+    const now=nowIso(),stale=new Date(Date.now()-30*60_000).toISOString();
+    const rows=db.rows<{id:string;batch_id:string;pages_succeeded:number;status:string}>(`
+      SELECT a.id,a.batch_id,a.pages_succeeded,a.status FROM sync_batch_accounts a
+      JOIN sync_batches b ON b.id=a.batch_id
+      WHERE b.browser_request=1 AND b.collection_mode='ADVANCED_LISTINGS' AND b.status IN ('QUEUED','RUNNING')
+      AND ((a.status='WAITING_BROWSER' AND COALESCE(b.browser_claimed_at,b.requested_at)<=?)
+      OR (a.status='RUNNING' AND (a.lease_expires_at IS NULL OR a.lease_expires_at<=?) AND COALESCE(a.progress_updated_at,a.started_at,b.browser_claimed_at,b.requested_at)<=?))
+      ORDER BY b.requested_at,a.id LIMIT 100`,stale,now,stale);
+    for(const row of rows){
+      const status=row.pages_succeeded>0?'PARTIAL':'FAILED';
+      const reason=row.status==='WAITING_BROWSER'?'TIMEOUT_AGUARDANDO_EXTENSAO: conecte a extensão e confirme a sessão; revise o lote antes de retomar':'TIMEOUT_RESERVA_EXPIRADA: confira recibos e progresso persistido antes de retomar';
+      db.db.prepare("UPDATE sync_batch_accounts SET status=?,error=?,finished_at=?,lease_hash=NULL,lease_expires_at=NULL WHERE id=?").run(status,reason,now,row.id);
+      this.audit(null,'SYNC_ADVANCED_TIMEOUT','sync_batch_account',row.id,status,reason);
+    }
+    for(const id of new Set(rows.map(r=>r.batch_id))){
+      const counts=db.row<{total:number;open:number;completed:number;failed:number;partial:number}>(`SELECT COUNT(*) total,
+        SUM(CASE WHEN status IN ('WAITING_BROWSER','RUNNING') THEN 1 ELSE 0 END) open,
+        SUM(CASE WHEN status='COMPLETED' THEN 1 ELSE 0 END) completed,
+        SUM(CASE WHEN status IN ('FAILED','SKIPPED') THEN 1 ELSE 0 END) failed,
+        SUM(CASE WHEN status='PARTIAL' THEN 1 ELSE 0 END) partial FROM sync_batch_accounts WHERE batch_id=?`,id)!;
+      const status=counts.open>0?'RUNNING':counts.completed===counts.total?'COMPLETED':counts.completed+counts.partial>0?'PARTIAL':'FAILED';
+      db.db.prepare('UPDATE sync_batches SET status=?,finished_at=?,summary_json=? WHERE id=?').run(status,counts.open>0?null:now,JSON.stringify(counts),id);
+    }
+    return rows.length;
+  }
+
   /** Monitor somente local; independente da parada de operações comerciais. */
   processMonitor(){
     const {db,secrets}=this.deps;
@@ -645,6 +674,7 @@ export class LocalService {
 
   /** Executa no máximo cinco trabalhos vencidos por ciclo; nunca publica alterações. */
   async processScheduledWork(): Promise<{ analyses: number; reports: number; syncs: number; errors: string[] }> {
+    this.deps.db.transaction(()=>this.expireAdvancedBrowserBatches());
     if(this.readEmergency().paused)return {analyses:0,reports:0,syncs:0,errors:['parada de emergência ativa']};
     if (this.scheduledWorkRunning) return { analyses: 0, reports: 0, syncs: 0, errors: ['ciclo de agendamento já está em execução'] };
     this.scheduledWorkRunning = true;
@@ -4841,6 +4871,7 @@ export class LocalService {
       return db.rows('SELECT id,schedule_id,batch_id,scheduled_at,started_at,finished_at,status,summary_json,error FROM sync_schedule_runs WHERE schedule_id=? ORDER BY scheduled_at DESC LIMIT ?', i.scheduleId, i.limit);
     });
     this.register('sync.claimBrowserRequest', () => db.transaction(() => {
+      this.expireAdvancedBrowserBatches();
       const now = nowIso();
       const staleBefore = new Date(Date.now() - 30 * 60_000).toISOString();
       const batch = db.row<{ id: string; status: string }>(`
@@ -4899,6 +4930,7 @@ export class LocalService {
 
     // One account, one active collector across browser instances and batches.
     this.register('sync.claimAccount', (payload, auth) => db.transaction(() => {
+      this.expireAdvancedBrowserBatches();
       const i = z.object({batchId:z.string().min(1),accountId:z.string().min(1),leaseToken:z.string().uuid().optional()}).parse(payload);
       const now=nowIso(), expiresAt=new Date(Date.now()+120_000).toISOString();
       const row=db.row<{id:string;status:string;lease_hash:string|null;lease_expires_at:string|null}>(`SELECT ba.id,ba.status,ba.lease_hash,ba.lease_expires_at

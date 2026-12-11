@@ -5934,3 +5934,33 @@ describe('Jarvis parallel Director integration',()=>{
   expect(db.row<{n:number}>('SELECT COUNT(*) n FROM autonomous_mission_batches')?.n).toBe(1);
  },20000);
 });
+
+it('lote avançado manual vencido termina sem redespacho e preserva progresso confirmado',async()=>{
+ seedImportAccount('acct-advanced-timeout');
+ const req={scope:'ACCOUNT',accountId:'acct-advanced-timeout',browserRequest:true,collectionMode:'ADVANCED_LISTINGS'};
+ const first=(await call('sync.createAll',req)).result as {batchId:string};
+ db.db.prepare("UPDATE sync_batches SET requested_at='2000-01-01T00:00:00.000Z' WHERE id=?").run(first.batchId);
+ expect((await call('sync.claimBrowserRequest',{})).result).toEqual({claimed:false});
+ const old=(await call('sync.list',{batchId:first.batchId})).result as any;
+ expect(old.batch.status).toBe('FAILED');
+ expect(old.accounts[0]).toMatchObject({status:'FAILED',pages_scanned:0,pages_succeeded:0,error:expect.stringContaining('TIMEOUT_AGUARDANDO_EXTENSAO')});
+ const second=(await call('sync.createAll',req)).result as {batchId:string};
+ const scope={batchId:second.batchId,accountId:req.accountId};
+ const lease=(await call('sync.claimAccount',scope)).result as {leaseToken:string};
+ const url='https://vendedores.mercadolivre.com.br/anuncios';
+ const pages=[{page:1,pageKind:'seller_listings',url,listingFingerprint:'a'.repeat(64),listingIds:['MLB123456'],filterSignature:'',ok:true}];
+ expect((await call('sync.accountProgress',{...scope,leaseToken:lease.leaseToken,pagesScanned:1,pagesSucceeded:1,pages,seenUrls:[url],pendingLinks:[{url,label:'retomada'}],maxPages:5,unsupportedLinks:true})).ok).toBe(true);
+ db.db.prepare("UPDATE sync_batch_accounts SET lease_expires_at='2000-01-01T00:00:00.000Z',progress_updated_at='2000-01-01T00:00:00.000Z' WHERE batch_id=?").run(second.batchId);
+ expect((await call('sync.claimBrowserRequest',{})).result).toEqual({claimed:false});
+ const result=(await call('sync.list',{batchId:second.batchId})).result as any;
+ expect(result.batch.status).toBe('PARTIAL');
+ expect(result.accounts[0]).toMatchObject({status:'PARTIAL',pages_scanned:1,pages_succeeded:1,error:expect.stringContaining('TIMEOUT_RESERVA_EXPIRADA')});
+ expect(result.pageRuns).toHaveLength(1);
+ expect((await call('sync.claimAccount',scope)).result).toMatchObject({claimed:false});
+ expect((await call('sync.completeAccount',{...scope,leaseToken:lease.leaseToken,status:'FAILED'})).ok).toBe(false);
+ const retry=(await call('sync.retryFailed',{batchId:second.batchId,browserRequest:true})).result as {batchId:string};
+ const resumed=(await call('sync.list',{batchId:retry.batchId})).result as any;
+ expect(resumed.batch.logical_batch_id).toBe(second.batchId);
+ expect(resumed.pageRuns).toHaveLength(1);
+ expect(JSON.parse(resumed.accounts[0].progress_json).pages).toEqual([expect.objectContaining(pages[0])]);
+});
