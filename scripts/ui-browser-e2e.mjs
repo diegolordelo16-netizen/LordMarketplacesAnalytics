@@ -288,6 +288,90 @@ try{
   assert.equal(await director.locator('#director-enabled').isChecked(),true);
   assert.equal(await director.getByRole('button',{name:'Executar próxima',exact:true}).count(),0);
   console.log('DIRECTOR_BROWSER_EVIDENCE policy, local plan, receipt, priority and persistence PASS');
+  // Verify the actual downloads from one immutable, synthetic public-search run.
+  // The later capture deliberately differs; it must never leak into these files.
+  const reportToken=await page.evaluate(()=>sessionStorage.getItem('mi.token'));
+  assert.ok(reportToken,'Authenticated test session required');
+  const reportIpc=async(method,payload)=>{
+    const response=await page.request.post(origin+'/api/ipc',{headers:{authorization:'Bearer '+reportToken},data:{id:'report-e2e-'+method,method,protocolVersion:1,token:reportToken,payload}});
+    const body=await response.json();
+    assert.equal(body.ok,true,method+': '+JSON.stringify(body.error??null));
+    assert.notEqual(body.result?.ok,false,method+' rejected');
+    return body.result;
+  };
+  const ownReport=await reportIpc('competitor.ownProduct.upsert',{accountId:'premium-e2e',marketplace:'mercado_livre',title:'Helmet Report CI',brand:'Fixture CI',researchOnly:true});
+  const publicFixture={accountId:'premium-e2e',ownProductId:ownReport.id,marketplace:'mercado_livre',sourceUrl:'https://lista.mercadolivre.com.br/capacete',observedAt:new Date().toISOString(),candidates:[
+    {externalId:'MLB987654',title:'Helmet Zero CI',url:'https://produto.mercadolivre.com.br/MLB-987654-capacete',priceCents:0,sponsored:null,observedOrder:1},
+    {externalId:'MLB987655',title:'Helmet Unknown CI',url:'https://produto.mercadolivre.com.br/MLB-987655-capacete',priceCents:null,sponsored:null,observedOrder:2}
+  ]};
+  const publicRun=await reportIpc('competitor.capturePublicSearch',publicFixture);
+  await reportIpc('competitor.capturePublicSearch',{...publicFixture,observedAt:new Date().toISOString(),candidates:[{...publicFixture.candidates[0],priceCents:12000}]});
+  await page.locator('#nav-groups [data-view=admin]').evaluate(el=>{el.closest('details')?.setAttribute('open','');el.click();});
+  await page.locator('#view[data-render-view=admin][data-render-state=ready]').waitFor();
+  await page.locator('#rp-type').selectOption('CONCORRENCIA');
+  await page.locator('#rp-scope').selectOption('account');
+  await page.locator('#rp-public-run').fill(publicRun.runId);
+  const files={};
+  for(const format of ['json','xlsx','pdf']){
+    await page.locator('#rp-fmt').selectOption(format);
+    const response=page.waitForResponse(res=>res.url().endsWith('/api/ipc')&&res.request().postDataJSON()?.method==='report.export');
+    await page.locator('[data-act=report]').click();
+    const result=await (await response).json();
+    assert.equal(result.ok,true,JSON.stringify(result.error??null));
+    const link=page.locator('#report-out a[download$=".'+format+'"]');
+    await link.waitFor();
+    const [download]=await Promise.all([page.waitForEvent('download'),link.click()]);
+    files[format]=readFileSync(await download.path());
+  }
+  const reference=JSON.parse(files.json.toString('utf8'));
+  assert.equal(reference.scope,'premium-e2e');
+  assert.equal(reference.summary.publicSearchRunId,publicRun.runId);
+  assert.equal(reference.summary.coverageVerified,false);
+  assert.deepEqual(reference.rows.map(r=>[r.external_id,r.price_cents]),[['MLB987654',0],['MLB987655',null]]);
+  // Parse the real stored ZIP worksheet entries, not just the IPC response.
+  const zipEntries={};
+  let zipOffset=0;
+  while(files.xlsx.readUInt32LE(zipOffset)===0x04034b50){
+    assert.equal(files.xlsx.readUInt16LE(zipOffset+8),0,'Expected stored XLSX entries');
+    const size=files.xlsx.readUInt32LE(zipOffset+18),nameLen=files.xlsx.readUInt16LE(zipOffset+26),extraLen=files.xlsx.readUInt16LE(zipOffset+28);
+    const start=zipOffset+30+nameLen+extraLen;
+    assert.ok(start+size<=files.xlsx.length);
+    const name=files.xlsx.subarray(zipOffset+30,zipOffset+30+nameLen).toString('utf8');
+    zipEntries[name]=files.xlsx.subarray(start,start+size).toString('utf8');
+    zipOffset=start+size;
+  }
+  assert.match(zipEntries['xl/workbook.xml'],/name="Dados"/);
+  const parseSheet=async xml=>page.evaluate(xml=>{
+    const doc=new DOMParser().parseFromString(xml,'application/xml');
+    if(doc.getElementsByTagName('parsererror').length)throw Error('Invalid worksheet XML');
+    return Array.from(doc.getElementsByTagNameNS('*','row'),row=>Array.from(row.getElementsByTagNameNS('*','c'),cell=>{
+      const t=cell.getAttribute('t');
+      const v=cell.getElementsByTagNameNS('*','v')[0]?.textContent;
+      if(t==='b')return v==='1';
+      if(t==='inlineStr')return cell.getElementsByTagNameNS('*','t')[0]?.textContent??'';
+      return Number(v);
+    }));
+  },xml);
+  const sheet=await parseSheet(zipEntries['xl/worksheets/sheet3.xml']);
+  const [headers,...dataRows]=sheet;
+  const normalized=value=>value==null?'':typeof value==='object'?JSON.stringify(value):value;
+  assert.deepEqual(dataRows,reference.rows.map(row=>headers.map(key=>normalized(row[key]))));
+  assert.deepEqual(new Set(headers),new Set(Object.keys(reference.rows[0])));
+  const summarySheet=await parseSheet(zipEntries['xl/worksheets/sheet2.xml']);
+  assert.deepEqual(Object.fromEntries(summarySheet.slice(1)),Object.fromEntries(Object.entries(reference.summary).map(([k,v])=>[k,normalized(v)])));
+  const scopeSheet=await parseSheet(zipEntries['xl/worksheets/sheet1.xml']);
+  assert.equal(Object.fromEntries(scopeSheet.slice(1)).escopo,reference.scope);
+  const pdf=files.pdf.toString('ascii');
+  assert.ok(pdf.startsWith('%PDF-'));
+  assert.ok(pdf.includes('(Escopo: premium-e2e) Tj'));
+  assert.deepEqual([...pdf.matchAll(/\(external_id: (MLB\d+)\) Tj/g)].map(m=>m[1]),reference.rows.map(r=>r.external_id));
+  assert.deepEqual([...pdf.matchAll(/\(price_cents: ([^\r\n]+)\) Tj/g)].map(m=>m[1]),['0',String.raw`\227 \(n\343o informado\)`]);
+  assert.equal([...pdf.matchAll(/\(Registro \d+\) Tj/g)].length,reference.rows.length);
+  assert.ok(pdf.includes('(run_id: '+publicRun.runId+') Tj'));
+  const {writeFileSync:writeReportEvidence}=await import('node:fs');
+  for(const format of ['json','xlsx','pdf'])writeReportEvidence(join(output,'public-report-parity.'+format),files[format]);
+  writeReportEvidence(join(output,'public-report-parity.json-evidence'),JSON.stringify({fixture:'synthetic-public-search',runId:publicRun.runId,rows:reference.rows.length,xlsxAllCells:true,xlsxSummary:true,pdfIdsAndPrices:true,pdfNullDistinctFromZero:true,commercialStoreTested:false},null,2));
+  console.log('REPORT_DOWNLOAD_PARITY_EVIDENCE actual JSON, XLSX and PDF downloads; scoped immutable run, zero vs unknown, synthetic fixture PASS');
   // Exercise each registered navigation target and check actual render completion.
   const targets=await page.locator('#nav-groups [data-view]').evaluateAll(els=>[...new Set(els.map(el=>el.dataset.view))]);
   assert.equal(targets.length,57);
