@@ -984,7 +984,8 @@ async function captureListingPages(sourceTabId, requestedMaxPages = 5,options={}
   const initialInfo=await chrome.tabs.sendMessage(sourceTabId,{type:'MI_CAPTURE_PAGE_INFO'}).catch(()=>null);
   if(!initialInfo?.ok||initialInfo.pageKind!=='seller_listings'||!initialInfo.accountId||initialInfo.loginRequired||initialInfo.challenge)return {ok:false,error:'abra uma lista de anúncios autenticada com conta identificada'};
   if(!normalizeAuthorizedAreaUrl(source.url,origin,marketplace)||initialInfo.coverageWarnings?.includes('FILTRO_NAO_RECONHECIDO'))return {ok:false,error:'URL ou filtros iniciais não reconhecidos'};
-  const validContext=info=>info?.ok&&info.marketplace===marketplace&&info.pageKind==='seller_listings'&&info.accountId===initialInfo.accountId&&!info.loginRequired&&!info.challenge&&!info.coverageWarnings?.includes('FILTRO_NAO_RECONHECIDO');
+  if(options.expectedOfficialSellerId&&initialInfo.officialSellerId!==options.expectedOfficialSellerId)return {ok:false,error:'ID oficial ausente ou divergente; abra a lista da conta confirmada'};
+  const validContext=info=>info?.ok&&info.marketplace===marketplace&&info.pageKind==='seller_listings'&&info.accountId===initialInfo.accountId&&(!options.expectedOfficialSellerId||info.officialSellerId===options.expectedOfficialSellerId)&&!info.loginRequired&&!info.challenge&&!info.coverageWarnings?.includes('FILTRO_NAO_RECONHECIDO');
   const valid=info=>validContext(info)&&info.filterSignature===initialInfo.filterSignature;
   const maxPages=Math.max(1,Math.min(5,Number.isInteger(requestedMaxPages)?requestedMaxPages:5));
   const pages=Array.isArray(options.resumeState?.pages)?options.resumeState.pages.map(page=>({...page})):[];
@@ -1042,6 +1043,7 @@ async function captureListingPages(sourceTabId, requestedMaxPages = 5,options={}
       if(!prior?.ok){
         if(ids.some(id=>seenIds.has(id))){stoppedReason='anúncios repetidos: coleta interrompida';break;}
         if(options.beforeCapture)await options.beforeCapture();
+        if(options.expectedOfficialSellerId&&!valid(await readCapturePageInfo(temporary.id))){stoppedReason='ID oficial ou contexto da loja mudou antes da gravação';break;}
         const base={page:index+1,url:info.url,spaPage:info.spaPagination?.page,pageKind:'seller_listings',filterSignature:info.filterSignature,listingFingerprint,listingIds:ids,ok:false};
         pages[index]=base;
         if(!await persist())break;
@@ -1640,6 +1642,31 @@ async function discoverAndScanSellerTabs(input={}){
 }
 
 
+// Stable seller ID is mandatory for advanced Mercado Livre batches. A handle-derived
+// local ID alone is not evidence of the current authenticated seller.
+function advancedSellerBlock(account,info){
+ if(!account||account.is_active!==1||account.verified_by_user!==1)return 'CONTA_NAO_VERIFICADA: confirme a identidade no cadastro';
+ if(typeof account.official_seller_id!=='string'||!account.official_seller_id)return 'ID_OFICIAL_NAO_OBSERVADO: abra uma área autenticada que exiba o ID do vendedor e detecte a conta novamente';
+ if(!info)return 'ABA_NAO_DISPONIVEL: abra a lista de anúncios da loja confirmada';
+ if(info.loginRequired||info.challenge)return 'SESSAO_BLOQUEADA: regularize o login manualmente';
+ if(info.accountId!==account.id||info.officialSellerId!==account.official_seller_id)return 'IDENTIDADE_DIVERGENTE: abra a conta e o ID oficial confirmados';
+ return null;
+}
+// Re-read committed progress; never invent a receipt, replay an uncertain write,
+// or overwrite a terminal outcome when the previous response was lost.
+async function finalizeInterruptedSync(batchId,accountId,leaseToken){
+ const detail=await callService('sync.list',{batchId,accountId,includePageRuns:false});
+ const row=detail?.ok&&detail.result?.accounts?.find(a=>a.account_id===accountId);
+ if(!row)throw Error('progresso indisponível; não reenvie antes de reconciliar');
+ if(['COMPLETED','PARTIAL','FAILED','SKIPPED'].includes(row.status))return {status:row.status,reconciled:true};
+ if(row.status!=='RUNNING')throw Error('estado do lote divergente');
+ const pagesScanned=Number(row.pages_scanned),pagesSucceeded=Number(row.pages_succeeded);
+ if(!Number.isInteger(pagesScanned)||!Number.isInteger(pagesSucceeded)||pagesSucceeded<0||pagesScanned<pagesSucceeded)throw Error('contagens não confirmadas');
+ const status=pagesSucceeded>0?'PARTIAL':'FAILED';
+ const result=await callService('sync.completeAccount',{batchId,accountId,leaseToken,status,pagesScanned,pagesSucceeded,error:'COLETA_INTERROMPIDA: confira recibos e histórico antes de solicitar retomada; nenhuma página foi reenviada'});
+ if(!captureAccepted(result))throw Error('encerramento não confirmado; aguarde expiração da reserva e reconcilie');
+ return {status,result};
+}
 /** Sincroniza apenas abas de vendedor já abertas e conta cuja identidade visível coincide com o lote. */
 async function syncAllOpenSellerTabs(batchId, requestedMaxPages = 6) {
   if (typeof batchId !== 'string' || !batchId) throw new Error('batchId obrigatório');
@@ -1647,6 +1674,8 @@ async function syncAllOpenSellerTabs(batchId, requestedMaxPages = 6) {
   const accounts = batch?.result?.accounts;
   if (!Array.isArray(accounts) || !accounts.length) throw new Error('lote sem contas pendentes');
   const advanced=batch.result.batch?.collection_mode==='ADVANCED_LISTINGS';
+  const requiresStable=advanced&&accounts.some(a=>a.marketplace==='mercado_livre');
+  const known=requiresStable?await callService('account.list',{}):null;
   const tabs = await chrome.tabs.query({});
   const outcomes = [];
   const notifyProgress = (detail) => {
@@ -1666,10 +1695,14 @@ async function syncAllOpenSellerTabs(batchId, requestedMaxPages = 6) {
     } catch (error) { throw new Error('não foi possível recuperar progresso: '+error.message); }
     const candidates = tabs.filter((tab) => tab.id && marketplaceOf(tab.url || '') === account.marketplace &&
       (!resumeOrigin || new URL(tab.url).origin === resumeOrigin));
+    const requireStable=advanced&&account.marketplace==='mercado_livre';
+    const registered=requireStable&&known?.ok&&Array.isArray(known.result)?known.result.find(a=>a.id===account.account_id):null;
+    let identityBlock=requireStable?advancedSellerBlock(registered,null):null;
     let matched = null;
     for (const tab of candidates) {
       const info = await chrome.tabs.sendMessage(tab.id, { type: 'MI_CAPTURE_PAGE_INFO' }).catch(() => null);
       if (info?.ok && info.accountId === account.account_id && !info.loginRequired && !info.challenge && AUTHORIZED_AREA_KINDS.has(info.pageKind) && (!advanced||info.pageKind==='seller_listings')) {
+        if(requireStable){identityBlock=advancedSellerBlock(registered,info);if(identityBlock)continue;}
         if(advanced&&resumeState.pages?.length){const first=resumeState.pages[0];const normalize=raw=>{const url=new URL(raw);url.searchParams.sort();url.hash='';return url.href;};if(normalize(first.url)!==normalize(info.url)||first.filterSignature!==info.filterSignature||first.spaPage!==info.spaPagination?.page)continue;}
         matched = { tab, info }; break;
       }
@@ -1704,7 +1737,7 @@ async function syncAllOpenSellerTabs(batchId, requestedMaxPages = 6) {
       const pagesScanned = Number(account.pages_scanned ?? 0);
       const pagesSucceeded = Number(account.pages_succeeded ?? 0);
       const status = pagesSucceeded > 0 ? 'PARTIAL' : 'SKIPPED';
-      const result = await callService('sync.completeAccount', { batchId, accountId: account.account_id, leaseToken, status, pagesScanned, pagesSucceeded, error: 'não foi encontrada uma sessão autenticada com a identidade desta conta; confirme o login no portal do vendedor' });
+      const result = await callService('sync.completeAccount', { batchId, accountId: account.account_id, leaseToken, status, pagesScanned, pagesSucceeded, error: identityBlock||'não foi encontrada uma sessão autenticada com a identidade desta conta; confirme o login no portal do vendedor' });
       if (!captureAccepted(result)) throw new Error(result?.error?.message ?? 'resultado da conta não confirmado');
       outcomes.push({ accountId: account.account_id, marketplace: account.marketplace, status, result });
       notifyProgress({ current: outcomes.length, total: accounts.length, accountId: account.account_id, marketplace: account.marketplace, status, message: 'Não há aba autenticada correspondente.' });
@@ -1716,6 +1749,7 @@ async function syncAllOpenSellerTabs(batchId, requestedMaxPages = 6) {
       resumeState,
       logicalBatchId: batch.result.batch?.logical_batch_id || batchId,
       expectedAccountId: account.account_id,
+      ...(requireStable?{expectedOfficialSellerId:registered.official_seller_id}:{}),
       beforeCapture: async () => {
         const renewed=await callService('sync.claimAccount',{batchId,accountId:account.account_id,leaseToken});
         if (!captureAccepted(renewed) || !renewed.result.claimed) throw new Error('reserva da coleta perdida; interrompida antes da próxima página');
@@ -1726,8 +1760,14 @@ async function syncAllOpenSellerTabs(batchId, requestedMaxPages = 6) {
         const latest = progress.pages?.at(-1);
         notifyProgress({ current: outcomes.length, total: accounts.length, accountId: account.account_id, marketplace: account.marketplace, phase: 'PAGE', pagesScanned: progress.pagesScanned, pagesSucceeded: progress.pagesSucceeded, currentPage: latest?.page ?? 0, pendingPages: progress.pendingLinks.length, message: `Coletando página ${latest?.page ?? 0}; ${progress.pendingLinks.length} área(s) restantes.` });
       },
-    });}finally{if(openedTab?.id)await chrome.tabs.remove(openedTab.id).catch(()=>{});}
-    if (scan.progressError) throw new Error(scan.stoppedReason);
+    });
+    if(scan.progressError)throw Error('persistência do progresso não confirmada');
+    }catch{
+      const outcome=await finalizeInterruptedSync(batchId,account.account_id,leaseToken);
+      outcomes.push({accountId:account.account_id,marketplace:account.marketplace,...outcome});
+      notifyProgress({current:outcomes.length,total:accounts.length,accountId:account.account_id,marketplace:account.marketplace,status:outcome.status,message:'Coleta interrompida; consulte os recibos e histórico antes de retomar.'});
+      continue;
+    }finally{if(openedTab?.id)await chrome.tabs.remove(openedTab.id).catch(()=>{});}
     const pages = Math.max(Number(account.pages_scanned ?? 0),Number(scan.pagesScanned ?? scan.pages?.length ?? 0));
     const succeeded = Math.max(Number(account.pages_succeeded ?? 0),Number(scan.pagesSucceeded ?? scan.pages?.filter((page) => page.ok).length ?? 0));
     const status = !scan.ok ? (succeeded>0?'PARTIAL':'FAILED') : succeeded === pages && Number(scan.pendingPages ?? 0) === 0 && !scan.unsupportedLinks ? 'COMPLETED' : succeeded > 0 ? 'PARTIAL' : 'FAILED';

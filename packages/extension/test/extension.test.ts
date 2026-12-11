@@ -1352,3 +1352,37 @@ it('assinatura semântica independe da geometria e não inclui conteúdo comerci
  let width=600;const cell=(innerText:string)=>({innerText,getClientRects:()=>[{width} ]});const header={...cell(''),querySelectorAll:()=>[cell('ID do produto'),cell('Preço'),cell('Nome do produto'),cell('R$ 999,99')]};const table={...cell(''),tagName:'TABLE',querySelector:()=>header};const ctx=vm.createContext({document:{querySelectorAll:()=>[table]},getComputedStyle:()=>({visibility:'visible',display:'block'})});vm.runInContext(code,ctx);
  const before=vm.runInContext('structuralVisionSignature()',ctx);width=1200;expect(vm.runInContext('structuralVisionSignature()',ctx)).toEqual(before);expect(before).toEqual(['TABLE',['ID','PRICE','TITLE','OTHER']]);
 });
+
+it('coleta avançada ML exige confirmação e ID oficial atual, não apenas nome ou hash local',()=>{
+ const code=readFileSync(join(ext,'service-worker.js'),'utf8');
+ const ctx=vm.createContext({});
+ vm.runInContext(code.slice(code.indexOf('function advancedSellerBlock('),code.indexOf('async function finalizeInterruptedSync(')),ctx);
+ const account={id:'mercado_livre:ui:abcd',is_active:1,verified_by_user:1,official_seller_id:'123456'};
+ const info={accountId:account.id,officialSellerId:'123456',loginRequired:false,challenge:false};
+ Object.assign(ctx,{account,info});
+ expect(vm.runInContext('advancedSellerBlock(account,info)',ctx)).toBeNull();
+ for(const [expression,reason] of [
+  ['advancedSellerBlock({...account,verified_by_user:0},info)','CONTA_NAO_VERIFICADA'],
+  ['advancedSellerBlock({...account,official_seller_id:null},info)','ID_OFICIAL_NAO_OBSERVADO'],
+  ['advancedSellerBlock(account,{...info,officialSellerId:null})','IDENTIDADE_DIVERGENTE'],
+  ['advancedSellerBlock(account,{...info,officialSellerId:"654321"})','IDENTIDADE_DIVERGENTE'],
+  ['advancedSellerBlock(account,{...info,loginRequired:true})','SESSAO_BLOQUEADA'],
+  ['advancedSellerBlock(account,{...info,accountId:"outra"})','IDENTIDADE_DIVERGENTE'],
+ ])expect(vm.runInContext(expression!,ctx)).toContain(reason);
+});
+it('encerra interrupção com contagens persistidas, sem repetir captura ou sobrescrever terminal',async()=>{
+ const code=readFileSync(join(ext,'service-worker.js'),'utf8');
+ const calls:Array<{method:string;payload:any}>=[];
+ const row={account_id:'a',status:'RUNNING',pages_scanned:2,pages_succeeded:1};
+ const ctx=vm.createContext({callService:async(method:string,payload:any)=>{calls.push({method,payload});return method==='sync.list'?{ok:true,result:{accounts:[row]}}:{ok:true,result:{ok:true}};},captureAccepted:(value:any)=>value.ok&&value.result.ok});
+ vm.runInContext(code.slice(code.indexOf('async function finalizeInterruptedSync('),code.indexOf('/** Sincroniza apenas abas de vendedor')),ctx);
+ expect(await vm.runInContext('finalizeInterruptedSync("b","a","lease")',ctx)).toMatchObject({status:'PARTIAL'});
+ expect(calls.map(c=>c.method)).toEqual(['sync.list','sync.completeAccount']);
+ expect(calls[1]?.payload).toMatchObject({pagesScanned:2,pagesSucceeded:1,status:'PARTIAL',leaseToken:'lease'});
+ calls.length=0;row.status='COMPLETED';
+ expect(await vm.runInContext('finalizeInterruptedSync("b","a","lease")',ctx)).toMatchObject({status:'COMPLETED',reconciled:true});
+ expect(calls.map(c=>c.method)).toEqual(['sync.list']);
+ row.status='RUNNING';row.pages_scanned=0;row.pages_succeeded=0;calls.length=0;
+ expect(await vm.runInContext('finalizeInterruptedSync("b","a","lease")',ctx)).toMatchObject({status:'FAILED'});
+ expect(calls[1]?.payload).toMatchObject({pagesScanned:0,pagesSucceeded:0});
+});
