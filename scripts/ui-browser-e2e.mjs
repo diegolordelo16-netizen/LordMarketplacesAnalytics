@@ -372,11 +372,53 @@ try{
   for(const format of ['json','xlsx','pdf'])writeReportEvidence(join(output,'public-report-parity.'+format),files[format]);
   writeReportEvidence(join(output,'public-report-parity.json-evidence'),JSON.stringify({fixture:'synthetic-public-search',runId:publicRun.runId,rows:reference.rows.length,xlsxAllCells:true,xlsxSummary:true,pdfIdsAndPrices:true,pdfNullDistinctFromZero:true,commercialStoreTested:false},null,2));
   console.log('REPORT_DOWNLOAD_PARITY_EVIDENCE actual JSON, XLSX and PDF downloads; scoped immutable run, zero vs unknown, synthetic fixture PASS');
+  // Audit one actual command through the existing Control Center, scoped to
+  // its exact correlation. Never execute any marketplace action here.
+  const auditDb=new DatabaseSync(join(data,'marketplace-intelligence.db'),{readOnly:true});
+  let auditCorrelation;
+  try{
+    auditCorrelation=auditDb.prepare("SELECT correlation_id FROM audit_log WHERE action='IPC_COMMAND' AND entity_id='report.export' AND account_id=? AND result='COMPLETED' ORDER BY id DESC LIMIT 1").get('premium-e2e')?.correlation_id;
+  }finally{auditDb.close();}
+  assert.ok(auditCorrelation,'A real scoped command must have a completed audit receipt');
+  await page.locator('#nav-groups [data-view=controlCenter]').evaluate(el=>{el.closest('details')?.setAttribute('open','');el.click();});
+  await page.locator('#view[data-render-view=controlCenter][data-render-state=ready]').waitFor();
+  await page.locator('#control-audit-method').fill('report.export');
+  await page.locator('#control-audit-correlation').fill(auditCorrelation);
+  const auditResponse=page.waitForResponse(res=>res.url().endsWith('/api/ipc')&&res.request().postDataJSON()?.method==='control.audit.list');
+  await page.locator('[data-act=control-audit]:not([data-export])').click();
+  const auditBody=await (await auditResponse).json();
+  assert.equal(auditBody.ok,true);
+  assert.equal(auditBody.result.length,3);
+  assert.deepEqual(auditBody.result.map(r=>r.result).sort(),['COMPLETED','REQUESTED','STARTED']);
+  assert.ok(auditBody.result.every(r=>r.account_id==='premium-e2e'&&r.entity_id==='report.export'&&r.correlation_id===auditCorrelation));
+  await page.locator('#control-audit-output tbody tr').first().waitFor();
+  assert.equal(await page.locator('#control-audit-output tbody tr').count(),3);
+  writeReportEvidence(join(output,'single-command-audit.json'),JSON.stringify({fixture:'synthetic',method:'report.export',correlationId:auditCorrelation,accountId:'premium-e2e',events:auditBody.result.map(r=>({result:r.result,at:r.at})),commercialStoreTested:false},null,2));
+  console.log('SINGLE_COMMAND_AUDIT_EVIDENCE real Control Center query; exact store, method and correlation, three lifecycle events PASS');
   // Exercise each registered navigation target and check actual render completion.
   const targets=await page.locator('#nav-groups [data-view]').evaluateAll(els=>[...new Set(els.map(el=>el.dataset.view))]);
   assert.equal(targets.length,57);
   const results=[];
+  // Real navigation IPC evidence, not action coverage. Do not persist request
+  // bodies, tokens, response data or customer identifiers.
+  let activeModule=null;
+  const observedRequests=new Map(), observedByView=new Map(), responseReads=[];
+  const observeRequest=req=>{
+    if(!activeModule||!req.url().endsWith('/api/ipc'))return;
+    let method;
+    try{method=req.postDataJSON()?.method;}catch{return;}
+    if(typeof method!=='string')return;
+    const item={method,httpStatus:null,result:'NO_RESPONSE_OBSERVED'};
+    observedByView.get(activeModule).push(item);observedRequests.set(req,item);
+  };
+  const observeResponse=res=>{
+    const item=observedRequests.get(res.request());if(!item)return;
+    item.httpStatus=res.status();
+    responseReads.push(res.json().then(body=>{item.result=body.ok===true?(body.result?.ok===false?'HANDLER_REJECTED':'ACCEPTED'):'IPC_REJECTED';}).catch(()=>{item.result='NON_JSON_OR_UNREADABLE';}));
+  };
+  page.on('request',observeRequest);page.on('response',observeResponse);
   for(const key of targets){
+    activeModule=key;observedByView.set(key,[]);
     await page.locator('#nav-groups [data-view="'+key+'"]').evaluate(el=>{el.closest('details')?.setAttribute('open','');el.click();});
     const view=page.locator('#view[data-render-view="'+key+'"]');
     await view.waitFor({state:'attached'});
@@ -401,6 +443,14 @@ try{
     results.push({view:key,status,variants,...(status==='error'?{error:await view.innerText()}:{} )});
     await page.setViewportSize({width:1440,height:1000});
   }
+  activeModule=null;
+  page.off('request',observeRequest);page.off('response',observeResponse);
+  await Promise.allSettled(responseReads);
+  const functional=results.map(row=>({view:row.view,renderState:row.status,visibleControls:row.variants[0].visibleControls,navigationIpc:observedByView.get(row.view),coverage:'NAVIGATION_ONLY',allControlsExercised:false,commercialStoreTested:false}));
+  assert.equal(functional.length,57);
+  assert.ok(functional.some(r=>r.navigationIpc.some(i=>i.result==='ACCEPTED')),'Expected actual authenticated IPC responses');
+  writeReportEvidence(join(output,'module-functional-navigation-matrix.json'),JSON.stringify(functional,null,2));
+  console.log('FUNCTIONAL_NAVIGATION_MATRIX '+JSON.stringify({screens:functional.length,withIpc:functional.filter(r=>r.navigationIpc.length>0).length,withAcceptedIpc:functional.filter(r=>r.navigationIpc.some(i=>i.result==='ACCEPTED')).length,allControlsExercised:false}));
   const {writeFileSync}=await import('node:fs');
   writeFileSync(join(output,'module-render-matrix.json'),JSON.stringify(results,null,2));
   assert.deepEqual(results.filter(r=>r.status!=='ready'),[],'Every registered legacy screen must render against the real isolated service');
