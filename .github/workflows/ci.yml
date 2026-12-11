@@ -192,6 +192,17 @@ jobs:
           if (-not (Get-Command openssl -ErrorAction SilentlyContinue)) { $env:PATH = "$env:ProgramFiles\Git\usr\bin;$env:PATH" }
           node scripts/director-browser-pilot-e2e.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Jarvis extension handoff in official Google Chrome isolated profile
+        if: startsWith(github.ref_name, 'validation/5.0-integrated-chrome-extension')
+        shell: pwsh
+        env:
+          LORD_HANDOFF_BROWSER_TEST: '1'
+          LORD_OFFICIAL_CHROME_EXTENSION_TEST: '1'
+          LORD_UI_ARTIFACTS: cockpit-windows-evidence
+        run: |
+          if (-not (Get-Command openssl -ErrorAction SilentlyContinue)) { $env:PATH = "$env:ProgramFiles\Git\usr\bin;$env:PATH" }
+          node scripts/director-browser-pilot-e2e.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Compile and inspect standard EXE without publishing
         if: (github.head_ref == 'pilot/cockpit-director-compat' || github.ref_name == 'pilot/cockpit-director-compat')
         env:

@@ -11,6 +11,13 @@ import {randomUUID,createHash,X509Certificate} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as sleep} from 'node:timers/promises';
 assert.ok(process.env.LORD_PLAYWRIGHT_MODULE);
+const officialChrome=process.env.LORD_OFFICIAL_CHROME_EXTENSION_TEST==='1';
+if(officialChrome){
+ assert.equal(process.platform,'win32');
+ assert.equal(process.env.GITHUB_ACTIONS,'true','Chrome developer extension test must use a disposable CI runner');
+ assert.equal(process.env.LORD_HANDOFF_BROWSER_TEST,'1');
+}
+let chromeEvidence=null;
 const {chromium}=await import(pathToFileURL(process.env.LORD_PLAYWRIGHT_MODULE).href);
 const profile=mkdtempSync(join(tmpdir(),'director-browser-profile-')),data=mkdtempSync(join(tmpdir(),'director-browser-data-'));
 const output=resolve(process.env.LORD_UI_ARTIFACTS||'ui-browser-artifacts');
@@ -49,9 +56,31 @@ try{
  });
  await new Promise((resolve,reject)=>{fixtureServer.once('error',reject);fixtureServer.listen(0,'127.0.0.1',resolve);});
  const fixturePort=fixtureServer.address().port;
- context=await chromium.launchPersistentContext(profile,{channel:'chromium',headless:true,ignoreDefaultArgs:['--disable-extensions'],args:['--disable-extensions-except='+extension,'--load-extension='+extension,'--no-proxy-server','--host-resolver-rules=MAP vendedores.mercadolivre.com.br 127.0.0.1:'+fixturePort+', MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1','--ignore-certificate-errors-spki-list='+spki]});
- const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
- const id=new URL(worker.url()).host;writeFileSync(join(data,'extension-id.txt'),id);await boot();
+ const args=['--no-proxy-server','--host-resolver-rules=MAP vendedores.mercadolivre.com.br 127.0.0.1:'+fixturePort+', MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1','--ignore-certificate-errors-spki-list='+spki];
+ if(officialChrome)args.push('--enable-unsafe-extension-debugging');
+ else args.push('--disable-extensions-except='+extension,'--load-extension='+extension);
+ context=await chromium.launchPersistentContext(profile,{channel:officialChrome?'chrome':'chromium',headless:true,ignoreDefaultArgs:['--disable-extensions'],args});
+ let expectedId;
+ if(officialChrome){
+  const browser=context.browser();assert.ok(browser,'real browser required');
+  const identity=await context.newPage();await identity.goto('chrome://version/');
+  const executable=(await identity.locator('#executable_path').textContent())?.trim();
+  assert.match(executable??'',/\\Google\\Chrome\\Application\\chrome\.exe$/i);
+  await identity.close();
+  const cdp=await browser.newBrowserCDPSession();
+  try{
+   const loaded=await cdp.send('Extensions.loadUnpacked',{path:extension,enableInIncognito:false});
+   expectedId=loaded.id;assert.match(expectedId,/^[a-p]{32}$/);
+   chromeEvidence={executable,browserVersion:browser.version(),installationMethod:'CDP Extensions.loadUnpacked',temporaryProfile:true,extensionId:expectedId,commit:process.env.GITHUB_SHA};
+  }finally{await cdp.detach();}
+ }
+ const worker=context.serviceWorkers().find(w=>!expectedId||new URL(w.url()).host===expectedId)??await context.waitForEvent('serviceworker',{predicate:w=>!expectedId||new URL(w.url()).host===expectedId,timeout:30000});
+ const id=new URL(worker.url()).host;
+ if(officialChrome){
+  assert.equal(id,expectedId);
+  assert.equal(await worker.evaluate(()=>chrome.runtime.getManifest().version),JSON.parse(readFileSync(join(extension,'manifest.json'),'utf8')).version);
+ }
+ writeFileSync(join(data,'extension-id.txt'),id);await boot();
  const panel=await context.newPage();await panel.goto('chrome-extension://'+id+'/panel/panel.html');
  await panel.locator('#manual-port').fill(origin.split(':').at(-1));await panel.locator('#manual-token').fill(token);await panel.locator('#manual-save').click();
  await panel.waitForFunction(()=>document.querySelector('#manual-out')?.textContent?.includes('sinal de vida confirmado'),{},{timeout:60000});
@@ -98,8 +127,8 @@ try{
   await panel.waitForFunction(()=>document.querySelector('#agent-state')?.textContent?.startsWith('STOPPED'),{},{timeout:15000});
   const stopped=await worker.evaluate(async id=>({state:await browserAgentLoad(),tab:await chrome.tabs.get(id)}),tabId);
   assert.equal(stopped.state.job.status,'STOPPED');assert.equal(stopped.tab.id,tabId);assert.equal(stopped.tab.url,url);
-  const report={platform:process.platform,browser:'Playwright Chromium',realExtension:true,realService:true,fixture:'synthetic-seller',jobId,tabId,cancelKeepsRunning:true,confirmPauses:true,sameTab:true,automaticTicks:3,noAutomaticResume:true,stopPreservesTab:true,passed:true};
-  writeFileSync(join(output,'browser-handoff-'+process.platform+'.json'),JSON.stringify(report,null,2));
+  const report={platform:process.platform,browser:officialChrome?'Google Chrome':'Playwright Chromium',...(chromeEvidence??{}),physicalMicrophoneTested:false,commercialStoreTested:false,realExtension:true,realService:true,fixture:'synthetic-seller',jobId,tabId,cancelKeepsRunning:true,confirmPauses:true,sameTab:true,automaticTicks:3,noAutomaticResume:true,stopPreservesTab:true,passed:true};
+  writeFileSync(join(output,'browser-handoff-'+process.platform+(officialChrome?'-official-chrome':'')+'.json'),JSON.stringify(report,null,2));
   console.log('BROWSER_HANDOFF_EVIDENCE '+JSON.stringify(report));
  }else{
  const seller=await context.newPage();await seller.goto(url);
