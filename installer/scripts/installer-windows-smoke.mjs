@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, existsSync, readFileSync, rmSync, mkdirSync, readdirSync, statSync } from 'node:fs';
+import { mkdtempSync, existsSync, readFileSync, rmSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -39,7 +39,28 @@ function uninstall(){
   }
 }
 try{
-  run(setup,['/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TASKS=','/DIR='+root,'/LOG='+join(work,'install.log')]);
+  // A large Inno payload can take longer than the ordinary command timeout on
+  // a contended runner. Wait for the installer itself, not just its launcher.
+  // On timeout terminate only this disposable fixture's process tree.
+  await new Promise((resolveInstall,rejectInstall)=>{
+    const started=Date.now();
+    const child=spawn(setup,['/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TASKS=','/DIR='+root,'/LOG='+join(work,'install.log')],{env,windowsHide:true,stdio:'inherit'});
+    let timedOut=false,killDeadline;
+    const timer=setTimeout(()=>{
+      timedOut=true;
+      const killed=spawnSync('taskkill.exe',['/PID',String(child.pid),'/T','/F'],{windowsHide:true,timeout:10000,encoding:'utf8'});
+      if(killed.error||killed.status!==0){rejectInstall(new Error('Installer timeout; fixture process-tree cleanup failed: '+String(killed.error??killed.stderr)));return;}
+      killDeadline=setTimeout(()=>rejectInstall(new Error('Installer timeout; child did not close after taskkill')),10000);
+    },300000);
+    const cleanup=()=>{clearTimeout(timer);clearTimeout(killDeadline);};
+    child.once('error',error=>{cleanup();rejectInstall(error);});
+    child.once('close',(code,signal)=>{
+      cleanup();
+      console.log('INSTALLER_PROCESS_EVIDENCE '+JSON.stringify({code,signal,timedOut,elapsedMs:Date.now()-started}));
+      if(timedOut||code!==0)rejectInstall(new Error('Installer process failed: '+JSON.stringify({code,signal,timedOut})));
+      else resolveInstall();
+    });
+  });
   assert.ok(existsSync(join(root,'node.exe')));
   const installedFiles=readdirSync(root,{recursive:true}).map(String);
   assert.ok(!installedFiles.some(name=>/(?:^|[\\/])(?:lord-qwen|qwen35|runtime-b12024)(?:[\\/]|$)|\.gguf$|llama-.*\.(?:exe|dll|zip)$/i.test(name)), 'Optional Qwen binaries must not be installed by default');
@@ -195,6 +216,15 @@ try{
   assert.equal(persisted.prepare('SELECT id FROM ci_installer_probe').get().id,1);
   persisted.close();
   console.log('OK instalador real, registro Chrome/Edge, frame nativo, boot, preservação de dados e desinstalação.');
+}catch(error){
+  // Preserve the primary failure before cleanup can throw a second error.
+  console.error('INSTALLER_PRIMARY_FAILURE',error);
+  const evidence=resolve('cockpit-windows-evidence');mkdirSync(evidence,{recursive:true});
+  for(const name of ['install.log','uninstall.log']){
+    try{if(existsSync(join(work,name)))writeFileSync(join(evidence,name),readFileSync(join(work,name)));}
+    catch(logError){console.error('INSTALLER_LOG_COPY_FAILURE',name,String(logError));}
+  }
+  throw error;
 }finally{
   try{if(existsSync(join(root,'node.exe')))await windowsQuiesce(root);}
   finally{try{uninstall();}finally{rmSync(work,{recursive:true,force:true,maxRetries:20,retryDelay:250});}}
