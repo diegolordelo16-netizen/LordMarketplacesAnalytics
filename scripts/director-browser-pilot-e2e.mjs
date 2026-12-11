@@ -18,6 +18,7 @@ if(officialChrome){
  assert.equal(process.env.LORD_HANDOFF_BROWSER_TEST,'1');
 }
 let chromeEvidence=null;
+let chromeStage='startup';
 const {chromium}=await import(pathToFileURL(process.env.LORD_PLAYWRIGHT_MODULE).href);
 const profile=mkdtempSync(join(tmpdir(),'director-browser-profile-')),data=mkdtempSync(join(tmpdir(),'director-browser-data-'));
 const output=resolve(process.env.LORD_UI_ARTIFACTS||'ui-browser-artifacts');
@@ -59,7 +60,7 @@ try{
  const args=['--no-proxy-server','--host-resolver-rules=MAP vendedores.mercadolivre.com.br 127.0.0.1:'+fixturePort+', MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1','--ignore-certificate-errors-spki-list='+spki];
  if(officialChrome)args.push('--enable-unsafe-extension-debugging');
  else args.push('--disable-extensions-except='+extension,'--load-extension='+extension);
- context=await chromium.launchPersistentContext(profile,{channel:officialChrome?'chrome':'chromium',headless:true,ignoreDefaultArgs:['--disable-extensions'],args});
+ context=await chromium.launchPersistentContext(profile,{channel:officialChrome?'chrome':'chromium',headless:!officialChrome,ignoreDefaultArgs:['--disable-extensions'],args});
  let expectedId;
  if(officialChrome){
   const browser=context.browser();assert.ok(browser,'real browser required');
@@ -71,19 +72,47 @@ try{
   try{
    const loaded=await cdp.send('Extensions.loadUnpacked',{path:extension,enableInIncognito:false});
    expectedId=loaded.id;assert.match(expectedId,/^[a-p]{32}$/);
+   chromeStage='load-unpacked-returned-id';
    chromeEvidence={executable,browserVersion:browser.version(),installationMethod:'CDP Extensions.loadUnpacked',temporaryProfile:true,extensionId:expectedId,commit:process.env.GITHUB_SHA};
   }finally{await cdp.detach();}
  }
- const worker=context.serviceWorkers().find(w=>!expectedId||new URL(w.url()).host===expectedId)??await context.waitForEvent('serviceworker',{predicate:w=>!expectedId||new URL(w.url()).host===expectedId,timeout:30000});
- const id=new URL(worker.url()).host;
+ let worker,panel;
+ const manifest=JSON.parse(readFileSync(join(extension,'manifest.json'),'utf8'));
  if(officialChrome){
-  assert.equal(id,expectedId);
-  assert.equal(await worker.evaluate(()=>chrome.runtime.getManifest().version),JSON.parse(readFileSync(join(extension,'manifest.json'),'utf8')).version);
+  chromeStage='open-extension-panel';
+  panel=await context.newPage();await panel.goto('chrome-extension://'+expectedId+'/panel/panel.html',{timeout:20000});
+  await panel.locator('#manual-port').waitFor({state:'attached',timeout:15000});
+  const actual=await panel.evaluate(()=>({id:globalThis.chrome?.runtime?.id??null,version:globalThis.chrome?.runtime?.getManifest?.()?.version??null}));
+  assert.deepEqual(actual,{id:expectedId,version:manifest.version},'actual extension page identity');
+  chromeStage='wait-worker-runtime';
+  // CDP can announce the service worker before its extension bindings are installed.
+  // Re-discover a restarted worker and require actual runtime plus production functions.
+  const deadline=Date.now()+30000;
+  let observed=null;
+  while(Date.now()<deadline){
+   const candidate=context.serviceWorkers().find(w=>new URL(w.url()).host===expectedId&&new URL(w.url()).pathname==='/'+manifest.background.service_worker);
+   if(candidate){
+    try{
+     observed=await Promise.race([candidate.evaluate(()=>({id:globalThis.chrome?.runtime?.id??null,version:globalThis.chrome?.runtime?.getManifest?.()?.version??null,command:typeof browserAgentCommand,load:typeof browserAgentLoad,tick:typeof browserAgentTick})),sleep(1500).then(()=>({timeout:true}))]);
+     if(observed.id===expectedId&&observed.version===manifest.version&&observed.command==='function'&&observed.load==='function'&&observed.tick==='function'){worker=candidate;break;}
+    }catch(error){observed={error:String(error)};}
+   }
+   await sleep(250);
+  }
+  chromeEvidence={...chromeEvidence,extensionPage:actual,workerObserved:observed,headless:false};
+  assert.ok(worker,'extension service worker not ready: '+JSON.stringify(observed));
+  chromeStage='worker-ready';
+ }else{
+  worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker',{timeout:30000});
  }
+ const id=new URL(worker.url()).host;
+ if(officialChrome)assert.equal(id,expectedId);
  writeFileSync(join(data,'extension-id.txt'),id);await boot();
- const panel=await context.newPage();await panel.goto('chrome-extension://'+id+'/panel/panel.html');
+ if(!panel){panel=await context.newPage();await panel.goto('chrome-extension://'+id+'/panel/panel.html');}
+ if(officialChrome)chromeStage='connect-local-service';
  await panel.locator('#manual-port').fill(origin.split(':').at(-1));await panel.locator('#manual-token').fill(token);await panel.locator('#manual-save').click();
  await panel.waitForFunction(()=>document.querySelector('#manual-out')?.textContent?.includes('sinal de vida confirmado'),{},{timeout:60000});
+ if(officialChrome)chromeStage='handoff';
  if(process.env.LORD_HANDOFF_BROWSER_TEST==='1'){
   // Use the actual panel, worker, browser tabs and real local service, no injected job state.
   await panel.bringToFront();
@@ -204,4 +233,4 @@ try{
  const report={autonomousMission:autonomous,fixture:'synthetic-seller-not-real-account',realChromium:true,fixtureTransport:'loopback-https-pinned-test-certificate',realExtension:true,realServiceRestart:true,realSQLite:true,accountMatches:true,stock:15,receiptReconciled:true,replayed:true,noDuplicates:true,qwenDisabled:true,loginBlocked:true,counts:before};
  writeFileSync(join(output,autonomous?'autonomous-browser-mission.json':'director-browser-pilot.json'),JSON.stringify(report,null,2));console.log('DIRECTOR_BROWSER_PILOT '+JSON.stringify(report));
  }
-}finally{await context?.close();if(fixtureServer)await new Promise(resolve=>fixtureServer.close(resolve));if(child?.exitCode===null){const exited=once(child,'exit');child.kill();await exited;}rmSync(profile,{recursive:true,force:true});rmSync(data,{recursive:true,force:true});}
+}catch(error){if(officialChrome){const failure={...chromeEvidence,stage:chromeStage,passed:false,error:String(error),physicalMicrophoneTested:false,commercialStoreTested:false};writeFileSync(join(output,'official-chrome-extension-failure.json'),JSON.stringify(failure,null,2));console.error('OFFICIAL_CHROME_EXTENSION_FAILURE '+JSON.stringify(failure));}throw error;}finally{await context?.close();if(fixtureServer)await new Promise(resolve=>fixtureServer.close(resolve));if(child?.exitCode===null){const exited=once(child,'exit');child.kill();await exited;}rmSync(profile,{recursive:true,force:true});rmSync(data,{recursive:true,force:true});}
