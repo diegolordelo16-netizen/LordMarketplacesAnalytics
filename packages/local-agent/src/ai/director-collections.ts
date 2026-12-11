@@ -44,12 +44,15 @@ export function claimCollection(db:LocalDatabase,actor:Actor,allowed:(row:Collec
    // Never redispatch a claimed job: external execution might already have begun.
    return {job:null};
   }
-  const row=db.row<CollectionRow>("SELECT * FROM director_collections WHERE user_id=? AND status='QUEUED' ORDER BY created_at,id LIMIT 1",actor.userId);
-  if(!row)return {job:null};
-  if(!allowed(row)){reviewCollection(db,actor,row,'POLICY_REVOKED');return {job:null};}
-  db.db.prepare("UPDATE director_collections SET status='CLAIMED',claimed_at=? WHERE id=? AND status='QUEUED'").run(now(),row.id);
-  event(db,actor,row,'DIRECTOR_COLLECTION_CLAIMED',{});
-  return {job:{id:row.id,accountId:row.account_id,url:row.url,goal:'LISTINGS' as const}};
+  // One physical executor per user; invalid queue heads do not strand other stores.
+  const candidates=db.rows<CollectionRow>("SELECT * FROM director_collections WHERE user_id=? AND status='QUEUED' ORDER BY created_at,id LIMIT 20",actor.userId);
+  for(const row of candidates){
+   if(!allowed(row)){reviewCollection(db,actor,row,'POLICY_REVOKED');continue;}
+   db.db.prepare("UPDATE director_collections SET status='CLAIMED',claimed_at=? WHERE id=? AND status='QUEUED'").run(now(),row.id);
+   event(db,actor,row,'DIRECTOR_COLLECTION_CLAIMED',{});
+   return {job:{id:row.id,accountId:row.account_id,url:row.url,goal:'LISTINGS' as const}};
+  }
+  return {job:null};
  });
 }
 export function reviewCollection(db:LocalDatabase,actor:Actor|null,row:CollectionRow,reason:string){

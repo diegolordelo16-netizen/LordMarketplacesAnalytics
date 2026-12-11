@@ -7,16 +7,16 @@ const code=worker.slice(worker.indexOf('const BROWSER_AGENT_KEY='),worker.indexO
 const origin='https://example.com',root=origin+'/home',sales=origin+'/sales';
 function fixture(initialStorage:Record<string,any>={},initialTabs=new Map<number,any>()){
  const storage:Record<string,any>=structuredClone(initialStorage),tabs=new Map<number,any>(initialTabs),events:string[]=[];
- const control={permission:true,owner:'user-a',marketplace:'',account:'store-a',captureCount:0,failCapture:false,failInspection:false,links:[sales,origin+'/checkout','https://other.com/sales'],navigationLinks:[] as string[],menuPasses:0,menuOpened:0,menuLinks:[] as string[][],readTabResults:[] as any[],readTabCalls:0,filterSignature:'',captureScopes:[] as string[],heldFilter:'period=30d',queuedCapture:false,receiptMetadata:false,receiptComplete:false,receiptQueries:0,webSent:false,apiCalls:0,apiAnswer:'LISTINGS',webAvailable:false,webAnswer:'LISTINGS'};
+ const control={permission:true,owner:'user-a',marketplace:'',account:'store-a',captureCount:0,failCapture:false,failInspection:false,links:[sales,origin+'/checkout','https://other.com/sales'],navigationLinks:[] as string[],menuPasses:0,menuOpened:0,menuLinks:[] as string[][],readTabResults:[] as any[],readTabCalls:0,filterSignature:'',captureScopes:[] as string[],heldFilter:'period=30d',queuedCapture:false,receiptMetadata:false,receiptComplete:false,receiptQueries:0,webSent:false,apiCalls:0,apiAnswer:'LISTINGS',webAvailable:false,webAnswer:'LISTINGS',finishAck:false,finishCalls:0,claimCalls:0};
  let seq=0;
  const ctx={URL,TextEncoder,visionRunning:false,GEMINI_VISION_URL:'https://gemini.google.com/app',geminiWebRead:()=>null,crypto:{subtle:webcrypto.subtle,randomUUID},setTimeout:(f:()=>void)=>f(),
   chrome:{storage:{local:{get:async(k:string)=>({[k]:structuredClone(storage[k])}),set:async(o:Record<string,any>)=>Object.assign(storage,structuredClone(o))}},permissions:{contains:async({origins}:any)=>origins[0].includes('gemini.google.com')?control.webAvailable:control.permission},tabs:{get:async(id:number)=>{if(!tabs.has(id))throw Error('missing');return tabs.get(id);},create:async({url}:any)=>{const t={id:++seq,url,active:false,status:'complete'};tabs.set(t.id,t);return t;},remove:async(id:number)=>{tabs.delete(id);}},scripting:{executeScript:async({func,args}:any)=>{if(func.name==='browserAgentWebPrepare')return [{result:true}];if(func.name==='browserAgentWebSend'){control.webSent=true;return [{result:{sent:true}}];}if(func.name==='geminiWebRead')return [{result:control.webAnswer}];if(control.failInspection)throw Error('offline');if(func.name==='browserAgentReadTab'){control.readTabCalls++;if(args?.[3]){control.filterSignature='';return [{result:{ok:true}}];}const result=control.readTabResults.shift()??{ok:true,opened:false,links:[]};if(result.held)control.filterSignature=control.heldFilter;return [{result}];}if(func.name==='browserAgentInspect'&&args?.[1]){const links=control.menuLinks[control.menuPasses++]??[];if(links.length)control.menuOpened++;return [{result:{blocked:false,links,navigationLinks:links,opened:links.length?1:0,openedKey:links.length?'menu-'+control.menuPasses:null,shape:[['MAIN','',2]],controls:{menus:2,buttons:3,fields:4,filters:1}}}];}return [{result:{blocked:false,links:control.links,navigationLinks:control.navigationLinks,shape:[['MAIN','',2]],controls:{menus:2,buttons:3,fields:4,filters:1}}}];}}},
   callHttp:async()=>{control.apiCalls++;return {ok:true,result:{ok:true,category:control.apiAnswer}};},
-  callService:async(method:string,p:any)=>{if(method==='capture.receipt.status'){control.receiptQueries++;return {ok:true,result:{ok:true,complete:control.receiptComplete}};}if(method==='account.list')return {ok:true,result:[{id:'store-a',is_active:1,verified_by_user:1}]};if(p.ownerId&&p.ownerId!==control.owner)return {ok:false};events.push(p.event);return {ok:true,result:{ok:true,ownerId:control.owner}};},
+  callService:async(method:string,p:any)=>{if(method==='director.collection.finish'){control.finishCalls++;return control.finishAck?{ok:true,result:{ok:true,status:'REVIEW'}}:{ok:false};}if(method==='director.collection.claim'){control.claimCalls++;return {ok:true,result:{job:null}};}if(method==='capture.receipt.status'){control.receiptQueries++;return {ok:true,result:{ok:true,complete:control.receiptComplete}};}if(method==='account.list')return {ok:true,result:[{id:'store-a',is_active:1,verified_by_user:1}]};if(p.ownerId&&p.ownerId!==control.owner)return {ok:false};events.push(p.event);return {ok:true,result:{ok:true,ownerId:control.owner}};},
   waitForTabComplete:async()=>{},marketplaceOf:()=>control.marketplace,AUTHORIZED_AREA_KINDS:new Set(['seller_dashboard']),readCapturePageInfo:async(id:number)=>({ok:true,accountId:control.account,pageKind:'seller_dashboard',url:tabs.get(id).url,filterSignature:control.filterSignature}),
   captureTab:async(_id:number,expected:any)=>{if(control.receiptMetadata&&expected.onPrepared)await expected.onPrepared({captureKey:expected.captureKey,receiptMethods:['capture.ingest','voc.ingestBatch']});control.captureCount++;control.captureScopes.push(expected.filterSignature);if(control.failCapture)throw Error('uncertain');return control.queuedCapture?{ok:false,queued:true,...(control.receiptMetadata?{captureKey:expected.captureKey,receiptMethods:['capture.ingest','voc.ingestBatch']}:{})}:{ok:true};},
   api:{} as Record<string,(...args:any[])=>any>};
- runInNewContext(code+'\nObject.assign(api,{browserAgentUrl,browserAgentPlan,browserAgentCommand,browserAgentTick,browserAgentParsePlan,browserAgentControls,browserAgentPrompt,browserAgentHandoffDelay});',ctx);
+ runInNewContext(code+'\nObject.assign(api,{browserAgentUrl,browserAgentPlan,browserAgentCommand,browserAgentTick,browserAgentParsePlan,browserAgentControls,browserAgentPrompt,browserAgentHandoffDelay,directorBrowserTick});',ctx);
  return {storage,tabs,events,control,api:ctx.api};
 }
 async function start(f:ReturnType<typeof fixture>,accountId?:string){
@@ -327,4 +327,20 @@ it('oferta do Director depende de aba previamente verificada e não prorroga pra
  expect(delay(j,100)).toBe(15000);expect(delay(j,15100)).toBe(0);
  expect(delay({...j,pendingReceipt:{}},101)).toBe(0);
  expect(delay({...j,directorHandoffReady:false},101)).toBe(0);
+});
+
+it('releases reviewed Director work only after durable service acknowledgement, keeps checkpoint and does not replay',async()=>{
+ const f=fixture();await start(f,'store-a');
+ const saved=f.storage['mi.browserAgent.v1'].job;
+ Object.assign(saved,{directorJob:true,status:'PAUSED',captureStarted:root,pendingReceipt:{captureKey:'a'.repeat(64),methods:['capture.ingest']},handoffDetached:false});
+ const id=saved.id;
+ await f.api.directorBrowserTick!();
+ expect(f.control.claimCalls).toBe(0);expect(f.storage['mi.browserAgent.v1'].job.status).toBe('PAUSED');
+ const g=fixture(f.storage);g.control.finishAck=true;
+ await g.api.directorBrowserTick!();
+ const state=g.storage['mi.browserAgent.v1'];
+ expect(state.job.status).toBe('STOPPED');expect(state.job.directorTerminalAcknowledged).toBe('REVIEW');
+ expect(state.directorReviews).toEqual([expect.objectContaining({id,accountId:'store-a',pendingReceipt:expect.objectContaining({captureKey:'a'.repeat(64)})})]);
+ expect(g.control.claimCalls).toBe(1);expect(g.control.captureCount).toBe(0);
+ await g.api.directorBrowserTick!();expect(g.control.finishCalls).toBe(1);expect(g.control.claimCalls).toBe(2);
 });

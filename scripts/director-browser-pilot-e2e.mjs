@@ -52,7 +52,7 @@ try{
 
   served.push({phase,path:req.url});
  const dates=phase==='closed'?'<label>Início<input type="date" name="start_date" value="'+date(-30)+'"></label><label>Fim<input type="date" name="end_date" value="'+date(-1)+'"></label>':'';
-  const body=phase==='login'?'<form action="/login"><input type="password"></form>':'<header><button data-testid="user-name" '+(phase==='closed'?'hidden':'')+'>Loja Director CI</button></header>'+(phase==='closed'?'<script>setTimeout(()=>document.querySelector(\'[data-testid="user-name"]\').hidden=false,900)</script>':'')+'<main><h1>Anúncios</h1>'+dates+'<table><thead><tr><th>Publicação</th><th>Preço</th><th>Estoque</th><th>Visitas</th><th>Pedidos</th></tr></thead><tbody><tr data-item-id="'+external+'"><td><h2>Produto sintético</h2><div>#123456789</div></td><td>R$ 100,00</td><td>'+ (phase==='seed'?9:15)+'</td><td>200</td><td>10</td></tr></tbody></table></main>';
+  const body=phase==='login'?'<form action="/login"><input type="password"></form>':'<header><button data-testid="user-name" '+(phase==='closed'?'hidden':'')+'>Loja Director CI</button></header>'+(phase==='closed'?'<script>setTimeout(()=>document.querySelector(\'[data-testid="user-name"]\').hidden=false,900)</script>':'')+'<main><h1>Anúncios</h1><dl><dt>ID do vendedor</dt><dd>123456789</dd></dl>'+dates+'<table><thead><tr><th>Publicação</th><th>Preço</th><th>Estoque</th><th>Visitas</th><th>Pedidos</th></tr></thead><tbody><tr data-item-id="'+external+'"><td><h2>Produto sintético</h2><div>#123456789</div></td><td>R$ 100,00</td><td>'+ (phase==='seed'?9:15)+'</td><td>200</td><td>10</td></tr></tbody></table></main>';
   res.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store'});res.end('<!doctype html><html lang="pt-BR"><meta charset="UTF-8"><body>'+body+'</body></html>');
  });
  await new Promise((resolve,reject)=>{fixtureServer.once('error',reject);fixtureServer.listen(0,'127.0.0.1',resolve);});
@@ -165,6 +165,8 @@ try{
  assert.equal(info.pageKind,'seller_listings');assert.equal(info.accountHandle,'Loja Director CI');assert.ok(info.accountId);
  const accountId=info.accountId;
  await ipc('account.upsert',{accountId,marketplace:'mercado_livre',displayName:info.accountHandle,handle:info.accountHandle,confidence:.6,verifiedByUser:false});
+ assert.equal(info.officialSellerId,'123456789');
+ await ipc('account.observeSellerId',{accountId,marketplace:'mercado_livre',officialSellerId:info.officialSellerId,origin:sellerOrigin});
  await ipc('account.confirmDetected',{accountId,confirmed:true});
  const initial=await worker.evaluate(async url=>{const tabs=await chrome.tabs.query({url});const tab=tabs[0];const capture=await captureTab(tab.id);if(capture.ok)await learnCapturedRoute(tab.id,capture.snapshot);return capture;},url);
  assert.equal(initial.ok,true,JSON.stringify(initial.error));assert.equal(initial.snapshot.listings[0].listingId,external);assert.equal(initial.snapshot.listings[0].stockAvailable,9);
@@ -198,7 +200,8 @@ try{
  }
  if(!autonomous){phase='closed';await seller.close();await panel.bringToFront();}
  let row;
- for(let i=0;i<12;i++){
+ const collectionDeadline=Date.now()+45000;
+ for(let i=0;i<100&&Date.now()<collectionDeadline;i++){
   await worker.evaluate(()=>directorBrowserTick());await sleep(400);
   row=query('SELECT * FROM director_collections WHERE id=?',jobId);
   if(['RECONCILED','REVIEW'].includes(row.status))break;

@@ -2781,14 +2781,27 @@ async function directorBrowserTick(){
  directorBrowserBusy=true;
  try{
   await browserAgentTick();
-  const s=await browserAgentLoad();
-  if(s.job?.directorJob&&['COMPLETE','STOPPED','PAUSED'].includes(s.job.status)){
+  let s=await browserAgentLoad();
+  if(s.job?.directorJob&&['COMPLETE','STOPPED','PAUSED'].includes(s.job.status)&&!s.job.directorTerminalAcknowledged){
+   const finished=s.job;
    try{
-    const done=await callService('director.collection.finish',{jobId:s.job.id,status:s.job.status==='COMPLETE'?'NO_DATA':s.job.status});
-    if(s.job.handoffDetached&&s.job.status==='PAUSED'&&done?.ok&&done.result?.ok===true&&['REVIEW','RECONCILED'].includes(done.result.status)){
-     await browserAgentLock(async()=>{const latest=await browserAgentLoad();if(latest.job?.id===s.job.id&&latest.job.status==='PAUSED'&&latest.job.handoffDetached){latest.job.status='STOPPED';browserAgentLog(latest,'DIRECTOR_HANDOFF_RECONCILED');await browserAgentSave(latest);}});
-    }
-   }catch{}
+    const done=await callService('director.collection.finish',{jobId:finished.id,status:finished.status==='COMPLETE'?'NO_DATA':finished.status});
+    if(!done?.ok||done.result?.ok!==true||!['REVIEW','RECONCILED'].includes(done.result.status))return;
+    await browserAgentLock(async()=>{
+     const latest=await browserAgentLoad(),job=latest.job;
+     if(job?.id!==finished.id||job.status!==finished.status)return;
+     job.directorTerminalAcknowledged=done.result.status;
+     if(job.status==='PAUSED'){
+      latest.directorReviews=[...(latest.directorReviews??[]).filter(x=>x.id!==job.id),{id:job.id,accountId:job.accountId,at:new Date().toISOString(),status:done.result.status,captureStarted:job.captureStarted??null,pendingReceipt:job.pendingReceipt??null,handoffDetached:job.handoffDetached===true}].slice(-50);
+      await browserAgentClose(job);
+      job.status='STOPPED';
+      browserAgentLog(latest,'DIRECTOR_REVIEW_RELEASED');
+     }
+     await browserAgentSave(latest);
+    });
+    s=await browserAgentLoad();
+    if(s.job?.id===finished.id&&!s.job.directorTerminalAcknowledged)return;
+   }catch{return;}
   }
   if(s.job&&['RUNNING','PAUSED'].includes(s.job.status))return;
   const r=await callService('director.collection.claim',{});
@@ -2802,18 +2815,30 @@ async function directorBrowserTick(){
 // Never treat a missing account as the requested one; retry only absence, not a mismatch.
 // Director has a single known listings route and does not need to disclose menus before verification.
 async function directorVerifiedPage(job,tabId,url){
+ const requireStable=new URL(url).origin==='https://vendedores.mercadolivre.com.br';
+ let expectedOfficial=null;
+ if(requireStable){
+  const known=await callService('account.list',{}).catch(()=>null);
+  if(!known?.ok||!Array.isArray(known.result))return {reason:'ACCOUNT_REGISTRY_UNAVAILABLE'};
+  const account=known.result.find(a=>a.id===job.accountId);
+  if(!account||account.is_active!==1||account.verified_by_user!==1)return {reason:'ACCOUNT_UNVERIFIED'};
+  expectedOfficial=account.official_seller_id;
+ }
  for(let attempt=0;attempt<10;attempt++){
   const tab=await chrome.tabs.get(tabId).catch(()=>null);
   if(!tab||tab.active||tab.url!==url||!await browserAgentPermission(new URL(url).origin))return {reason:'CONTEXT_CHANGED'};
   const info=await chrome.tabs.sendMessage(tabId,{type:'MI_CAPTURE_PAGE_INFO'}).catch(()=>null);
   if(info?.loginRequired||info?.challenge)return {reason:'LOGIN_OR_CHALLENGE'};
   if(info?.accountId&&info.accountId!==job.accountId)return {reason:'ACCOUNT_CHANGED'};
+  if(requireStable&&info?.officialSellerId&&expectedOfficial&&info.officialSellerId!==expectedOfficial)return {reason:'OFFICIAL_SELLER_ID_CHANGED'};
   if(info?.ok&&info.pageKind!=='seller_listings')return {reason:'PAGE_KIND_CHANGED'};
   if(info?.coverageWarnings?.includes('FILTRO_NAO_RECONHECIDO'))return {reason:'FILTER_UNVERIFIED'};
-  if(info?.ok&&info.url===url&&info.accountId===job.accountId&&typeof info.filterSignature==='string')return {info};
+  if(info?.ok&&info.url===url&&info.accountId===job.accountId&&typeof info.filterSignature==='string'){
+   if(!requireStable||typeof expectedOfficial==='string'&&expectedOfficial&&info.officialSellerId===expectedOfficial)return {info};
+  }
   if(attempt<9)await new Promise(r=>setTimeout(r,400));
  }
- return {reason:'ACCOUNT_UNVERIFIED'};
+ return {reason:requireStable?'OFFICIAL_SELLER_ID_NOT_OBSERVED':'ACCOUNT_UNVERIFIED'};
 }
 // Release the page lock once on the first manual page, after the verified load.
 // A short, persisted offer survives worker suspension; the normal alarm is a fallback.
