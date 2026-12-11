@@ -251,6 +251,8 @@ jobs:
         run: npm run package:win
       - name: Smoke do instalador real, registro nativo e desinstalação
         if: ${{ !startsWith(github.head_ref, 'pilot/') && !startsWith(github.ref_name, 'pilot/') }}
+        env:
+          LORD_CHROME_OFFICIAL_TEST: ${{ startsWith(github.ref_name, 'validation/5.0-integrated-chrome-') && '1' || '0' }}
         run: node installer/scripts/installer-windows-smoke.mjs
       - uses: actions/upload-artifact@v4
         if: ${{ !startsWith(github.head_ref, 'pilot/') && !startsWith(github.ref_name, 'pilot/') }}

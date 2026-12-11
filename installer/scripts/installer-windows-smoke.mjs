@@ -120,6 +120,10 @@ try{
         else resolveChild();
       });
     });
+    if(process.env.LORD_CHROME_OFFICIAL_TEST==='1'){
+      const chrome=run(process.execPath,[resolve('scripts/cockpit-official-chrome-windows.mjs'),base,resolve('cockpit-windows-evidence')],{timeout:90000});
+      console.log(chrome.stdout);
+    }
     // The installed service must still respond after Chromium shuts down.
     // Do not restart it or silently accept a failed authentication test.
     const afterCockpit=await fetch(base+'/api/health',{headers:{Connection:'close'},signal:AbortSignal.timeout(5000)});
