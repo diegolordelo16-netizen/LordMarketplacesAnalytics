@@ -4795,7 +4795,7 @@ export class LocalService {
           return {...account,pendingPages:Array.isArray(progress.pendingLinks)?progress.pendingLinks.length:0,unsupportedLinks:progress.unsupportedLinks===true,stoppedReason:progress.stoppedReason??null};
         }):accounts,pageRuns,totalPageRuns:total };
       }
-      return db.rows('SELECT * FROM sync_batches ORDER BY requested_at DESC LIMIT ?', i.limit);
+      return db.rows(`SELECT b.* FROM sync_batches b WHERE (? IS NULL OR EXISTS (SELECT 1 FROM sync_batch_accounts ba WHERE ba.batch_id=b.id AND ba.account_id=?)) ORDER BY b.requested_at DESC,b.id DESC LIMIT ?`,i.accountId??null,i.accountId??null,i.limit);
     });
 
     this.register('sync.retryFailed', (payload, auth) => {

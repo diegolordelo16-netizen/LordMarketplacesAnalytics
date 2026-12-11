@@ -6008,3 +6008,20 @@ it('separa falhas IPC de bloqueios, limita a janela e omite motivos livres e pay
  expect(JSON.stringify(health.ipcDiagnostics)).not.toContain('fixture-sensitive-not-for-display');
  expect(JSON.stringify(health.ipcDiagnostics)).not.toContain('fixture.old');
 });
+
+
+it('lista filas por loja sem cruzar lotes e permite reservas simultâneas de lojas diferentes',async()=>{
+ const a='queue-scope-a',b='queue-scope-b';seedImportAccount(a);seedImportAccount(b);
+ const create=async(accountId:string)=>(await call('sync.createAll',{scope:'ACCOUNT',accountId,browserRequest:true})).result as {batchId:string};
+ const first=await create(a),second=await create(b);
+ const ids=async(accountId:string)=>(await call('sync.list',{accountId})).result as Array<{id:string}>;
+ expect((await ids(a)).map(x=>x.id)).toEqual([first.batchId]);
+ expect((await ids(b)).map(x=>x.id)).toEqual([second.batchId]);
+ expect(await ids('unknown-store')).toEqual([]);
+ const claimA=(await call('sync.claimAccount',{batchId:first.batchId,accountId:a})).result as {claimed:boolean;leaseToken:string};
+ const claimB=(await call('sync.claimAccount',{batchId:second.batchId,accountId:b})).result as {claimed:boolean;leaseToken:string};
+ expect(claimA.claimed).toBe(true);expect(claimB.claimed).toBe(true);
+ expect(claimA.leaseToken).not.toBe(claimB.leaseToken);
+ expect((await call('sync.claimAccount',{batchId:first.batchId,accountId:b})).result).toMatchObject({claimed:false});
+ expect((await call('sync.claimAccount',{batchId:second.batchId,accountId:a})).result).toMatchObject({claimed:false});
+});
