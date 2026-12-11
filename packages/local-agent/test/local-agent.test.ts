@@ -5964,3 +5964,26 @@ it('lote avançado manual vencido termina sem redespacho e preserva progresso co
  expect(resumed.pageRuns).toHaveLength(1);
  expect(JSON.parse(resumed.accounts[0].progress_json).pages).toEqual([expect.objectContaining(pages[0])]);
 });
+
+it('exporta a mesma execução pública para JSON, XLSX e PDF sem usar preços de outra captura',async()=>{
+ const accountId='public-report-a',other='public-report-b';seedImportAccount(accountId);seedImportAccount(other);
+ const own=await call('competitor.ownProduct.upsert',{accountId,marketplace:'mercado_livre',title:'Capacete sintético',brand:'Marca CI',researchOnly:true});
+ const ownProductId=(own.result as {id:string}).id;
+ const capture={accountId,ownProductId,marketplace:'mercado_livre',sourceUrl:'https://lista.mercadolivre.com.br/capacete',observedAt:new Date().toISOString(),candidates:[{externalId:'MLB987654',title:'Capacete sintético',url:'https://produto.mercadolivre.com.br/MLB-987654-capacete',priceCents:0,sponsored:null,observedOrder:1},{externalId:'MLB987655',title:'Outra variante sintética',url:'https://produto.mercadolivre.com.br/MLB-987655-capacete',priceCents:null,sponsored:null,observedOrder:2}]};
+ const observed=await call('competitor.capturePublicSearch',capture);expect(observed.ok).toBe(true);
+ const publicSearchRunId=(observed.result as {runId:string}).runId;
+ expect((await call('competitor.capturePublicSearch',{...capture,observedAt:new Date().toISOString(),candidates:[{...capture.candidates[0],priceCents:12000}]})).ok).toBe(true);
+ const input={type:'CONCORRENCIA',accountId,publicSearchRunId};
+ const results=[];
+ for(const format of ['json','xlsx','pdf']){
+  const result=await call('report.export',{...input,format});expect(result.ok,JSON.stringify(result.error)).toBe(true);
+  const report=result.result as any;results.push(report);
+  expect(report.summary).toMatchObject({publicSearchRunId,observedCards:2,distinctIds:2,coverageVerified:false});
+  expect(report.rows).toMatchObject([{external_id:'MLB987654',price_cents:0,fullPriceCents:null,pixPriceCents:null,couponPriceCents:null},{external_id:'MLB987655',price_cents:null}]);
+ }
+ expect(results[0].rows).toEqual(results[1].rows);expect(results[0].rows).toEqual(results[2].rows);
+ expect(results[0].summary).toEqual(results[2].summary);
+ expect(Buffer.from(results[2].pdfBase64,'base64').subarray(0,5).toString()).toBe('%PDF-');
+ expect((await call('report.export',{...input,accountId:other})).ok).toBe(false);
+ expect((await call('report.export',{...input,days:30})).ok).toBe(false);
+});

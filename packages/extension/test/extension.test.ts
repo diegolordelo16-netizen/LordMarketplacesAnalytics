@@ -1403,3 +1403,18 @@ it('distingue pesquisa vazia, layout, carregamento e login sem salvar observaç�
  ctx.location.href='https://www.mercadolivre.com.br/login';
  expect(read().error).toContain('LOGIN_OU_DESAFIO');
 });
+
+it('prioritiza login visível sem depender do cadastro e nunca aceita ID oficial divergente',async()=>{
+ const source=readFileSync(join(ext,'service-worker.js'),'utf8');
+ const code=source.slice(source.indexOf('async function directorVerifiedPage('),source.indexOf('// Release the page lock'));
+ const url='https://vendedores.mercadolivre.com.br/anuncios';
+ const info={ok:true,url,accountId:'a',pageKind:'seller_listings',filterSignature:'',loginRequired:true,officialSellerId:'123456'};
+ let registryCalls=0,registryOk=false;
+ const ctx=vm.createContext({URL,setTimeout:(fn:()=>void)=>fn(),browserAgentPermission:async()=>true,chrome:{tabs:{get:async()=>({url,active:false}),sendMessage:async()=>info}},callService:async()=>{registryCalls++;return registryOk?{ok:true,result:[{id:'a',is_active:1,verified_by_user:1,official_seller_id:'654321'}]}:{ok:false};}});
+ vm.runInContext(code,ctx);
+ const run=()=>vm.runInContext('directorVerifiedPage({accountId:"a"},1,"'+url+'")',ctx);
+ expect(await run()).toEqual({reason:'LOGIN_OR_CHALLENGE'});expect(registryCalls).toBe(0);
+ info.loginRequired=false;expect(await run()).toEqual({reason:'ACCOUNT_REGISTRY_UNAVAILABLE'});
+ registryOk=true;expect(await run()).toEqual({reason:'OFFICIAL_SELLER_ID_CHANGED'});
+ info.officialSellerId='654321';expect(await run()).toMatchObject({info:{accountId:'a',officialSellerId:'654321'}});
+});

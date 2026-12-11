@@ -7191,7 +7191,8 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
      * relatório traz as linhas que existem hoje no banco.
      */
     this.register('report.export', (payload, auth) => {
-      const i=z.object({auditThroughId:z.number().int().min(0).optional(),type:z.enum(['EXECUTIVO','KPIS','ANUNCIO','CONCORRENCIA','FINANCEIRO','EXPERIMENTOS','AUDITORIA']),format:z.enum(['csv','json','xlsx','pdf']).default('csv'),accountId:z.string().optional(),marketplace:z.enum(['mercado_livre','shopee','amazon']).optional(),days:z.number().int().min(1).max(365).optional(),listingId:z.string().optional(),skuId:z.string().optional(),offset:z.number().int().min(0).max(1000000).default(0),limit:z.number().int().min(1).max(1000).default(500)}).strict().parse(payload??{});
+      const i=z.object({publicSearchRunId:z.string().uuid().optional(),auditThroughId:z.number().int().min(0).optional(),type:z.enum(['EXECUTIVO','KPIS','ANUNCIO','CONCORRENCIA','FINANCEIRO','EXPERIMENTOS','AUDITORIA']),format:z.enum(['csv','json','xlsx','pdf']).default('csv'),accountId:z.string().optional(),marketplace:z.enum(['mercado_livre','shopee','amazon']).optional(),days:z.number().int().min(1).max(365).optional(),listingId:z.string().optional(),skuId:z.string().optional(),offset:z.number().int().min(0).max(1000000).default(0),limit:z.number().int().min(1).max(1000).default(500)}).strict().parse(payload??{});
+      if(i.publicSearchRunId&&(i.type!=='CONCORRENCIA'||!i.accountId||i.days||i.listingId||i.skuId))throw Error('execução pública exige relatório de concorrência, loja e ausência de filtros de período/anúncio/SKU');
       if(i.type==='AUDITORIA'&&auth?.role!=='super_admin')throw Error('auditoria global exige super_admin');
       if(i.type==='AUDITORIA'&&(i.listingId||i.skuId||i.marketplace))throw Error('auditoria global não suporta filtros de anúncio/SKU/marketplace');
       if(i.accountId&&!db.row('SELECT id FROM accounts WHERE id=? AND (? IS NULL OR marketplace=?)',i.accountId,i.marketplace??null,i.marketplace??null))throw Error('conta não encontrada ou marketplace incompatível');
@@ -7201,7 +7202,7 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
       if((i.listingId||i.skuId)&&['CONCORRENCIA','EXPERIMENTOS','FINANCEIRO'].includes(i.type))throw Error('filtro de anúncio/SKU não se aplica a este relatório; selecione a conta');
       const at=nowIso(),cutoff=i.days?new Date(Date.parse(at)-i.days*86400000).toISOString():null;
       const auditThroughId=i.type==='AUDITORIA'?(i.auditThroughId??db.row<{n:number}>('SELECT COALESCE(MAX(id),0) n FROM audit_log')?.n??0):null;
-      const filters={accountId:i.type==='AUDITORIA'?null:i.accountId??null,marketplace:i.marketplace??null,days:i.type==='EXECUTIVO'?i.days??30:i.days??null,listingId:i.listingId??null,skuId:i.skuId??null};
+      const filters={accountId:i.type==='AUDITORIA'?null:i.accountId??null,marketplace:i.marketplace??null,days:i.type==='EXECUTIVO'?i.days??30:i.days??null,listingId:i.listingId??null,skuId:i.skuId??null,...(i.publicSearchRunId?{publicSearchRunId:i.publicSearchRunId}:{})};
       const account=i.accountId??null,market=i.marketplace??null,listing=i.listingId??null,sku=i.skuId??null;
       let rows:Array<Record<string,unknown>>=[],summary:unknown=null,note='';
       // Scope SQL is parameterized. Fetch one extra row to signal additional pages.
@@ -7227,6 +7228,15 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
           FROM listings l LEFT JOIN skus s ON s.id=l.sku_id AND s.account_id=l.account_id
           WHERE (? IS NULL OR l.account_id=?) AND (? IS NULL OR l.marketplace=?) AND (? IS NULL OR l.id=?) AND (? IS NULL OR l.sku_id=?) ORDER BY l.account_id,l.id`,cutoff,cutoff,account,account,market,market,listing,listing,sku,sku).map(r=>({...r,kpis:r.last_capture?capture.kpisForListing(String(r.id),30,cutoff??undefined)??null:null,kpiWindowStatus:'CAPTURE_WINDOW_NOT_VERIFIED'}));
         note='Um registro por anúncio, com SKU e KPIs observados. Sem captura no período não significa ausência de vendas.';
+      }else if(i.type==='CONCORRENCIA'&&i.publicSearchRunId){
+        const scoped=db.rows<Record<string,unknown>>(`SELECT o.run_id,o.account_id,o.own_product_id,o.marketplace,c.external_id,o.title,o.source_url,o.observed_at,o.observed_order,o.price_cents,o.sponsored,o.sold_lower_bound,o.sold_evidence,o.rating,o.reviews
+          FROM competitor_public_search_observations o JOIN competitor_candidates c ON c.id=o.candidate_id AND c.own_product_id=o.own_product_id AND c.marketplace=o.marketplace
+          WHERE o.run_id=? AND o.account_id=? AND (? IS NULL OR o.marketplace=?) ORDER BY o.observed_order,o.id`,i.publicSearchRunId,account,market,market);
+        if(!scoped.length)throw Error('execução pública sem evidência neste escopo; dados insuficientes');
+        const observations=scoped.map(row=>({...row,priceKind:'UNCLASSIFIED_OBSERVED',fullPriceCents:null,pixPriceCents:null,couponPriceCents:null}));
+        rows=observations.slice(i.offset,i.offset+i.limit+1);
+        summary={publicSearchRunId:i.publicSearchRunId,observedCards:observations.length,distinctIds:new Set(observations.map(row=>row.external_id)).size,coverageVerified:false,priceClassification:'NOT_VERIFIED'};
+        note='Cartões observados nesta execução; ordem parcial, não ranking completo. Preço exibido sem classificação de preço cheio, Pix ou cupom. Ausência não significa zero.';
       }else if(i.type==='CONCORRENCIA'){
         rows=page(`SELECT r.*,o.account_id,o.title AS own_product_title,c.marketplace,c.external_id,c.title AS competitor_title,c.price_cents
           FROM competitor_relations r JOIN own_products o ON o.id=r.own_product_id JOIN competitor_candidates c ON c.id=r.candidate_id

@@ -2816,24 +2816,24 @@ async function directorBrowserTick(){
 // Director has a single known listings route and does not need to disclose menus before verification.
 async function directorVerifiedPage(job,tabId,url){
  const requireStable=new URL(url).origin==='https://vendedores.mercadolivre.com.br';
- let expectedOfficial=null;
- if(requireStable){
-  const known=await callService('account.list',{}).catch(()=>null);
-  if(!known?.ok||!Array.isArray(known.result))return {reason:'ACCOUNT_REGISTRY_UNAVAILABLE'};
-  const account=known.result.find(a=>a.id===job.accountId);
-  if(!account||account.is_active!==1||account.verified_by_user!==1)return {reason:'ACCOUNT_UNVERIFIED'};
-  expectedOfficial=account.official_seller_id;
- }
+ let expectedOfficial=null,registryChecked=false;
  for(let attempt=0;attempt<10;attempt++){
   const tab=await chrome.tabs.get(tabId).catch(()=>null);
   if(!tab||tab.active||tab.url!==url||!await browserAgentPermission(new URL(url).origin))return {reason:'CONTEXT_CHANGED'};
   const info=await chrome.tabs.sendMessage(tabId,{type:'MI_CAPTURE_PAGE_INFO'}).catch(()=>null);
   if(info?.loginRequired||info?.challenge)return {reason:'LOGIN_OR_CHALLENGE'};
   if(info?.accountId&&info.accountId!==job.accountId)return {reason:'ACCOUNT_CHANGED'};
-  if(requireStable&&info?.officialSellerId&&expectedOfficial&&info.officialSellerId!==expectedOfficial)return {reason:'OFFICIAL_SELLER_ID_CHANGED'};
   if(info?.ok&&info.pageKind!=='seller_listings')return {reason:'PAGE_KIND_CHANGED'};
   if(info?.coverageWarnings?.includes('FILTRO_NAO_RECONHECIDO'))return {reason:'FILTER_UNVERIFIED'};
   if(info?.ok&&info.url===url&&info.accountId===job.accountId&&typeof info.filterSignature==='string'){
+   if(requireStable&&!registryChecked){
+    const known=await callService('account.list',{}).catch(()=>null);
+    if(!known?.ok||!Array.isArray(known.result))return {reason:'ACCOUNT_REGISTRY_UNAVAILABLE'};
+    const account=known.result.find(a=>a.id===job.accountId);
+    if(!account||account.is_active!==1||account.verified_by_user!==1)return {reason:'ACCOUNT_UNVERIFIED'};
+    expectedOfficial=account.official_seller_id;registryChecked=true;
+   }
+   if(requireStable&&info.officialSellerId&&expectedOfficial&&info.officialSellerId!==expectedOfficial)return {reason:'OFFICIAL_SELLER_ID_CHANGED'};
    if(!requireStable||typeof expectedOfficial==='string'&&expectedOfficial&&info.officialSellerId===expectedOfficial)return {info};
   }
   if(attempt<9)await new Promise(r=>setTimeout(r,400));
