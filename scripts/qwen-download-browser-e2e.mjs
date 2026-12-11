@@ -1,7 +1,7 @@
 /** Windows: click the actual dashboard download control, then verify files independently. */
 import assert from 'node:assert/strict';
-import {existsSync,readFileSync,mkdirSync,createReadStream} from 'node:fs';
-import {join} from 'node:path';
+import {existsSync,readFileSync,mkdirSync,createReadStream,writeFileSync} from 'node:fs';
+import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
 import {spawn} from 'node:child_process';
@@ -34,16 +34,28 @@ try{
  const response=page.waitForResponse(r=>r.url().endsWith('/api/ipc')&&r.request().postDataJSON()?.method==='qwen.model.download');
  await button.click();
  const started=await (await response).json();assert.equal(started.ok,true);assert.equal(started.result.ok,true);
- let status;
- for(let i=0;i<360;i++){
+ let status,lastProgress=Date.now(),lastKey='',lastLog=0;
+ const deadline=Date.now()+55*60000;
+ const evidenceDir=resolve(process.env.LORD_UI_ARTIFACTS||'cockpit-windows-evidence');
+ mkdirSync(evidenceDir,{recursive:true});
+ while(Date.now()<deadline){
   await sleep(5000);
   const res=page.waitForResponse(r=>r.url().endsWith('/api/ipc')&&r.request().postDataJSON()?.method==='qwen.model.status');
   await page.locator('[data-act=qwen-refresh]').click();
   status=(await (await res).json()).result;
+  const now=Date.now(),key=JSON.stringify([status?.phase,status?.bytes]);
+  if(key!==lastKey){lastKey=key;lastProgress=now;}
+  if(now-lastLog>=30000||status?.state!=='DOWNLOADING'){
+   lastLog=now;
+   const progress={state:status?.state,phase:status?.phase,bytes:status?.bytes,error:status?.error??null};
+   writeFileSync(join(evidenceDir,'qwen-download-progress.json'),JSON.stringify(progress,null,2));
+   console.log('QWEN_DOWNLOAD_PROGRESS '+JSON.stringify(progress));
+  }
   if(status?.state==='READY')break;
-  assert.notEqual(status?.state,'FAILED','verified download failed: '+JSON.stringify(status));
+  assert.equal(status?.state,'DOWNLOADING','verified download failed: '+JSON.stringify(status));
+  assert.ok(now-lastProgress<8*60000,'no Qwen download progress for 8 minutes: '+JSON.stringify(status));
  }
- assert.equal(status?.state,'READY');
+ assert.equal(status?.state,'READY','download did not complete within the bounded 55 minute test: '+JSON.stringify(status));
  assert.equal(status.filesPresent,true);assert.equal(status.runtime,true);
  assert.ok(existsSync(join(data,'models','qwen35','runtime-b12024','llama-mtmd-cli.exe')));
  assert.ok(existsSync(join(data,'models','qwen35','QWEN-LICENSE')));

@@ -173,6 +173,16 @@ export class AutoUpgradeEngine {
     return { ok: true, proposalId: id, message: `proposta ${id} criada; aguardando testes e aprovação` };
   }
 
+  /** Import an explicitly reviewed local diff as inert text. No provider, shell,
+   * staging runner or write to installed source; tests remain unexecuted. */
+  proposeLocalDiff(input:{module:string;symptoms:string;diff:string}){
+    if(!validatePatchSyntax(input.diff))return {ok:false,message:'Diff inválido; nenhuma proposta registrada'};
+    const preview=analyzePatch(input.diff),id=randomUUID();
+    this.db.db.prepare("INSERT INTO auto_upgrade_proposals(id,created_at,module,diagnosis,diff_text,risk,tests_json,status) VALUES(?,?,?,?,?,?,?,'PROPOSTO')")
+      .run(id,new Date().toISOString(),input.module,'Proposta local não testada: '+input.symptoms, input.diff,preview.touchesCritical.length?'CRITICAL':preview.files.some(f=>f.risk==='HIGH')?'HIGH':preview.files.some(f=>f.risk==='MEDIUM')?'MEDIUM':'LOW',JSON.stringify([{command:'npx vitest run',passed:false,output:'não executado'}]));
+    return {ok:true,proposalId:id,message:'Proposta local registrada; requer revisão e CI isolada.'};
+  }
+
   list(): Array<{ id: string; module: string; risk: UpgradeRisk; status: ProposalStatus; created_at: string }> {
     return this.db.rows<{ id: string; module: string; risk: UpgradeRisk; status: ProposalStatus; created_at: string }>(
       'SELECT id, module, risk, status, created_at FROM auto_upgrade_proposals ORDER BY created_at DESC',

@@ -54,6 +54,21 @@
     }
     return null;
   }
+  // Both successive discounts round to cents. Invert the actual price function,
+  // not an approximate combined percentage; a required final cent may be unreachable.
+  function discountedPrice(listPrice, offer, coupon) {
+    return Math.round(Math.round(listPrice * (10000 - offer) / 10000) * (10000 - coupon) / 10000);
+  }
+  function minimumListPrice(finalPrice, offer, coupon) {
+    if (finalPrice === null || discountedPrice(MAX_PRICE, offer, coupon) < finalPrice) return null;
+    let lo = 1, hi = MAX_PRICE;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (discountedPrice(mid, offer, coupon) >= finalPrice) hi = mid;
+      else lo = mid + 1;
+    }
+    return lo;
+  }
   function simulate(x) {
     if (!['manual', 'v15'].includes(x.mode)) throw new Error('Selecione a origem das taxas.');
     for (const k of ['cost', 'packaging', 'shippingCost', 'shippingReceived', 'fixedFee', 'adBudget', 'monthlyFixed']) validate(x[k], MAX_PRICE, k);
@@ -62,8 +77,7 @@
     validate(x.roas, 1000000, 'ROAS');
     validate(x.units, 1000000, 'unidades');
     validate(x.listPrice, MAX_PRICE, 'preço da vitrine', 1);
-    const afterOffer = Math.round(x.listPrice * (10000 - x.offer) / 10000);
-    const price = Math.round(afterOffer * (10000 - x.coupon) / 10000);
+    const price = discountedPrice(x.listPrice, x.offer, x.coupon);
     if (price < 1) throw new Error('O preço após descontos deve ser positivo.');
     const schedule = bands(x);
     const current = schedule.find(([lo, hi]) => price >= lo && price <= hi);
@@ -71,12 +85,17 @@
     const affiliate = atPrice(x, price, current, true);
     const adsResult = x.adBudget * x.roas / 100;
     const adUnits = adsResult / price;
+    const floor = minimumPrice(x, schedule, false, 0);
+    const affiliateFloor = minimumPrice(x, schedule, true, 0);
+    const target = minimumPrice(x, schedule, false, x.targetMargin);
+    const targetAffiliate = minimumPrice(x, schedule, true, x.targetMargin);
+    const listMinimum = final => minimumListPrice(final, x.offer, x.coupon);
     return {
-      price, direct, affiliate,
-      floor: minimumPrice(x, schedule, false, 0),
-      affiliateFloor: minimumPrice(x, schedule, true, 0),
-      target: minimumPrice(x, schedule, false, x.targetMargin),
-      targetAffiliate: minimumPrice(x, schedule, true, x.targetMargin),
+      price, direct, affiliate, floor, affiliateFloor, target, targetAffiliate,
+      listFloor: listMinimum(floor),
+      listAffiliateFloor: listMinimum(affiliateFloor),
+      listTarget: listMinimum(target),
+      listTargetAffiliate: listMinimum(targetAffiliate),
       monthlyUnits: direct.contribution > 0 ? Math.ceil(x.monthlyFixed / direct.contribution) : null,
       monthlyResult: x.units * direct.contribution - x.monthlyFixed,
       roasMin: direct.contribution > 0 ? price / direct.contribution : null,
@@ -119,6 +138,10 @@
       ['Contribuição por venda com afiliado', brl(r.affiliate.contribution)], ['Margem com afiliado', pct(r.affiliate.margin)],
       ['Preço de equilíbrio final (direto)', brl(r.floor)], ['Preço de equilíbrio final (afiliado)', brl(r.affiliateFloor)],
       ['Preço final para margem alvo (direto)', brl(r.target)], ['Preço final para margem alvo (afiliado)', brl(r.targetAffiliate)],
+      ['Vitrine mínima com os descontos informados (direto)', brl(r.listFloor)],
+      ['Vitrine mínima com os descontos informados (afiliado)', brl(r.listAffiliateFloor)],
+      ['Vitrine para margem alvo com os descontos (direto)', brl(r.listTarget)],
+      ['Vitrine para margem alvo com os descontos (afiliado)', brl(r.listTargetAffiliate)],
       ['Unidades para cobrir fixos mensais', qty(r.monthlyUnits)], ['Resultado mensal antes de Ads', brl(r.monthlyResult)],
       ['ROAS mínimo para empatar', multiple(r.roasMin)], ['ACoS máximo para empatar', pct(r.acosMax)],
       ['Receita em Ads simulada', brl(r.adsResult)], ['Unidades estimadas via Ads', qty(r.adUnits)],
@@ -136,7 +159,7 @@
         <label><input name="shopeeCpf" type="checkbox" disabled> Acréscimo Shopee CPF 450+ no perfil v15</label>
         ${fields.map(([k, label, value]) => `<label>${label}<input name="${k}" inputmode="decimal" maxlength="12" value="${value}"></label>`).join('')}
       </div>
-      <p class="muted small">O cupom é aplicado depois do desconto da oferta. No modo v15, as faixas vêm do modelo; informe a comissão ao simular no Mercado Livre. Para comparar a partir de outro canal, a referência do Mercado Livre é 19%. Um desconto Pix bancado pela plataforma não diminui a receita do lojista neste cenário. O preço de equilíbrio pode mudar ao cruzar uma faixa de tarifa; simule o valor final exato. Não use estes resultados como lucro ou tarifa já conciliados.</p>
+      <p class="muted small">O cupom é aplicado depois do desconto da oferta. No modo v15, as faixas vêm do modelo; informe a comissão ao simular no Mercado Livre. Para comparar a partir de outro canal, a referência do Mercado Livre é 19%. Um desconto Pix bancado pela plataforma não diminui a receita do lojista neste cenário. O preço de equilíbrio pode mudar ao cruzar uma faixa de tarifa; simule o valor final exato. Os mínimos de vitrine incluem a oferta e o cupom informados, com arredondamento sequencial. Um preço maior não garante a mesma margem em outra faixa. Não use estes resultados como lucro ou tarifa já conciliados.</p>
       <div class="actions"><button type="submit" class="btn primary">Simular Lord Profit</button><button class="btn" type="button" data-profit-save disabled>Salvar cenário neste navegador</button><button class="btn" type="button" data-profit-restore>Carregar último cenário</button><button class="btn" type="button" data-profit-export disabled>Exportar CSV</button></div>
       <p data-profit-status role="status" class="muted"></p><div data-profit-results class="out" aria-live="polite"></div>
     </form>`;

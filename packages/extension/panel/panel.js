@@ -942,9 +942,11 @@ async function renderBrowserAgent(){
  sites.replaceChildren(...s.sites.map(origin=>{const option=document.createElement('option');option.value=origin;option.textContent=origin;return option;}));
  if(s.sites.includes(selected))sites.value=selected;
  out.textContent=j?j.status+' · '+j.seen.length+'/'+j.maxPages+' páginas · '+j.queue.length+' na fila · '+j.results.filter(r=>r.state==='CAPTURED').length+' capturas confirmadas · '+(j.aiUsed??0)+'/'+(j.maxAi??0)+' planejamentos externos':'Nenhuma tarefa iniciada.';
+ if(j?.status==='RUNNING'&&j.handoffReadyUntil>Date.now())out.textContent+=' · Página pronta: você pode assumir ou deixar a leitura continuar.';
  if(j?.pendingReceipt)$('agent-state').textContent+=' · Aguardando confirmação da captura'+(j.pendingReceipt.kind==='TAB'?' da aba de relatório':'')+'. A retomada é automática.';
  $('agent-log').textContent=[...(j?.results??[]).slice(-15).map(v=>v.state+' · '+v.url+(v.tabCaptures?.length?' · abas: '+v.tabCaptures.map(t=>t.state).join(', '):'')+(v.layoutChanged?' · layout alterado':'')+(v.controls?' · '+JSON.stringify(v.controls):'')+(v.planSource?' · plano '+v.planSource+(v.category?' / '+v.category:''):'')),...s.log.slice(-10).map(v=>v.at+' · '+v.event+(v.origin?' · '+v.origin:''))].join('\n');
  const busy=j&&['RUNNING','PAUSED'].includes(j.status);
+ $('agent-handoff').disabled=!busy||j?.directorJob===true||j?.handoffDetached===true||!!(j?.captureStarted||j?.pendingReceipt||j?.tabProgress||j?.planPending);
  $('agent-start').disabled=!!busy;$('agent-pause').disabled=j?.status!=='RUNNING';$('agent-resume').disabled=j?.status!=='PAUSED';$('agent-stop').disabled=!busy;
 }
 async function browserAgentPanelAction(action,payload){
@@ -969,9 +971,10 @@ document.addEventListener('DOMContentLoaded',async()=>{
   const confirmedExternal=maxAi>0&&(aiWeb||aiApi)?confirm('Autoriza enviar ao Gemini somente categorias e contagens estruturais? A API pode gerar custo.'):false;
   if(maxAi>0&&(aiWeb||aiApi)&&!confirmedExternal)return;
   if(maxAi>0&&aiWeb&&!await chrome.permissions.request({origins:['https://gemini.google.com/*']}).catch(()=>false)){ $('agent-state').textContent='Permissão Gemini Web não concedida.';return; }
-  void browserAgentPanelAction('start',{seeds,goal:$('agent-goal').value,custom:$('agent-custom').value,menus:$('agent-menus').checked,explore:$('agent-explore').checked,readRoutes:$('agent-read-routes').checked,readTabs:$('agent-read-tabs').checked,collectTabs:$('agent-collect-tabs').checked,autoRecover:$('agent-recover').checked,maxRetries:Number($('agent-retries').value),maxMenus:Number($('agent-max-menus').value),aiWeb,aiApi,maxAi,confirmedExternal,accountId:$('agent-account').value||null,maxPages:Number($('agent-limit').value),scroll:$('agent-scroll').checked,confirmed:true});
+  void browserAgentPanelAction('start',{seeds,goal:$('agent-goal').value,custom:$('agent-custom').value,menus:$('agent-menus').checked,explore:$('agent-explore').checked,readRoutes:$('agent-read-routes').checked,readTabs:$('agent-read-tabs').checked,collectTabs:$('agent-collect-tabs').checked,autoRecover:$('agent-recover').checked,maxRetries:Number($('agent-retries').value),maxMenus:Number($('agent-max-menus').value),aiWeb,aiApi,maxAi,confirmedExternal,accountId:$('agent-account').value||null,maxPages:Number($('agent-limit').value),handoffOffer:$('agent-handoff-offer').checked,scroll:$('agent-scroll').checked,confirmed:true});
  });
  for(const action of ['pause','resume','stop'])$('agent-'+action).addEventListener('click',()=>void browserAgentPanelAction(action));
+ $('agent-handoff').addEventListener('click',()=>{if(confirm('Pausar o agente e assumir esta página no Chrome?'))void browserAgentPanelAction('handoff',{confirmed:true});});
  $('agent-refresh').addEventListener('click',()=>void renderBrowserAgent());
  const accounts=await call('account.list',{});
  if(accounts?.ok&&Array.isArray(accounts.result))for(const a of accounts.result.filter(a=>a.is_active&&a.verified_by_user)){const option=document.createElement('option');option.value=a.id;option.textContent=(MP_LABEL[a.marketplace]||a.marketplace)+' · '+a.display_name;$('agent-account').append(option);}

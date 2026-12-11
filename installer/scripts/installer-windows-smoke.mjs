@@ -94,7 +94,8 @@ try{
   }
   console.log('INSTALLED_PREMIUM_LAYOUT_EVIDENCE exact HTML, CSS, JS, Lord Profit and prestart assets PASS');
   if(process.env.LORD_COCKPIT_INSTALLED_TEST==='1'){
-    for(const name of ['cockpit-core.svg','cockpit.css','cockpit-voice.css','cockpit-voice.js']){
+    assert.ok(readFileSync(join(root,'local-agent','parallel-agent-worker.cjs')).equals(readFileSync(join('dist','local-agent','parallel-agent-worker.cjs'))),'Installed parallel worker differs from candidate');
+    for(const name of ['cockpit-core.svg','cockpit.css','cockpit-voice.css','cockpit-voice.js','autonomous-voice.js']){
       const response=await fetch(base+'/'+name,{headers:{Connection:'close'},signal:AbortSignal.timeout(5000)});
       assert.equal(response.status,200,'Installed cockpit route '+name);
       assert.ok(Buffer.from(await response.arrayBuffer()).equals(readFileSync(join('packages','local-agent','panel','src',name))),'Installed cockpit asset differs: '+name);
@@ -157,6 +158,28 @@ try{
   assert.equal(ocr.result.engine,'rapidocr-paddle-v5-latin');assert.ok(ocr.result.lineCount>=5);assert.equal(ocr.result.detectorStatus,'OK');
   assert.equal(ocr.result.diagnosis,'TABLE_LAYOUT_CHANGED');
   console.log('INSTALLED_IPC_EVIDENCE capture.vision.local PASS (actual OCR and ONNX through authenticated installed service)');
+  if(process.env.LORD_COCKPIT_INSTALLED_TEST==='1'){
+    const script=resolve('scripts/cockpit-proposal-restart-windows.mjs'), evidence=resolve('cockpit-windows-evidence');
+    run(process.execPath,[script,base,evidence,'create'],{timeout:120000});
+    const before=JSON.parse(readFileSync(join(evidence,'installed-proposal-before.json'),'utf8'));
+    await windowsQuiesce(root);
+    rmSync(join(data,'port.txt'),{force:true});
+    rmSync(join(data,'panel-url.txt'),{force:true});
+    run(join(root,'node.exe'),[join(root,'start-panel.mjs'),'--background']);
+    const reopenedPort=Number(readFileSync(join(data,'port.txt'),'utf8').trim());
+    const reopenedBase='http://127.0.0.1:'+reopenedPort;
+    const health=await fetch(reopenedBase+'/api/health',{headers:{Connection:'close'},signal:AbortSignal.timeout(5000)});
+    assert.equal(health.status,200);assert.equal((await health.json()).version,version);
+    run(process.execPath,[script,reopenedBase,evidence,'recover'],{timeout:120000});
+    const recovered=JSON.parse(readFileSync(join(evidence,'installed-proposal-restart.json'),'utf8'));
+    assert.equal(recovered.id,before.id);assert.equal(recovered.diff,before.diff);assert.equal(recovered.checksum,before.checksum);
+    const checkDb=new DatabaseSync(join(data,'marketplace-intelligence.db'),{readOnly:true});
+    try{
+      const rows=checkDb.prepare('SELECT id,diff_text,status FROM auto_upgrade_proposals WHERE module=?').all('ci-autoupgrade-restart-fixture');
+      assert.equal(rows.length,1);assert.equal(rows[0].id,before.id);assert.equal(rows[0].diff_text,before.diff);assert.equal(rows[0].status,'PROPOSTO');
+    }finally{checkDb.close();}
+    console.log('INSTALLED_PROPOSAL_RESTART_EVIDENCE same ID, diff and SQLite row after real service restart PASS');
+  }
   await windowsQuiesce(root);
   const db=new DatabaseSync(join(data,'marketplace-intelligence.db'));
   db.exec("CREATE TABLE ci_installer_probe (id INTEGER PRIMARY KEY); INSERT INTO ci_installer_probe VALUES(1)");db.close();

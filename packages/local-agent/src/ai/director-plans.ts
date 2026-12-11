@@ -42,11 +42,44 @@ function requirePlan(db:LocalDatabase,actor:Actor,accountId:string,planId:string
  if(!p)throw Error('plano próprio não encontrado nesta loja');
  return p;
 }
+// Read historical receipts independently; corrupted data cannot erase sibling evidence.
+const receiptSchema=z.object({ok:z.literal(true),listingCount:z.literal(1),analyses:z.array(z.object({
+ accountId:id,listingId:id,
+ directorPriority:z.object({rank:z.number().int(),tier:z.enum(['PROTECT_MARGIN','PROTECT_STOCK','COLLECT_EVIDENCE','RECONCILE_FINANCE','REVIEW_RECOMMENDATIONS','NO_ACTION'])}).passthrough().optional(),
+ recommendationRefs:z.array(z.object({id:id}).passthrough()).optional(),
+ contextEvidence:z.object({snapshotId:z.string().nullable()}).passthrough().optional()
+}).passthrough()).length(1)}).passthrough();
+export function scopedReceipt(value:unknown,accountId:string,listingId:string){
+ const checked=receiptSchema.safeParse(value);
+ if(!checked.success||checked.data.analyses[0]!.accountId!==accountId||checked.data.analyses[0]!.listingId!==listingId)return null;
+ return checked.data;
+}
+export function readReceipt(raw:string|null,finished:boolean,accountId:string,listingId:string):{receiptStatus:'MISSING'|'PENDING'|'INVALID'|'AVAILABLE';result?:z.infer<typeof receiptSchema>}{
+ if(raw===null)return {receiptStatus:finished?'MISSING' as const:'PENDING' as const};
+ if(!finished)return {receiptStatus:'INVALID' as const};
+ try{const result=scopedReceipt(JSON.parse(raw),accountId,listingId);return result?{receiptStatus:'AVAILABLE' as const,result}:{receiptStatus:'INVALID' as const};}
+ catch{return {receiptStatus:'INVALID' as const};}
+}
+/** A bounded, scoped diagnosis of the last mission slot. Never rewrites evidence. */
+export function missionReceiptIssues(db:LocalDatabase,missionId:string,slot:string|null,userId:string,accountId:string){
+ if(!slot)return [];
+ const steps=db.rows<{plan_id:string;id:string;listing_id:string;result_json:string|null}>(`SELECT p.id plan_id,s.id,s.listing_id,s.result_json FROM autonomous_missions m JOIN autonomous_mission_batches b ON b.mission_id=m.id JOIN director_plans p ON p.id=b.plan_id AND p.user_id=m.user_id AND p.account_id=m.account_id JOIN director_plan_steps s ON s.plan_id=p.id WHERE m.id=? AND b.slot=? AND m.user_id=? AND m.account_id=? AND s.status='COMPLETED' ORDER BY p.id,s.position`,missionId,slot,userId,accountId);
+ const issues=steps.flatMap(s=>{const state=readReceipt(s.result_json,true,accountId,s.listing_id).receiptStatus;return state==='AVAILABLE'?[]:[{planId:s.plan_id,stepId:s.id,listingId:s.listing_id,origin:'STEP' as const,state}];});
+ const collections=db.rows<{plan_id:string;step_id:string;listing_id:string;result_json:string|null}>(`SELECT p.id plan_id,s.id step_id,s.listing_id,c.result_json FROM autonomous_missions m JOIN autonomous_mission_batches b ON b.mission_id=m.id JOIN director_plans p ON p.id=b.plan_id AND p.user_id=m.user_id AND p.account_id=m.account_id JOIN director_plan_steps s ON s.plan_id=p.id JOIN director_collections c ON c.plan_id=p.id AND c.step_id=s.id AND c.user_id=m.user_id AND c.account_id=m.account_id WHERE m.id=? AND b.slot=? AND m.user_id=? AND m.account_id=? AND c.status='RECONCILED' ORDER BY p.id,s.position`,missionId,slot,userId,accountId);
+ return [...issues,...collections.flatMap(c=>{const state=readReceipt(c.result_json,true,accountId,c.listing_id).receiptStatus;return state==='AVAILABLE'?[]:[{planId:c.plan_id,stepId:c.step_id,listingId:c.listing_id,origin:'COLLECTION' as const,state}];})];
+}
+export function planMissionReceiptIssues(db:LocalDatabase,planId:string,userId:string,accountId:string){
+ const batch=db.row<{mission_id:string;slot:string}>(`SELECT b.mission_id,b.slot FROM autonomous_mission_batches b JOIN autonomous_missions m ON m.id=b.mission_id WHERE b.plan_id=? AND m.user_id=? AND m.account_id=?`,planId,userId,accountId);
+ return batch?missionReceiptIssues(db,batch.mission_id,batch.slot,userId,accountId):[];
+}
 function planView(db:LocalDatabase,p:PlanRow,includeResults=false){
- const steps=db.rows<StepRow>('SELECT * FROM director_plan_steps WHERE plan_id=? ORDER BY position',p.id);
- const priorities=steps.flatMap(step=>{if(!includeResults||!step.result_json)return [];const result=JSON.parse(step.result_json) as {analyses?:Array<{listingId:string;directorPriority?:{rank:number;tier:string}}>};return (result.analyses??[]).filter(a=>a.directorPriority&&Number.isInteger(a.directorPriority.rank)).map(a=>({listingId:a.listingId,stepId:step.id,...a.directorPriority!}));}).sort((a,b)=>a.rank-b.rank||a.listingId.localeCompare(b.listingId));
- const collections=db.rows<{id:string;step_id:string;status:string;reason:string|null;created_at:string;finished_at:string|null;snapshot_id:string|null;result_json:string|null}>('SELECT id,step_id,status,reason,created_at,finished_at,snapshot_id,result_json FROM director_collections WHERE plan_id=? ORDER BY created_at,id',p.id).map(({result_json,...row})=>({...row,...(includeResults&&result_json?{result:JSON.parse(result_json) as unknown}:{})}));
- return {id:p.id,accountId:p.account_id,policyRevision:p.policy_revision,priorities,collections,days:p.days,agents:z.array(z.enum(AGENT_KEYS)).min(1).max(14).parse(JSON.parse(p.agents_json)),status:p.status,automatic:p.automatic===1,nextAt:p.next_at,pauseReason:p.pause_reason,createdAt:p.created_at,updatedAt:p.updated_at,mode:'RECOMMENDATION_ONLY' as const,steps:steps.map(s=>({id:s.id,position:s.position,listingId:s.listing_id,dependsOn:s.depends_on,status:s.status,completedAt:s.completed_at,...(includeResults&&s.result_json?{result:JSON.parse(s.result_json) as unknown}:{})}))};
+ const steps=db.rows<StepRow>('SELECT * FROM director_plan_steps WHERE plan_id=? ORDER BY position',p.id).map(s=>({id:s.id,position:s.position,listingId:s.listing_id,dependsOn:s.depends_on,status:s.status,completedAt:s.completed_at,...(includeResults?readReceipt(s.result_json,s.status==='COMPLETED',p.account_id,s.listing_id):{result:undefined})}));
+ const priorities=steps.flatMap(step=>{if(!('result' in step)||!step.result)return [];return step.result.analyses.flatMap(a=>a.directorPriority?[{...a.directorPriority,listingId:a.listingId,stepId:step.id}]:[]);}).sort((a,b)=>a.rank-b.rank||a.listingId.localeCompare(b.listingId));
+ const collections=db.rows<{id:string;step_id:string;status:string;reason:string|null;created_at:string;finished_at:string|null;snapshot_id:string|null;result_json:string|null}>('SELECT id,step_id,status,reason,created_at,finished_at,snapshot_id,result_json FROM director_collections WHERE plan_id=? AND user_id=? AND account_id=? ORDER BY created_at,id',p.id,p.user_id,p.account_id).map(({result_json,...row})=>{
+  const step=steps.find(s=>s.id===row.step_id);
+  return {...row,...(includeResults?(step?readReceipt(result_json,row.status==='RECONCILED',p.account_id,step.listingId):{receiptStatus:'INVALID' as const,result:undefined}):{result:undefined})};
+ });
+ return {id:p.id,accountId:p.account_id,policyRevision:p.policy_revision,priorities,collections,days:p.days,agents:z.array(z.enum(AGENT_KEYS)).min(1).max(14).parse(JSON.parse(p.agents_json)),status:p.status,automatic:p.automatic===1,nextAt:p.next_at,pauseReason:p.pause_reason,createdAt:p.created_at,updatedAt:p.updated_at,mode:'RECOMMENDATION_ONLY' as const,steps};
 }
 export function listDirectorPlans(db:LocalDatabase,actor:Actor,accountId:string){
  scope(db,actor,accountId);
@@ -89,6 +122,9 @@ export function executeDirectorStep(db:LocalDatabase,actor:Actor,i:z.infer<typeo
   if(!step)throw Error('etapa não pertence ao plano');
   if(step.status==='COMPLETED')return {replayed:true,plan:planView(db,p,true)};
   if(p.status!=='PENDING')throw Error('plano encerrado');
+  if(planMissionReceiptIssues(db,p.id,actor.userId,i.accountId).length)throw Error('recibo de missão indisponível; revisão necessária');
+  if(db.row(`SELECT 1 FROM autonomous_mission_batches b JOIN autonomous_missions m ON m.id=b.mission_id WHERE b.plan_id=? AND (m.enabled=0 OR m.pause_reason IS NOT NULL OR m.user_id<>? OR m.account_id<>?)`,p.id,actor.userId,i.accountId))throw Error('missão suspensa ou fora do escopo');
+  if(db.row(`SELECT 1 FROM autonomous_mission_batches b JOIN autonomous_mission_batches sibling ON sibling.mission_id=b.mission_id AND sibling.slot=b.slot JOIN director_plans q ON q.id=sibling.plan_id WHERE b.plan_id=? AND (q.pause_reason IS NOT NULL OR q.status='CANCELLED' OR EXISTS(SELECT 1 FROM director_collections c WHERE c.plan_id=q.id AND c.status='REVIEW'))`,p.id))throw Error('lote da missão requer revisão; não executar etapa isolada');
   const cfg=readDirectorPolicy(db,actor.userId,i.accountId);
   if(!cfg.policy.enabled||cfg.revision!==p.policy_revision)throw Error('política revisada; crie um plano novo');
   if(actor.technicalExecutor&&(p.automatic!==1||!cfg.policy.automatic||p.pause_reason!==null||!p.next_at||p.next_at>stamp()))throw Error('etapa automática indisponível');
@@ -96,7 +132,7 @@ export function executeDirectorStep(db:LocalDatabase,actor:Actor,i:z.infer<typeo
   if(!db.row("SELECT id FROM listings WHERE id=? AND account_id=? AND status<>'CLOSED'",step.listing_id,i.accountId))throw Error('anúncio indisponível');
   const agents=agentsSchema.parse(JSON.parse(p.agents_json));
   const result=execute({accountId:i.accountId,listingId:step.listing_id,days:p.days,agents});
-  if(!result||typeof result!=='object'||result instanceof Promise||!('ok' in result)||result.ok!==true||!('listingCount' in result)||result.listingCount!==1)throw Error('análise local não confirmada');
+  if(!scopedReceipt(result,i.accountId,step.listing_id))throw Error('análise local não confirmada ou fora do escopo');
   const at=stamp();
   db.db.prepare("UPDATE director_plan_steps SET status='COMPLETED',result_json=?,completed_at=? WHERE id=? AND status='PENDING'").run(JSON.stringify(result),at,step.id);
   const pending=db.row<{n:number}>("SELECT COUNT(*) n FROM director_plan_steps WHERE plan_id=? AND status='PENDING'",p.id)?.n??0;
@@ -123,6 +159,8 @@ export function directorDue(db:LocalDatabase,now=stamp()){
  return db.rows<DirectorDue>(`SELECT p.id,p.user_id,p.account_id,s.id step_id
  FROM director_plans p JOIN director_plan_steps s ON s.plan_id=p.id
  WHERE p.status='PENDING' AND p.automatic=1 AND p.pause_reason IS NULL AND p.next_at<=?
+ AND NOT EXISTS(SELECT 1 FROM autonomous_mission_batches b JOIN autonomous_missions m ON m.id=b.mission_id WHERE b.plan_id=p.id AND (m.enabled=0 OR m.pause_reason IS NOT NULL OR m.user_id<>p.user_id OR m.account_id<>p.account_id))
+ AND NOT EXISTS(SELECT 1 FROM autonomous_mission_batches b JOIN autonomous_mission_batches sibling ON sibling.mission_id=b.mission_id AND sibling.slot=b.slot JOIN director_plans q ON q.id=sibling.plan_id WHERE b.plan_id=p.id AND (q.pause_reason IS NOT NULL OR q.status='CANCELLED' OR EXISTS(SELECT 1 FROM director_collections c WHERE c.plan_id=q.id AND c.status='REVIEW')))
  AND s.status='PENDING' AND (s.depends_on IS NULL OR EXISTS(SELECT 1 FROM director_plan_steps q WHERE q.id=s.depends_on AND q.plan_id=p.id AND q.status='COMPLETED'))
  ORDER BY p.next_at,p.id,s.position LIMIT 2`,now);
 }

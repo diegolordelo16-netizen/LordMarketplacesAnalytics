@@ -3,10 +3,18 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import {parseQwenAnswer,qwenGeometry,runLocalQwen,fetchVerifiedFile} from '../src/ai/local-qwen';
+import {parseQwenAnswer,qwenGeometry,runLocalQwen,fetchVerifiedFile,qwenProcessExitError} from '../src/ai/local-qwen';
 import type {LocalOcrResult} from '../src/ai/local-ocr';
 const fixture:LocalOcrResult={engine:'rapidocr-paddle-v5-latin',width:640,height:360,elapsedMs:10,detectorStatus:'OK',lines:[{text:'CPF 123.456.789-00 senha secreta',confidence:1,box:[[0,0],[.2,0],[.2,.1],[0,.1]]}],regions:[{box:[.1,.1,.8,.2],confidence:.9,textMatches:1},{box:[.1,.3,.8,.4],confidence:.9,textMatches:1},{box:[.1,.5,.8,.6],confidence:.9,textMatches:1}]};
 describe('optional local Qwen vision',()=>{
+ it('keeps the failing process exit code or signal and the bounded diagnostic tail',()=>{
+  expect(qwenProcessExitError(0,null,'warnings')).toBeUndefined();
+  expect(qwenProcessExitError(1,null,'png decode failed')?.message).toBe('Qwen inference exit 1: png decode failed');
+  expect(qwenProcessExitError(null,'SIGTERM','')?.message).toBe('Qwen inference signal SIGTERM');
+  expect(qwenProcessExitError(null,null,'')?.message).toBe('Qwen inference missing exit status');
+  expect(qwenProcessExitError(1,null,'old '+'x'.repeat(2100)+' final')?.message).toMatch(/^Qwen inference exit 1: x+ final$/);
+ });
+
  it('streams verified bytes and never promotes corrupt or revoked downloads',async()=>{
   const dir=await mkdtemp(join(tmpdir(),'qwen-stream-test-'));
   const bytes='fixture-only',sha=createHash('sha256').update(bytes).digest('hex');

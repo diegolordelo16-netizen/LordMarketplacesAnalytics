@@ -134,6 +134,13 @@ export async function downloadQwenModels(dataDir:string,allowed:()=>boolean){
  }catch(e){const reason=e instanceof Error?e.message:'unknown';const code=(e as NodeJS.ErrnoException)?.code;download={...download,state:'FAILED',error:typeof code==='string'&&/^[A-Z0-9_]+$/.test(code)?code:/^(HTTP_\d+|RUNTIME_[A-Z0-9_]+|download revogado|download recusado|integridade ou autorização inválida|runtime extraction failed|runtime timeout|arquivo excedeu limite|fetch failed|redirect inválido)$/.test(reason)?reason:'PROVISION_FAILED'};}
  return download;
 }
+// Report the child failure once so the benchmark retains the actionable exit reason.
+export function qwenProcessExitError(code:number|null,signal:NodeJS.Signals|null,stderr:string):Error|undefined{
+ if(code===0&&signal===null)return undefined;
+ const reason=signal?'signal '+signal:code===null?'missing exit status':'exit '+code;
+ const tail=stderr.slice(-2000).trim();
+ return Error('Qwen inference '+reason+(tail?': '+tail:''));
+}
 let busy=false;
 export async function runLocalQwen(input:LocalOcrResult,dataDir?:string,diagnostic?:(reason:string)=>void):Promise<Answer|null>{
  if(!qwenSupported()||busy||!dataDir||download.state==='DOWNLOADING')return null;
@@ -160,7 +167,7 @@ export async function runLocalQwen(input:LocalOcrResult,dataDir?:string,diagnost
    child.stdout.on('data',(chunk:Buffer)=>{out+=chunk.toString('utf8');if(out.length>16384)finish(Error('output limit'));});
    child.stderr.on('data',(chunk:Buffer)=>{if(diagnostic)stderr=(stderr+chunk.toString('utf8')).slice(-2000);});
    child.on('error',()=>finish(Error('unavailable')));
-   child.on('close',code=>{if(code!==0)diagnostic?.('exit '+code+': '+stderr);finish(code===0?undefined:Error('inference failed'));});
+   child.on('close',(code,signal)=>finish(qwenProcessExitError(code,signal,stderr)));
   });
   const answer=parseQwenAnswer(raw,layout.length);if(!answer)diagnostic?.('invalid output: '+raw.slice(0,500));return answer;
  }catch(e){diagnostic?.(e instanceof Error?e.message:'unknown failure');return null;}finally{if(dir)await rm(dir,{recursive:true,force:true}).catch(()=>{});busy=false;}

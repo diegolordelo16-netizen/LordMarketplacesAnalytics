@@ -60,6 +60,7 @@ Name: "autostart"; Description: "Iniciar o serviço local ao entrar no Windows";
 Source: "{#SourceRoot}\tools\node.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; Serviço local
 Source: "{#SourceRoot}\dist\local-agent\main.js"; DestDir: "{app}\local-agent"; Flags: ignoreversion
+Source: "{#SourceRoot}\dist\local-agent\parallel-agent-worker.cjs"; DestDir: "{app}\local-agent"; Flags: ignoreversion
 Source: "{#SourceRoot}\dist\local-agent\vision\lord-ocr\*"; DestDir: "{app}\local-agent\vision\lord-ocr"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 Source: "{#SourceRoot}\dist\local-agent\package.json"; DestDir: "{app}\local-agent"; Flags: ignoreversion
 Source: "{#SourceRoot}\dist\local-agent\openseo-mcp.mjs"; DestDir: "{app}\local-agent"; Flags: ignoreversion

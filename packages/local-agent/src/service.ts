@@ -1,3 +1,8 @@
+import {rankMissionReview} from './ai/autonomous-review';
+import {missionAdvisorGate} from './ai/autonomous-model-budget';
+import {runParallelSpecialists,RecoverableWorkerFailure,type WorkerFailureReason} from './ai/parallel-specialists';
+import {autonomousStatus,autonomousUpdate,autonomousUpdateSchema,dueAutonomousMissions,dispatchAutonomousMission,pauseAutonomousMission,missionBrowserRequested,missionDecisionContext} from './ai/autonomous-store';
+import {recordMissionAlert} from './ai/autonomous-insights';
 import { captureIdentity } from './capture/receipt';
 import {directorScopeSchema,directorSetSchema,directorCreateSchema,directorPlanSchema,directorStepSchema,getDirectorPolicy,readDirectorPolicy,setDirectorPolicy,createDirectorPlan,listDirectorPlans,getDirectorPlan,executeDirectorStep,cancelDirectorPlan,directorDue,pauseDirectorDue} from './ai/director-plans';
 /**
@@ -55,13 +60,13 @@ import { CompetitorService } from './competitive/competitor-service';
 import { MercadoLivreVariations, legacyVariationOption, legacyStockOption, upOfferOption } from './adapters/mercado-livre-variations';
 import { IMPLEMENTED_ADAPTERS, PLANNED_ADAPTERS } from './adapters';
 import { evaluateGuard, type GuardContext } from './guard/automation-guard';
-import { AGENT_KEYS, runAgents, synthesize, type AgentContext, type AgentKey } from './ai/agents';
+import { AGENT_KEYS, runAgents, synthesize, type AgentContext, type AgentKey, type AgentRecommendation } from './ai/agents';
 import { listingSeoEvidence } from './ai/agent-evidence';
 import { revenueDrivers } from './growth/revenue-drivers';
 import { growthOpportunity } from './growth/growth-opportunity';
 import { financialOpportunity } from './growth/financial-opportunity';
 import {directorPriority} from './ai/director-priority';
-import {directorObservationSchema,compareDirectorObservations} from './ai/director-learning';
+import {directorObservationSchema,compareDirectorObservations,observedWindow} from './ai/director-learning';
 import {crossCheckDirectorCapture,readDirectorReader,saveDirectorReader,invalidateDirectorReader} from './ai/director-evidence';
 import {collectionById,collectionAllowed,queueCollection,claimCollection,reviewCollection,captureKeyFor,collectionAnalysisInput,reconcileCollection,collectionFinishSchema,type CollectionRow} from './ai/director-collections';
 import { adsPolicySchema,adsPolicyKey,readAdsPolicy,hourlyBucketsSchema,hourlyStudy,adsIntelligence } from './growth/ads-intelligence';
@@ -119,6 +124,7 @@ function parseJsonObject(value: string | null | undefined): Record<string, unkno
 
 export interface ServiceDeps {
   dataDir?: string;
+  parallelWorkerPath?: string;
   db: LocalDatabase;
   secrets: SecretStore;
   tasks: TaskScheduler;
@@ -148,6 +154,8 @@ const METHOD_PERMISSION: Record<string, Permission> = {
   'director.collection.claim': 'execute_task',
   'director.collection.receipt': 'execute_task',
   'director.collection.finish': 'execute_task',
+  'autonomous.status': 'view_reports',
+  'autonomous.update': 'use_gemini_workspace',
   'director.policy.get': 'view_reports',
   'director.policy.set': 'use_gemini_workspace',
   'director.plan.create': 'use_gemini_workspace',
@@ -578,6 +586,7 @@ export class LocalService {
   private readonly competitors: CompetitorService;
 
   private scheduledWorkRunning = false;
+  private parallelDirectorStep?: (payload:unknown,auth:AuthContext)=>Promise<unknown>;
   private readonly connectorBusy = new Set<string>();
   private readonly externalSeo:ExternalSeoWorkspace;
 
@@ -876,6 +885,20 @@ export class LocalService {
         syncs += 1;
       }
       if(!this.readEmergency().paused){
+        for(const mission of dueAutonomousMissions(db)){
+          if(this.readEmergency().paused)break;
+          try{
+            const owner=db.row<{role:AccessRole}>('SELECT role FROM users WHERE id=? AND is_active=1',mission.user_id);
+            if(!owner||!scheduleOwnerAllowed(mission.user_id,'use_gemini_workspace')){
+              pauseAutonomousMission(db,mission.id,'OWNER_REVOKED');continue;
+            }
+            if(missionBrowserRequested(db,mission.id)&&!scheduleOwnerAllowed(mission.user_id,'execute_task')){pauseAutonomousMission(db,mission.id,'OWNER_REVOKED');continue;}
+            dispatchAutonomousMission(db,{userId:mission.user_id,role:owner.role,technicalExecutor:'local_scheduler',correlationId:randomUUID()},mission.account_id,mission.id);
+          }catch{
+            try{pauseAutonomousMission(db,mission.id,'POLICY_OR_DISPATCH_FAILED');}catch{errors.push('Jarvis: pausa sem confirmação de auditoria');}
+            errors.push('Jarvis: missão suspensa; revise a política e os anúncios');
+          }
+        }
         for(const due of directorDue(db)){
           if(this.readEmergency().paused)break;
           try{
@@ -885,7 +908,10 @@ export class LocalService {
             }
             const handler=this.handlers.get('director.plan.step');
             if(!handler)throw Error('executor Director indisponível');
-            const result=handler({accountId:due.account_id,planId:due.id,stepId:due.step_id,confirmed:true},{userId:due.user_id,role:owner.role,technicalExecutor:'local_scheduler',correlationId:randomUUID()});
+            const input={accountId:due.account_id,planId:due.id,stepId:due.step_id,confirmed:true};
+            const actor:AuthContext={userId:due.user_id,role:owner.role,technicalExecutor:'local_scheduler',correlationId:randomUUID()};
+            const mission=!!db.row('SELECT 1 FROM autonomous_mission_batches WHERE plan_id=?',due.id);
+            const result=mission&&this.parallelDirectorStep?await this.parallelDirectorStep(input,actor):handler(input,actor);
             if(!result||result instanceof Promise)throw Error('executor local inválido');
           }catch{
             try{pauseDirectorDue(db,due,'LOCAL_STEP_FAILED');}catch{errors.push('Director: pausa sem confirmação de auditoria');}
@@ -1948,13 +1974,14 @@ export class LocalService {
       const summary=classifyLocalOcr(recognized);
       // Director consultation is never a recovery diagnosis, navigation command, or capture receipt.
       const qwenPackage=qwenStatus(this.deps.dataDir);
-      const advisor=i.director?await consultDirectorQwen({ocr:recognized,pageKind:i.pageKind,enabled:visionPolicy(i.accountId).localQwen===true,available:qwenPackage.supported&&qwenPackage.runtime&&qwenPackage.filesPresent,allowed,reserve:()=>db.transaction(()=>{
-        if(!allowed()||db.row("SELECT 1 FROM audit_log WHERE action='DIRECTOR_QWEN_ATTEMPT' AND entity_id=?",i.director!.jobId))return false;
-        this.audit(auth,'DIRECTOR_QWEN_ATTEMPT','director_collection',i.director!.jobId,'STARTED',undefined,{accountId:i.accountId,layoutHash:i.layoutHash,advisoryOnly:true});
+      const historyGate=()=>i.director?missionAdvisorGate(db,i.director.jobId,auth.userId,i.accountId,i.layoutHash,i.expectedRevision):'ELIGIBLE' as const;
+      const advisor=i.director?await consultDirectorQwen({ocr:recognized,pageKind:i.pageKind,enabled:visionPolicy(i.accountId).localQwen===true,available:qwenPackage.supported&&qwenPackage.runtime&&qwenPackage.filesPresent,allowed,historyGate,reserve:()=>db.transaction(()=>{
+        if(!allowed()||historyGate()!=='ELIGIBLE'||db.row("SELECT 1 FROM audit_log WHERE action='DIRECTOR_QWEN_ATTEMPT' AND entity_id=?",i.director!.jobId))return false;
+        this.audit(auth,'DIRECTOR_QWEN_ATTEMPT','director_collection',i.director!.jobId,'STARTED',undefined,{accountId:i.accountId,layoutHash:i.layoutHash,visualRevision:i.expectedRevision,advisoryOnly:true});
         return true;
       }),infer:runLocalQwen,dataDir:this.deps.dataDir}):null;
       if(!allowed())throw Error('autorização revogada durante consulta local');
-      if(advisor)this.audit(auth,'DIRECTOR_QWEN_ADVICE','director_collection',i.director!.jobId,'OK',undefined,{accountId:i.accountId,layoutHash:i.layoutHash,...advisor});
+      if(advisor)this.audit(auth,'DIRECTOR_QWEN_ADVICE','director_collection',i.director!.jobId,'OK',undefined,{accountId:i.accountId,layoutHash:i.layoutHash,visualRevision:i.expectedRevision,...advisor});
       // Raw images/text are not persisted or sent externally. Only a bounded provisional hint.
       if(summary.candidate&&i.pageKind==='seller_listings'){
         if(localHints.size>=64){const oldest=localHints.keys().next().value;if(oldest!==undefined)localHints.delete(oldest);}
@@ -5075,20 +5102,6 @@ export class LocalService {
     });
 
     // Explicit, closed source windows only. Never assume a capture date describes the sales window.
-    const observedWindow=(evidence:Record<string,unknown>)=>{
-      if(typeof evidence.filtersAndPeriod!=='string'||evidence.coverageWarnings)return null;
-      const entries=evidence.filtersAndPeriod.split('|').map(x=>x.split('='));
-      if(entries.some(x=>x.length!==2)||new Set(entries.map(x=>x[0])).size!==entries.length)return null;
-      const starts=entries.filter(([k])=>/^(start_date|date_from|data inicial|start date)$/.test(k??''));
-      const ends=entries.filter(([k])=>/^(end_date|date_to|data final|end date)$/.test(k??''));
-      const from=starts[0]?.[1],to=ends[0]?.[1];
-      const valid=(v:string|undefined)=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
-      if(starts.length!==1||ends.length!==1||!valid(from)||!valid(to)||!from||!to||from>to||to+'T23:59:59.999Z'>=nowIso())return null;
-      const days=Math.round((Date.parse(to)-Date.parse(from))/86400000)+1;
-      if(days<1||days>366)return null;
-      const filters=JSON.stringify(entries.filter(([k])=>!/^(start_date|date_from|data inicial|start date|end_date|date_to|data final|end date)$/.test(k??'')).sort((a,b)=>(a[0]??'').localeCompare(b[0]??'')));
-      return {from,to,days,filters};
-    };
     const knownNumber=(o:Record<string,unknown>,key:string)=>typeof o[key]==='number'&&Number.isFinite(o[key])&&(o[key] as number)>=0?o[key] as number:null;
     const operationAccount=(id:string)=>{
       const account=db.row<{id:string;marketplace:string}>('SELECT id,marketplace FROM accounts WHERE id=? AND is_active=1 AND verified_by_user=1',id);
@@ -6343,7 +6356,9 @@ export class LocalService {
     });
 
     // ------------------------------------------------------------ agentes
-    const runObservedAnalysis=(payload:unknown,auth:AuthContext|null,forDirector=false)=>db.transaction(() => {
+    type ParallelContext={context:AgentContext;agents:AgentKey[];fingerprint:string};
+    type ParallelPrepared={clock:string;recovery?:WorkerFailureReason;capture?:(value:ParallelContext)=>never;result?:{fingerprint:string;recommendations:AgentRecommendation[];threadIds:number[]}};
+    const runObservedAnalysis=(payload:unknown,auth:AuthContext|null,forDirector=false,parallel?:ParallelPrepared,missionContext?:ReturnType<typeof missionDecisionContext>)=>db.transaction(() => {
       const i = z.object({ mode: z.enum(['RAPIDA','PADRAO','FORENSE','360']), accountId: z.string().optional(), listingId: z.string().optional(), catalogProductId: z.string().optional(), days: z.number().int().min(1).max(365).default(30),agents:z.array(z.enum(AGENT_KEYS)).min(1).max(14).optional(),offset:z.number().int().min(0).max(1000000).default(0),limit:z.number().int().min(1).max(300).optional() }).refine((value) => !(value.listingId && value.catalogProductId), 'selecione anúncio ou produto, não ambos').parse(payload);
       if(i.accountId&&!db.row('SELECT id FROM accounts WHERE id=? AND is_active=1',i.accountId))throw Error('conta ativa não encontrada');
       const selected: AgentKey[] = i.agents?[...new Set(i.agents)]:i.mode === 'RAPIDA' ? ['finance','inventory','ads','conversion_cro'] : i.mode === 'PADRAO' ? ['seo_demand','ads','competition','conversion_cro','finance','inventory','content_postpurchase','pricing_offer'] : [...AGENT_KEYS];
@@ -6371,7 +6386,7 @@ export class LocalService {
         const window=snapshot&&snapshot.source_class==='A_PRIMARY_UI'?observedWindow(parseJsonObject(snapshot.evidence_json)):null;
         const verified=!!window&&window.days===i.days&&!!snapshot&&Date.parse(snapshot.captured_at)<=Date.now()&&Date.now()-Date.parse(snapshot.captured_at)<=Math.max(7,i.days)*86400000;
         const k=verified?capture.kpisForListing(listing.id,i.days):null,p=k?.pillars;
-        const end=verified&&window?window.to+'T23:59:59.999Z':nowIso();
+        const end=verified&&window?window.to+'T23:59:59.999Z':parallel?.clock??nowIso();
         const start=verified&&window?window.from+'T00:00:00.000Z':new Date(Date.parse(end)-i.days*86400000).toISOString();
         const records=verified?db.rows<Record<string,unknown>>('SELECT * FROM realized_profit_snapshots WHERE account_id=? AND listing_id=? AND period_start=? AND period_end=?',listing.account_id,listing.id,start,end):[];
         const profit=records[0],validProfit=records.length===1&&!!profit&&profitFields.every(key=>knownNumber(profit,key)!==null)&&parseJsonObject(String(profit.evidence_json??'')).costFieldsConfirmed===true;
@@ -6387,11 +6402,14 @@ export class LocalService {
         };
         const scope=resolveOperationScope(listing.account_id,listing.id);
         const available=selected.filter(key=>!effectiveScope(operationalRules,{...scope,agentKey:key}).rule.denied.includes('AGENT'));
+        const fingerprint=parallel?createHash('sha256').update(JSON.stringify([ctx,available,snapshot,records])).digest('hex'):null;
+        if(parallel?.capture)parallel.capture({context:ctx,agents:available,fingerprint:fingerprint!});
+        if(parallel?.result&&parallel.result.fingerprint!==fingerprint)throw Error('contexto mudou durante análise paralela; revise o plano');
         const runIds = new Map<AgentKey,string>();
         for(const key of available){const runId=randomUUID();reserveOperation(auth,{...scope,agentKey:key},'AGENT',0,runId,operationalRules);runIds.set(key,runId);}
-        const recs = runAgents(available, ctx);
+        const recs = parallel?.result?structuredClone(parallel.result.recommendations):runAgents(available, ctx);
         let cachedLearning=learningCache.get(listing.account_id);
-        if(!cachedLearning){const report=observedLearning(db,listing.account_id,readLearningPolicy(db,listing.account_id).policy,new Date(),forDirector);cachedLearning={report,observed:new Map(report.groups.map(g=>[g.key,g]))};learningCache.set(listing.account_id,cachedLearning);}
+        if(!cachedLearning){const report=observedLearning(db,listing.account_id,readLearningPolicy(db,listing.account_id).policy,new Date(),forDirector,missionContext?auth?.userId:undefined);cachedLearning={report,observed:new Map(report.groups.map(g=>[g.key,g]))};learningCache.set(listing.account_id,cachedLearning);}
         const {report:learning,observed}=cachedLearning;
         const recommendationRefs:Array<{id:string;agentKey:AgentKey;action:string}>=[];
         for(const rec of recs){
@@ -6406,6 +6424,8 @@ export class LocalService {
           if(!forDirector&&learned&&learned.uses>=3&&learned.success_rate!==null&&learned.success_rate>=0.75){rec.evidence.push({label:'Playbook observacional desta loja',value:JSON.stringify({id:learned.id,attempts:learned.uses,successRate:learned.success_rate}),sourceClass:'F_USER_INPUT'});rec.facts.push('Há resultados registrados para a mesma estratégia nesta loja; isso não demonstra causalidade nem autoriza execução automática.');}
 if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...e,sourceClass:String(profit!.source_class??'F_USER_INPUT')}));}rec.impactRange=null;}
         const summary = synthesize(recs, ctx);
+        if(missionContext){summary.recommendations=rankMissionReview(summary.recommendations,missionContext.focus,r=>observed.get(learningActionKey(r.agentKey,r.actionProposed))?.status);summary.notes.push('Fila de revisão ordenada por proteção financeira, histórico, confiança e foco confirmado. Não altera a autorização ou ação final.');}
+        if(missionContext?.requiresConstraintReview){summary.finalAction=null;summary.notes.push('Existe restrição pessoal registrada; revisão humana necessária. O texto não é executado como instrução.');}
         if(learning.status==='LIMIT_EXCEEDED')summary.notes.push('Aprendizado observacional não aplicado: excesso de registros na janela; reduza o período.');
         if(summary.finalAction&&observed.get(learningActionKey(summary.finalAction.agentKey,summary.finalAction.actionProposed))?.status==='CAUTION'){summary.finalAction=null;summary.notes.push('Ação final suspensa para revisão humana por histórico observacional desfavorável.');}
         for (const key of available) {
@@ -6428,9 +6448,9 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
           const routes=experiences(listing.account_id,auth.userId).filter(m=>m.accountId===listing.account_id&&m.goal===goal);
           const visual=visionPolicy(listing.account_id),ai=effectiveAiLimits(db,listing.account_id);
           const canNavigate=this.permitted(auth,'execute_task')&&!this.readEmergency().paused;
-          directorRouting={goal,requiresEvidence:priority.tier==='COLLECT_EVIDENCE'||priority.tier==='RECONCILE_FINANCE',verifiedRouteCount:routes.length,latestReceiptAt:routes.map(r=>r.receiptAt).sort().at(-1)??null,dom:canNavigate?'EXISTING_BROWSER_AGENT':'NOT_AUTHORIZED',ocr:canNavigate&&visual.enabled&&localOcrAvailable()?'AVAILABLE':'UNAVAILABLE_OR_DISABLED',onnx:canNavigate&&visual.enabled&&localOmniAvailable()?'AVAILABLE':'UNAVAILABLE_OR_DISABLED',geminiWeb:canNavigate&&visual.enabled&&visual.automatic&&ai.enabled?'POLICY_PERMITS':'DISABLED',apiFallback:canNavigate&&visual.enabled&&visual.apiFallback&&ai.enabled&&gemini.hasKey()?'POLICY_PERMITS':'DISABLED_OR_NO_KEY',next:'AUTHORIZED_EXTENSION_HANDOFF',externalCallsMade:0,learning:{status:learning.status,causalProof:false,appliedGroups:recs.filter(r=>observed.get(learningActionKey(r.agentKey,r.actionProposed))?.status==='CAUTION').length}};
+          directorRouting={goal,requiresEvidence:priority.tier==='COLLECT_EVIDENCE'||priority.tier==='RECONCILE_FINANCE',verifiedRouteCount:routes.length,latestReceiptAt:routes.map(r=>r.receiptAt).sort().at(-1)??null,dom:canNavigate?'EXISTING_BROWSER_AGENT':'NOT_AUTHORIZED',ocr:canNavigate&&visual.enabled&&localOcrAvailable()?'AVAILABLE':'UNAVAILABLE_OR_DISABLED',onnx:canNavigate&&visual.enabled&&localOmniAvailable()?'AVAILABLE':'UNAVAILABLE_OR_DISABLED',geminiWeb:!missionContext&&canNavigate&&visual.enabled&&visual.automatic&&ai.enabled?'POLICY_PERMITS':'DISABLED',apiFallback:!missionContext&&canNavigate&&visual.enabled&&visual.apiFallback&&ai.enabled&&gemini.hasKey()?'POLICY_PERMITS':'DISABLED_OR_NO_KEY',next:'AUTHORIZED_EXTENSION_HANDOFF',externalCallsMade:0,learning:{status:learning.status,causalProof:false,appliedGroups:recs.filter(r=>observed.get(learningActionKey(r.agentKey,r.actionProposed))?.status==='CAUTION').length}};
         }
-        return { listingId:listing.id,accountId:listing.account_id,marketplace:listing.marketplace,missingData:missing,recommendationCount:recs.length,recommendations:recs,disabledAgents:selected.filter(key=>!available.includes(key)),director:summary,...(forDirector?{directorPriority:priority,directorRouting,recommendationRefs}:{}),contextEvidence:{snapshotId:verified?snapshot?.id??null:null,capturedAt:snapshot?.captured_at??null,windowVerified:verified,period:{start,end},realizedProfitId:validProfit?profit?.id??null:null,marginPct:margin,returnReasonGroups:reasons.length,externalSeo} };
+        return { listingId:listing.id,accountId:listing.account_id,marketplace:listing.marketplace,missingData:missing,recommendationCount:recs.length,recommendations:recs,disabledAgents:selected.filter(key=>!available.includes(key)),director:summary,...(forDirector?{directorPriority:priority,directorRouting,recommendationRefs,...(missionContext?{missionContext}:{}),...(parallel?.result?{parallelExecution:{threadIds:parallel.result.threadIds,mode:'LOCAL_WORKERS',externalCallsMade:0}}:parallel?.recovery?{parallelExecution:{threadIds:[],mode:'LOCAL_SEQUENTIAL_RECOVERY',reason:parallel.recovery,externalCallsMade:0}}:{})}:{}),contextEvidence:{snapshotId:verified?snapshot?.id??null:null,capturedAt:snapshot?.captured_at??null,windowVerified:verified,period:{start,end},realizedProfitId:validProfit?profit?.id??null:null,marginPct:margin,returnReasonGroups:reasons.length,externalSeo} };
       });
       this.audit(auth, 'ANALYSIS_RUN', 'analysis', null, 'OK', `${i.mode}: ${analyses.length} anúncios`);
       return { ok: true, mode: i.mode, scope: i.catalogProductId ? 'catalog_product' : i.listingId ? 'listing' : i.accountId ? 'account' : 'all_accounts', catalogProductId: i.catalogProductId ?? null, agents: selected, listingCount: analyses.length, totalMatched: listingRows.length, truncated, limit: requestedLimit,offset,nextOffset:truncated?offset+targets.length:null,analyses };
@@ -6441,12 +6461,25 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
       if(!auth||auth.technicalExecutor)throw Error('sessão de usuário necessária');
       return auth;
     };
+    // Same trusted route selection for initial dispatch and explicitly authorized recovery.
+    const verifiedListingRoute=(accountId:string,userId:string)=>experiences(accountId,userId).filter(m=>m.goal==='LISTINGS'&&m.accountId===accountId).sort((a,b)=>b.lastAt-a.lastAt).find(m=>{try{const u=new URL(m.url);navigationAccount({accountId,origin:u.origin});return u.protocol==='https:'&&!u.username&&!u.password&&!!db.row('SELECT 1 FROM navigation_memory WHERE account_id=? AND origin=? AND route=? AND page_kind=?',accountId,u.origin,u.pathname,'seller_listings');}catch{return false;}});
+    this.register('autonomous.status',(payload,auth)=>autonomousStatus(db,directorActor(auth),directorScopeSchema.parse(payload).accountId));
+    this.register('autonomous.update',(payload,auth)=>{
+      const actor=directorActor(auth),i=autonomousUpdateSchema.parse(payload);
+      if(i.action==='CREATE'&&this.readEmergency().paused)throw Error('parada de emergência ativa');
+      if(i.action==='CREATE'&&i.mission.browserRead&&!this.permitted(actor,'execute_task'))throw Error('permissão de navegação necessária');
+      if(i.action==='RECOVER_BROWSER'){
+        if(this.readEmergency().paused||!this.permitted(actor,'execute_task')||!this.permitted(actor,'use_gemini_workspace'))throw Error('recuperação suspensa ou não autorizada');
+        return autonomousUpdate(db,actor,i,verifiedListingRoute(i.accountId,actor.userId));
+      }
+      return autonomousUpdate(db,actor,i);
+    });
     this.register('director.policy.get',(payload,auth)=>getDirectorPolicy(db,directorActor(auth),directorScopeSchema.parse(payload).accountId));
     this.register('director.policy.set',(payload,auth)=>{const actor=directorActor(auth),i=directorSetSchema.parse(payload);if(i.policy.officialApiEvidence&&!this.permitted(actor,'manage_connectors'))throw Error('permissão de conectores necessária para leitura oficial');return setDirectorPolicy(db,actor,i);});
     this.register('director.plan.create',(payload,auth)=>createDirectorPlan(db,directorActor(auth),directorCreateSchema.parse(payload)));
     this.register('director.plan.list',(payload,auth)=>listDirectorPlans(db,directorActor(auth),directorScopeSchema.parse(payload).accountId));
     this.register('director.plan.get',(payload,auth)=>getDirectorPlan(db,directorActor(auth),directorPlanSchema.parse(payload)));
-    this.register('director.plan.step',(payload,auth)=>{
+    const runDirectorStep=(payload:unknown,auth:AuthContext|null,parallel?:ParallelPrepared)=>{
       const actor=auth?.technicalExecutor==='local_scheduler'?auth:directorActor(auth);
       const input=directorStepSchema.parse(payload);
       return db.transaction(()=>{
@@ -6454,19 +6487,57 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
         if(this.readEmergency().paused||!this.permitted(actor,'use_gemini_workspace'))throw Error('execução suspensa ou revogada');
         const records=scopeRecords(db),scope=resolveOperationScope(request.accountId,request.listingId);
         if(request.agents.some(agentKey=>effectiveScope(records,{...scope,agentKey}).rule.denied.includes('AGENT')))throw Error('especialista bloqueado pela política vigente');
-        return runObservedAnalysis({mode:'360',...request},actor,true);
+        return runObservedAnalysis({mode:'360',...request},actor,true,parallel,missionDecisionContext(db,actor,request.accountId,input.planId));
       });
       if(!executed.replayed&&this.permitted(actor,'execute_task')){
         const step=executed.plan.steps.find(x=>x.id===input.stepId);
         const result=step?.result as {analyses?:Array<{directorPriority?:{tier:string}}> }|undefined;
         if(result?.analyses?.[0]?.directorPriority?.tier==='COLLECT_EVIDENCE'){
-          const route=experiences(input.accountId,actor.userId).filter(m=>m.goal==='LISTINGS'&&m.accountId===input.accountId).sort((a,b)=>b.lastAt-a.lastAt).find(m=>{try{const u=new URL(m.url);navigationAccount({accountId:input.accountId,origin:u.origin});return u.protocol==='https:'&&!u.username&&!u.password&&!!db.row('SELECT 1 FROM navigation_memory WHERE account_id=? AND origin=? AND route=? AND page_kind=?',input.accountId,u.origin,u.pathname,'seller_listings');}catch{return false;}});
+          const route=verifiedListingRoute(input.accountId,actor.userId);
           if(route)queueCollection(db,actor.userId,input.accountId,input.planId,input.stepId,route.url,executed.plan.policyRevision);
         }
       }
+      if(!executed.replayed){
+        const step=executed.plan.steps.find(x=>x.id===input.stepId);
+        const result=step?.result as {analyses?:Array<{directorPriority?:{tier:string}}> }|undefined;
+        if(result?.analyses?.[0]?.directorPriority?.tier==='COLLECT_EVIDENCE'){
+          const mission=missionDecisionContext(db,actor,input.accountId,input.planId);
+          if(mission&&missionBrowserRequested(db,mission.missionId)&&!db.row('SELECT 1 FROM director_collections WHERE plan_id=? AND step_id=?',input.planId,input.stepId)){
+            pauseAutonomousMission(db,mission.missionId,'BROWSER_ROUTE_UNAVAILABLE');
+          }
+        }
+      }
+      if(!executed.replayed&&parallel?.recovery)db.db.prepare('INSERT INTO audit_log(at,actor_user_id,actor_role,action,entity,entity_id,account_id,result,after_json,correlation_id) VALUES(?,?,?,?,?,?,?,?,?,?)').run(nowIso(),actor.technicalExecutor?null:actor.userId,actor.technicalExecutor?null:actor.role,'AUTONOMOUS_WORKER_RECOVERED','director',input.stepId,input.accountId,'OK',JSON.stringify({planId:input.planId,initiatorUserId:actor.userId,reason:parallel.recovery,mode:'LOCAL_SEQUENTIAL_RECOVERY',externalCallsMade:0}),actor.correlationId??randomUUID());
+      if(!executed.replayed)recordMissionAlert(db,actor,input.accountId,input.planId,input.stepId);
       return {...executed,plan:getDirectorPlan(db,actor,{accountId:input.accountId,planId:input.planId})};
       });
-    });
+    };
+    this.register('director.plan.step',runDirectorStep);
+    const workerPath=this.deps.parallelWorkerPath;
+    if(workerPath)this.parallelDirectorStep=async(payload,actor)=>{
+      // The preview throws a private sentinel before any reservation or write;
+      // SQLite rolls back and no transaction remains open while workers run.
+      const marker=Error('local parallel context captured'),clock=nowIso();
+      let captured:ParallelContext|undefined;
+      try{
+        return runDirectorStep(payload,actor,{clock,capture:value=>{captured=value;throw marker;}});
+      }catch(error){if(error!==marker)throw error;}
+      if(!captured)throw Error('contexto paralelo indisponível');
+      const prepared:ParallelContext=captured;
+      if(prepared.agents.length<2)return runDirectorStep(payload,actor);
+      let computed:Awaited<ReturnType<typeof runParallelSpecialists>>;
+      try{computed=await runParallelSpecialists(workerPath,prepared.agents,prepared.context);}
+      catch(error){
+        // Only worker infrastructure failures are recoverable. The preview
+        // transaction rolled back; workers have terminated and never write.
+        // Re-enter the guarded executor once with fresh evidence, no worker output.
+        if(!(error instanceof RecoverableWorkerFailure))throw error;
+        return runDirectorStep(payload,actor,{clock:nowIso(),recovery:error.reason});
+      }
+      // Re-enter the original synchronous executor: rechecks owner, emergency,
+      // policy, mission, dependencies, evidence and limits before atomic commit.
+      return runDirectorStep(payload,actor,{clock,result:{fingerprint:prepared.fingerprint,recommendations:computed.recommendations,threadIds:computed.threadIds}});
+    };
     this.register('director.collection.claim',(payload,auth)=>{z.object({}).strict().parse(payload);const actor=directorActor(auth);return claimCollection(db,actor,row=>directorCollectionAllowed(row,actor));});
     this.register('director.collection.finish',(payload,auth)=>db.transaction(()=>{const actor=directorActor(auth),i=collectionFinishSchema.parse(payload),row=collectionById(db,i.jobId);if(!row||row.user_id!==actor.userId)throw Error('coleta não pertence ao usuário');reviewCollection(db,actor,row,i.status);return {ok:true,status:collectionById(db,i.jobId)!.status};}));
     this.register('director.collection.receipt',(payload,auth)=>db.transaction(()=>{
@@ -6483,9 +6554,10 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
       if(!snapshot||snapshot.source_class!=='A_PRIMARY_UI'||snapshot.captured_at<row.claimed_at||evidence.receiptCaptureKey!==i.captureKey||observedWindow(evidence)?.days!==request.days){db.db.prepare('UPDATE director_collections SET capture_key=? WHERE id=?').run(i.captureKey,row.id);reviewCollection(db,actor,row,'NO_MATCHING_LISTING_WINDOW');return {ok:true,status:'REVIEW'};}
       const rules=scopeRecords(db),scope=resolveOperationScope(request.accountId,request.listingId);
       if(request.agents.some(agentKey=>effectiveScope(rules,{...scope,agentKey}).rule.denied.includes('AGENT')))throw Error('especialista bloqueado');
-      const result=runObservedAnalysis({mode:'360',...request},actor,true);
+      const result=runObservedAnalysis({mode:'360',...request},actor,true,undefined,missionDecisionContext(db,actor,request.accountId,row.plan_id));
       if(!result.ok||result.listingCount!==1)throw Error('reanálise não confirmada');
       reconcileCollection(db,actor,row,i.captureKey,snapshot.id,result);
+      recordMissionAlert(db,actor,row.account_id,row.plan_id,row.step_id);
       return {ok:true,status:'RECONCILED',replayed:false};
     }));
     this.register('director.learning.observe',(payload,auth)=>db.transaction(()=>{
@@ -6745,9 +6817,10 @@ if(rec.agentKey==='finance'&&validProfit){rec.evidence=rec.evidence.map(e=>({...
 
     // ------------------------------------------------------------ auto-upgrade
     this.register('autoupgrade.propose', async (payload, auth) => {
-      const i = z.object({ module: z.string().trim().min(1).max(200), symptoms: z.string().trim().min(5).max(8000), currentCode: z.string().min(1).max(40000), confirmedExternal:z.literal(true),testCommand: z.literal('npx vitest run').default('npx vitest run') }).strict().parse(payload);
+      const common=z.object({module:z.string().trim().min(1).max(200),symptoms:z.string().trim().min(5).max(8000)});
+      const i=z.union([common.extend({currentCode:z.string().min(1).max(40000),confirmedExternal:z.literal(true),testCommand:z.literal('npx vitest run').default('npx vitest run')}).strict(),common.extend({localDiff:z.string().min(1).max(200000),confirmedLocal:z.literal(true)}).strict()]).parse(payload);
       if(auth?.role!=='super_admin')throw Error('somente super_admin');
-      const res = await autoUpgrade.proposeAdapterFix(i);
+      const res = 'localDiff' in i?autoUpgrade.proposeLocalDiff({module:i.module,symptoms:i.symptoms,diff:i.localDiff}):await autoUpgrade.proposeAdapterFix(i);
       this.audit(auth, 'AUTOUPGRADE_PROPOSE', 'auto_upgrade_proposal', res.proposalId ?? null, res.ok ? 'OK' : 'FAILED', res.message);
       return res;
     });

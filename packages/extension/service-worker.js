@@ -2656,7 +2656,7 @@ async function browserAgentCommand(action,input={},directorJobId=null){
    if(input.goal==='CUSTOM'&&!browserAgentWords(custom).length)throw Error('descreva o objetivo personalizado');
    const maxAi=Number.isInteger(input.maxAi)&&input.maxAi>=0&&input.maxAi<=5?input.maxAi:0;
    if(maxAi&&(input.aiWeb===true||input.aiApi===true)&&input.confirmedExternal!==true)throw Error('confirme o planejamento externo');
-   const job={id:directorJobId??crypto.randomUUID(),...(directorJobId?{directorJob:true}:{}),ownerId:s.ownerId,status:'RUNNING',goal:input.goal,custom,aiWeb:input.aiWeb===true,aiApi:input.aiApi===true,maxAi,aiUsed:0,menus:input.menus===true,explore:input.explore===true,readRoutes:input.readRoutes===true,readTabs:input.readTabs===true,collectTabs:input.collectTabs===true,autoRecover:input.autoRecover===true,maxRetries:Number.isInteger(input.maxRetries)&&input.maxRetries>=1&&input.maxRetries<=5?input.maxRetries:3,maxMenus:Number.isInteger(input.maxMenus)&&input.maxMenus>=1&&input.maxMenus<=20?input.maxMenus:6,discovered:[],accountId,maxPages:input.maxPages,scroll:input.scroll===true,queue:[...new Set(seeds)],seeds:[...new Set(seeds)],seen:[],results:[],current:null,tabId:null,attempts:0,startedAt:Date.now()};
+   const job={id:directorJobId??crypto.randomUUID(),...(directorJobId?{directorJob:true}:{}),ownerId:s.ownerId,status:'RUNNING',handoffOffer:!directorJobId&&input.handoffOffer===true,goal:input.goal,custom,aiWeb:input.aiWeb===true,aiApi:input.aiApi===true,maxAi,aiUsed:0,menus:input.menus===true,explore:input.explore===true,readRoutes:input.readRoutes===true,readTabs:input.readTabs===true,collectTabs:input.collectTabs===true,autoRecover:input.autoRecover===true,maxRetries:Number.isInteger(input.maxRetries)&&input.maxRetries>=1&&input.maxRetries<=5?input.maxRetries:3,maxMenus:Number.isInteger(input.maxMenus)&&input.maxMenus>=1&&input.maxMenus<=20?input.maxMenus:6,discovered:[],accountId,maxPages:input.maxPages,scroll:input.scroll===true,queue:[...new Set(seeds)],seeds:[...new Set(seeds)],seen:[],results:[],current:null,tabId:null,attempts:0,startedAt:Date.now()};
    await browserAgentEvent(job,'START',undefined,job.queue.length);
    if(accountId)for(const origin of new Set(seeds.map(u=>new URL(u).origin))){
     try{const saved=await callService('navigation.experience.get',{accountId,origin,goal:job.goal});
@@ -2670,8 +2670,37 @@ async function browserAgentCommand(action,input={},directorJobId=null){
   }
   if(!s.job)throw Error('nenhum trabalho');
   const job=s.job;
+  if(action==='handoff'){
+   if(input.confirmed!==true||job.directorJob||!['RUNNING','PAUSED'].includes(job.status))throw Error('transferência disponível apenas em navegação iniciada no painel');
+   if(job.handoffDetached)throw Error('página já entregue; retome manualmente ou encerre o trabalho');
+   if(job.captureStarted||job.pendingReceipt||job.tabProgress||job.planPending)throw Error('aguarde a confirmação da etapa em curso antes de assumir');
+   const raw=job.current??job.seen.at(-1)??job.queue[0];
+   if(!raw)throw Error('nenhuma página disponível para assumir');
+   const url=browserAgentUrl(raw,s.sites,job.seeds.includes(raw)||(job.explore===true&&(job.discovered??[]).includes(raw)));
+   if(!url||url!==raw)throw Error('página fora do escopo autorizado');
+   const origin=new URL(url).origin;
+   if(!await browserAgentPermission(origin))throw Error('permissão do site revogada');
+   const trackedId=job.tabId;
+   const readTrackedTab=async()=>{
+    const tab=await chrome.tabs.get(trackedId).catch(()=>null);
+    if(!tab||tab.id!==trackedId||tab.url!==url||(tab.pendingUrl&&tab.pendingUrl!==url))throw Error('a aba original mudou ou foi fechada; transferência não realizada');
+    return tab;
+   };
+   if(trackedId!=null)await readTrackedTab();
+   await browserAgentEvent(job,'PAUSED',origin);
+   job.status='PAUSED';job.tabId=null;job.handoffDetached=true;
+   browserAgentLog(s,'HANDOFF',origin);
+   await browserAgentSave(s);
+   // Persist pause and detach first. Never replace a missing tracked tab or hand off twice.
+   if(trackedId!=null){
+    const tab=await readTrackedTab();
+    await chrome.tabs.update(tab.id,{active:true});
+    await chrome.windows.update(tab.windowId,{focused:true});
+   }else await chrome.tabs.create({url,active:true});
+   return s;
+  }
   if(action==='pause'){if(job.status!=='RUNNING')throw Error('trabalho não está ativo');await browserAgentEvent(job,'PAUSED');job.status='PAUSED';}
-  else if(action==='resume'){if(job.status!=='PAUSED')throw Error('trabalho não está pausado');if(job.captureStarted&&!job.pendingReceipt)throw Error('captura incerta: confira a fila e encerre o trabalho antes de iniciar outro');if(Date.now()-job.startedAt>86400000)throw Error('trabalho expirado; inicie outro');await browserAgentEvent(job,'RESUME');job.status='RUNNING';job.attempts=0;if(job.pendingReceipt)job.pendingReceipt.at=Date.now();}
+  else if(action==='resume'){if(job.status!=='PAUSED')throw Error('trabalho não está pausado');if(job.captureStarted&&!job.pendingReceipt)throw Error('captura incerta: confira a fila e encerre o trabalho antes de iniciar outro');if(Date.now()-job.startedAt>86400000)throw Error('trabalho expirado; inicie outro');await browserAgentEvent(job,'RESUME');job.status='RUNNING';job.handoffDetached=false;job.attempts=0;if(job.pendingReceipt)job.pendingReceipt.at=Date.now();}
   else throw Error('comando desconhecido');
   browserAgentLog(s,action);await browserAgentSave(s);return s;
  });
@@ -2710,6 +2739,13 @@ async function directorVerifiedPage(job,tabId,url){
   if(attempt<9)await new Promise(r=>setTimeout(r,400));
  }
  return {reason:'ACCOUNT_UNVERIFIED'};
+}
+// Release the page lock once on the first manual page, after the verified load.
+// A short, persisted offer survives worker suspension; the normal alarm is a fallback.
+function browserAgentHandoffDelay(job,now){
+ if(job.handoffOffer!==true||job.directorJob||job.handoffDetached||job.captureStarted||job.pendingReceipt||job.tabProgress||job.planPending||job.seen.length)return 0;
+ if(job.handoffReadyUntil===undefined)job.handoffReadyUntil=now+15000;
+ return Math.max(0,job.handoffReadyUntil-now);
 }
 async function browserAgentTick(){
  if(browserAgentTickBusy)return;browserAgentTickBusy=true;
@@ -2780,6 +2816,12 @@ async function browserAgentTick(){
    await waitForTabComplete(tab.id,url,15000);
    readOnlyFailure=false;
    const before=await chrome.tabs.get(tab.id);if(before.active||before.url!==url){await finish('PAUSED','TAB_CHANGED');return;}
+   const handoffDelay=browserAgentHandoffDelay(j,Date.now());
+   if(handoffDelay>0){
+    await browserAgentSave(s);
+    setTimeout(()=>void browserAgentTick().catch(()=>{}),handoffDelay+25);
+    return;
+   }
    await browserAgentEvent(j,'INSPECT',origin);
    if(j.directorJob){const verified=await directorVerifiedPage(j,tab.id,url);if(!verified.info){await finish('PAUSED',verified.reason);return;}}
    readOnlyFailure=true;

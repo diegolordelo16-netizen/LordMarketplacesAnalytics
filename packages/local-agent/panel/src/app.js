@@ -1067,7 +1067,7 @@ async function viewObservedLearning(){
  return card('Aprendizado observacional por loja','<p>Resultados informados e medidos; não demonstram causalidade nem autorizam alterações. Quando habilitado, o Director suspende a sugestão final se houver histórico desfavorável suficiente da mesma ação.</p><div id="learning-editor" data-account="'+esc(accountId)+'" data-revision="'+esc(config.revision||'')+'"><label><input id="learning-enabled" type="checkbox" '+(p.enabled?'checked':'')+'> Habilitar aprendizado observacional</label><div class="form-grid">'+LEARNING_FIELDS.map(([k,t])=>'<label>'+esc(t)+'<input type="number" id="learning-'+k+'" value="'+esc(p[k])+'"></label>').join('')+'</div>'+LEARNING_SOURCES.map(s=>'<label><input type="checkbox" data-learning-source="'+s+'" '+(p.sources.includes(s)?'checked':'')+'> '+esc(s)+'</label>').join('')+'<button class="btn" data-act="learning-save">Salvar política</button></div><p>Estado: '+esc(report.status)+' · Grupos: '+num(report.totalGroups)+' · Observações excluídas: '+num(report.excluded)+'</p>'+table(['Agente','Estratégia','Observações','Positivas','Desfavoráveis','% observado','Classificação'],report.groups.map(g=>'<tr><td>'+esc(g.agentKey)+'</td><td>'+esc(g.action)+'</td><td>'+num(g.observations)+'</td><td>'+num(g.successes)+'</td><td>'+num(g.failures)+'</td><td>'+num(g.observedSuccessPct,1)+'%</td><td>'+esc(g.status)+'</td></tr>'),'Sem observações elegíveis.')+'<p class="muted small">Até 100 grupos exibidos. Último feedback por recomendação; amostras não somadas. Taxa observada não é probabilidade de sucesso.</p>');
 }
 function applyAgentActionPermissions(host) {
-  const actions={'director-observe':'director.learning.observe','director-save':'director.policy.set','director-create':'director.plan.create','director-step':'director.plan.step','director-detail':'director.plan.get','director-cancel':'director.plan.cancel','agent-run':'analysis.run','agent-all':'analysis.run','analysis-run':'analysis.run','debate':'agent.workspace.ask','agent-feedback':'agent.feedback','opportunity-classify':'agent.opportunity.classify','agent-feedback-implemented':'agent.feedback','lord-rollback-preview':'task.rollbackPlan','lord-competitor-add':'competitor.upsert','lord-competitor-history':'competitor.timeline','task-add':'task.create','task-create-filtered':'task.createByFilter','task-run':'task.runNow','task-approve-publish':'task.approvePublish','task-rollback':'task.rollbackPrepare','task-recover-draft':'task.recoverDraft','task-pause':'task.pause','task-resume':'task.resume','task-skip':'task.skipItem','task-cancel':'task.cancel'};
+  const actions={'autonomous-approve-suggestion':'autonomous.update','autonomous-brief':'autonomous.status','autonomous-command':'autonomous.status','autonomous-listen':'autonomous.status','autonomous-save-skill':'autonomous.update','autonomous-delete-skill':'autonomous.update','autonomous-remember':'autonomous.update','autonomous-forget':'autonomous.update','autonomous-skill':'autonomous.update','autonomous-profile':'autonomous.update','autonomous-reset':'autonomous.update','autonomous-create':'autonomous.update','autonomous-stop':'autonomous.update','autonomous-recover-browser':'autonomous.update','director-observe':'director.learning.observe','director-save':'director.policy.set','director-create':'director.plan.create','director-step':'director.plan.step','director-detail':'director.plan.get','director-cancel':'director.plan.cancel','agent-run':'analysis.run','agent-all':'analysis.run','analysis-run':'analysis.run','debate':'agent.workspace.ask','agent-feedback':'agent.feedback','opportunity-classify':'agent.opportunity.classify','agent-feedback-implemented':'agent.feedback','lord-rollback-preview':'task.rollbackPlan','lord-competitor-add':'competitor.upsert','lord-competitor-history':'competitor.timeline','task-add':'task.create','task-create-filtered':'task.createByFilter','task-run':'task.runNow','task-approve-publish':'task.approvePublish','task-rollback':'task.rollbackPrepare','task-recover-draft':'task.recoverDraft','task-pause':'task.pause','task-resume':'task.resume','task-skip':'task.skipItem','task-cancel':'task.cancel'};
   for(const button of host.querySelectorAll('[data-act]')){
     const method=actions[button.dataset.act];
     if(!method||!Array.isArray(state.allowedMethods)||state.allowedMethods.includes(method))continue;
@@ -1114,6 +1114,11 @@ function directorMarkup(config,plans,allowed){
   ${Array.isArray(plans)?table(['Plano / data','Estado','Etapas / dependências','Controle'],plans.map(plan=>{const next=plan.steps.find(step=>step.status==='PENDING');return '<tr><td>'+esc(plan.id.slice(0,8))+' · '+dt(plan.createdAt)+'</td><td>'+esc(plan.status)+(plan.collections?.length?' · coletas: '+esc(plan.collections.map(c=>c.status).join(', ')):'')+(plan.pauseReason?' · '+esc(plan.pauseReason):'')+(plan.automatic?' · automático':' · manual')+(plan.nextAt?'<br>'+dt(plan.nextAt):'')+'</td><td>'+plan.steps.map(step=>'<div>'+esc(step.listingId)+' · '+esc(step.status)+(step.dependsOn?' · após etapa '+step.position:'')+'</div>').join('')+'</td><td><div class="actions"><button type="button" class="btn tiny" data-act="director-detail" data-id="'+esc(plan.id)+'">Evidências</button>'+(plan.status==='PENDING'&&next?'<button type="button" class="btn tiny" data-act="director-step" data-id="'+esc(plan.id)+'" data-step="'+esc(next.id)+'">Executar próxima</button><button type="button" class="btn tiny" data-act="director-cancel" data-id="'+esc(plan.id)+'">Cancelar</button>':'')+'</div></td></tr>'; }),'Nenhum plano pessoal nesta loja.'):'<p>Histórico indisponível.</p>'}
   <div id="director-detail" class="out" aria-live="polite"></div>`);
 }
+function directorReceiptMarkup(plan){
+ const labels={PENDING:'Pendente',MISSING:'Ausente — revisão necessária',INVALID:'Inválido — não utilizado',AVAILABLE:'Disponível (não comprova resultado comercial)'};
+ const rows=[...(plan.steps||[]).map(s=>({id:s.id,kind:'Etapa',state:s.receiptStatus})),...(plan.collections||[]).map(c=>({id:c.id,kind:'Coleta',state:c.receiptStatus}))];
+ return '<h3>Integridade dos recibos</h3>'+table(['Origem','Identificador','Situação'],rows.map(r=>'<tr><td>'+esc(r.kind)+'</td><td>'+esc(r.id)+'</td><td>'+esc(labels[r.state]||'Não inspecionado')+'</td></tr>'),'Nenhum recibo.');
+}
 function directorObservationMarkup(plan){
  const receipts=[...(plan.steps||[]),...(plan.collections||[])].flatMap(step=>step.result?.analyses||[]);
  const rows=receipts.flatMap(a=>(a.recommendationRefs||[]).filter(()=>a.contextEvidence?.snapshotId).map(r=>({...r,baseline:a.contextEvidence.snapshotId})));
@@ -1126,6 +1131,63 @@ function directorAccount(){
  return accountId;
 }
 
+function autonomousMarkup(data,director){
+ if(!data||!director)return '';
+ const p=data.profile.preferences,cfg=director.policy,ready=cfg.enabled&&cfg.automatic&&!cfg.officialApiEvidence&&director.revision;
+ return card('Jarvis 5.0 — missões locais',`
+ <p class="muted small">Experimental. Recomendações locais e coleta de leitura opcional em rotas verificadas do Director. As preferências não alteram permissões nem ativam voz. Até dois planos avançam por ciclo. O serviço instalado usa até duas threads para especialistas elegíveis; a gravação continua transacional.</p>
+ <div id="autonomous-config" data-account="${esc(state.accountId)}" data-revision="${esc(data.profile.revision||'')}" data-policy="${esc(director.revision||'')}">
+ <div class="form-grid"><label>Identidade<input id="autonomous-name" maxlength="40" value="${esc(p.name)}"></label><label>Estilo<select id="autonomous-tone">${['DIRECT','DETAILED','EXECUTIVE'].map(x=>'<option '+(p.tone===x?'selected':'')+'>'+x+'</option>').join('')}</select></label><label>Foco preferido<select id="autonomous-focus">${['PROFIT','STOCK','CONVERSION','GROWTH'].map(x=>'<option '+(p.focus===x?'selected':'')+'>'+x+'</option>').join('')}</select></label></div>
+ <button class="btn" data-act="autonomous-profile">Salvar preferências</button> <button class="btn" data-act="autonomous-reset" ${data.profile.revision?'':'disabled'}>Restaurar padrão</button>
+ <button class="btn" data-act="autonomous-brief">Ouvir briefing local</button>
+ <div class="form-grid"><label>Consulta ao Jarvis<input id="autonomous-command-text" maxlength="160" placeholder="Ex.: missões, oportunidades, próximo passo"></label></div>
+ <button class="btn" data-act="autonomous-command">Consultar</button> <button class="btn" data-act="autonomous-listen">Falar (somente local)</button>
+ <p class="muted small">Comandos de consulta somente. Microfone ativado apenas sob demanda, sem reconhecimento remoto; se indisponível, digite.</p>
+ <p id="autonomous-brief-status" role="status" class="muted small"></p>
+ <h3>Consumo registrado</h3>
+ <p>Etapas concluídas: ${num(data.usage?.completed??0)} · Etapas em threads: ${num(data.usage?.parallel??0)} · Consultas locais Qwen registradas: ${num(data.usage?.advisorAttempts??0)}. Hoje (UTC): ${num(data.usage?.advisorToday??0)}/${num(data.usage?.advisorDailyLimit??5)} · Inconclusivas: ${num(data.usage?.advisorInconclusive??0)} · Tempo de inferência registrado: ${num((data.usage?.advisorElapsedMs??0)/1000)} s. IA externa bloqueada nas missões; limites existentes continuam vigentes. Energia e custo do computador não medidos.</p>
+ <h3>Memória contextual local</h3>
+ <p class="muted small">Notas explícitas, somente para consulta. Não inclua senhas, chaves nem dados pessoais de clientes. Nenhuma nota executa comandos ou é enviada a um modelo.</p>
+ <div class="form-grid"><label>Categoria<select id="autonomous-note-category"><option value="GOAL">Objetivo</option><option value="CONSTRAINT">Restrição</option><option value="OBSERVATION">Observação</option></select></label><label>Memória<textarea id="autonomous-note-body" maxlength="500"></textarea></label></div>
+ <button class="btn" data-act="autonomous-remember">Registrar memória</button>
+ ${table(['Tipo','Memória','Atualizada','Controle'],(data.context||[]).map(n=>'<tr><td>'+esc(n.category)+'</td><td>'+esc(n.body)+'</td><td>'+esc(n.updatedAt)+'</td><td><button class="btn tiny" data-act="autonomous-forget" data-id="'+esc(n.id)+'" data-revision="'+esc(n.revision)+'">Esquecer</button></td></tr>'),'Nenhuma memória pessoal.')}
+ <h3>Habilidades predefinidas</h3>
+ <div class="form-row">${(data.skills||[]).map(k=>'<button class="btn tiny" data-act="autonomous-skill" data-title="'+esc(k.title)+'" data-days="'+esc(k.days)+'" data-cadence="'+esc(k.cadenceMinutes)+'">'+esc(k.title)+'</button>').join('')}</div>
+ ${table(['Habilidade pessoal','Janela','Intervalo','Controle'],(data.customSkills||[]).map(k=>'<tr><td>'+esc(k.title)+'</td><td>'+num(k.days)+' dias</td><td>'+num(k.cadenceMinutes)+' min</td><td><button class="btn tiny" data-act="autonomous-skill" data-title="'+esc(k.title)+'" data-days="'+esc(k.days)+'" data-cadence="'+esc(k.cadenceMinutes)+'">Usar</button> <button class="btn tiny" data-act="autonomous-delete-skill" data-id="'+esc(k.id)+'" data-revision="'+esc(k.revision)+'">Excluir</button></td></tr>'),'Nenhuma habilidade pessoal.')}
+ <h3>Habilidades sugeridas a partir de evidências e falhas operacionais</h3>
+ <div class="form-row">${(data.suggestions||[]).map(k=>'<button class="btn tiny" data-act="autonomous-skill" data-title="'+esc(k.title)+'" data-days="'+esc(k.days)+'" data-cadence="'+esc(k.cadenceMinutes)+'">'+esc(k.title)+' — '+esc(k.reason)+'</button> <button class="btn tiny" data-act="autonomous-approve-suggestion" data-id="'+esc(k.id)+'" data-fingerprint="'+esc(k.fingerprint)+'">Aprovar modelo ('+num(k.sourceCount)+' evidências)</button>').join('')||'Nenhuma sugestão atual.'}</div>
+ <p class="muted small">Os modelos só preenchem o formulário; não são código executável. Modelos de recuperação são roteiros de revisão, não retomam missões suspensas. Selecione os anúncios e autorize separadamente.</p>
+ <h3>Missão recorrente</h3>
+ <p class="muted small">${ready?'Director automático local autorizado.':'Ative o Director automático e desative API oficial nesta política antes de criar a missão.'}</p>
+ <div class="form-grid"><label>Nome da missão<input id="autonomous-title" maxlength="160"></label><label>IDs internos (até 20)<input id="autonomous-listings"></label><label>Janela (dias)<input type="number" id="autonomous-days" min="1" max="365" value="30"></label><label>Intervalo (minutos)<input type="number" id="autonomous-cadence" min="60" max="43200" value="1440"></label></div>
+ <label><input type="checkbox" id="autonomous-browser-read" ${cfg.collectEvidence?'':'disabled'}> Autorizar coleta de leitura pelo navegador do Director (quando a política de coleta estiver ativa)</label>
+ <button class="btn" data-act="autonomous-save-skill">Salvar formulário como habilidade pessoal</button>
+ <button class="btn" data-act="autonomous-create" ${ready?'':'disabled'}>Autorizar missão recorrente</button>
+ </div>
+ ${table(['Missão','Situação','Último ciclo / próxima data','Planos e etapas','Controle'],data.missions.map(m=>'<tr><td>'+esc(m.title)+(m.browserRead?' · navegador':' · local')+(m.recalledContext?.length?'<details><summary>Memórias relacionadas</summary>'+m.recalledContext.map(n=>'<div>'+esc(n.category)+': '+esc(n.body)+'</div>').join('')+'</details>':'')+'</td><td>'+esc(m.status)+(m.pauseReason?' · '+esc(m.pauseReason):'')+(m.receiptIssues?.length?'<div>'+m.receiptIssues.map(x=>esc(x.listingId)+' · '+esc(x.origin)+' · '+esc(x.state)).join('<br>')+'</div>':'')+'</td><td>'+esc(m.lastSlot||'—')+' / '+esc(m.nextAt||'—')+'</td><td>'+m.plans.map(p=>esc(p.planId.slice(0,8))+' · '+esc(p.status)+' · '+num(p.completed)+'/'+num(p.steps)).join('<br>')+(m.collections||[]).map(c=>'<div>Coleta '+esc(c.status)+(c.reason?' · '+esc(c.reason):'')+'</div>').join('')+'</td><td><button class="btn tiny" data-act="autonomous-stop" data-id="'+esc(m.id)+'" '+(!m.enabled&&!m.plans.some(p=>p.status==='PENDING')?'disabled':'')+'>Encerrar</button>'+(m.pauseReason==='BROWSER_ROUTE_UNAVAILABLE'?'<button class="btn tiny" data-act="autonomous-recover-browser" data-id="'+esc(m.id)+'">Recuperar após nova rota</button>':'')+'</td></tr>'),'Nenhuma missão pessoal.')}
+ <h3>Oportunidades e pendências baseadas em evidência</h3>
+ ${table(['Anúncio','Prioridade','Lucro observado (R$)','Estoque (dias)','Evidência'],(data.opportunities||[]).map(o=>'<tr><td>'+esc(o.listingId)+'</td><td>'+esc(o.tier)+'</td><td>'+(o.observedProfitCents===null?'—':num(o.observedProfitCents/100))+'</td><td>'+(o.observedStockDays===null?'—':num(o.observedStockDays))+'</td><td>'+esc(o.snapshotId||'Requer revisão')+' · '+esc(o.observedAt||'—')+'</td></tr>'),'Nenhuma oportunidade ou pendência registrada.')}
+ <h3>Alertas detectados durante as missões</h3>
+ <p class="muted small">Histórico de detecções, não representa necessariamente risco atual. Consulte as prioridades acima para a evidência atual. Nenhuma ação comercial automática.</p>
+ ${table(['Detectado em','Anúncio','Tipo','Fonte'],(data.alertHistory||[]).map(x=>'<tr><td>'+dt(x.detectedAt)+'</td><td>'+esc(x.listingId)+'</td><td>'+esc(x.tier)+'</td><td>'+esc(x.snapshotId||'Evidência insuficiente')+'</td></tr>'),'Nenhum alerta registrado pelas missões.')}
+ <h3>Diagnósticos para evolução supervisionada</h3>
+ <p class="muted small">Hipóteses derivadas da auditoria local. Não comprovam defeito de código. Revise o módulo, reproduza o cenário e valide um diff em CI isolada.</p>
+ ${table(['Motivo / ocorrências','Módulo sugerido','Regressão proposta'],(data.engineeringBriefs||[]).map(x=>'<tr><td>'+esc(x.reason)+' · '+num(x.count)+'<br>'+esc(x.symptom)+'</td><td>'+esc(x.module)+'</td><td>'+esc(x.regression)+'</td></tr>'),'Nenhum diagnóstico de engenharia disponível.')}
+ <h3>Lições operacionais de falhas registradas</h3>
+ ${table(['Motivo','Ocorrências','Última','Revisão necessária'],(data.lessons||[]).map(l=>'<tr><td>'+esc(l.reason)+'</td><td>'+num(l.count)+'</td><td>'+esc(l.lastAt)+'</td><td>'+esc(l.nextReview)+'</td></tr>'),'Nenhuma falha registrada.')}
+ <p class="muted small">Etapa concluída significa análise executada, não evidência comercial verificada. Valores históricos não são ganhos projetados. Atualize a tela para consultar o progresso.</p>`);
+}
+function autonomousAccount(){
+ const host=$('#autonomous-config');
+ if(!host||host.dataset.account!==state.accountId)throw Error('Loja mudou; recarregue.');
+ return host;
+}
+// Each read is bound to the current view, account and most recent request.
+function autonomousReplyContext(host){
+ const accountId=host.dataset.account,request=crypto.randomUUID();
+ host.dataset.replyId=request;
+ return {read:()=>api('autonomous.status',{accountId}),current:()=>host.isConnected&&state.accountId===accountId&&host.dataset.replyId===request};
+}
 async function viewAgents() {
   const failures=[];
   const read=(name,promise)=>promise.catch(error=>{failures.push(name+': '+error.message);return null;});
@@ -1149,7 +1211,8 @@ async function viewAgents() {
   ]);
   const director=state.accountId&&allowed('director.policy.get')?await read('Política Director',api('director.policy.get',{accountId:state.accountId})):null;
   const plans=state.accountId&&allowed('director.plan.list')?await read('Planos Director',api('director.plan.list',{accountId:state.accountId})):null;
-  const directorCard=directorMarkup(director,plans,allowed);
+  const autonomous=state.accountId&&allowed('autonomous.status')?await read('Jarvis Autônomo',api('autonomous.status',{accountId:state.accountId})):null;
+  const directorCard=directorMarkup(director,plans,allowed)+autonomousMarkup(autonomous,director);
   const aiOperations=card('Operação e disponibilidade da IA',`
     <div class="lord-ai-summary"><div class="kpi"><span class="l">Tarefas em execução</span><span class="v">${Array.isArray(queue)?num(queue.find(row=>row.status==='RUNNING')?.total??0):'—'}</span></div><div class="kpi"><span class="l">Tarefas pausadas</span><span class="v">${Array.isArray(queue)?num(queue.find(row=>row.status==='PAUSED')?.total??0):'—'}</span></div><div class="kpi"><span class="l">Rotas observadas</span><span class="v">${Array.isArray(navigation?.routes)?num(navigation.routes.length):'—'}</span></div></div>
     <p class="muted small">A fila é operacional, não um contador de execuções de IA. A disponibilidade do provedor reflete o último resultado conhecido, não uma sondagem ao vivo.</p>
@@ -1558,7 +1621,7 @@ async function viewAdmin() {
     <div class="form-row">
       <label class="grow">Módulo <input id="au-mod" maxlength="200" placeholder="adapters/mercado-livre"></label><label class="grow">Sintoma observado <input id="au-sym" maxlength="8000" placeholder="Seletor de preço parou de funcionar"></label>
       <button class="btn" data-act="au-propose">Propor diagnóstico</button>
-    </div><label class="wide">Código atual (sem credenciais ou dados pessoais)<textarea id="au-code" maxlength="40000" rows="5"></textarea></label><p class="muted small">A proposta usa Gemini mediante confirmação. Não executa código gerado; exporte e valide o diff em ambiente isolado antes de distribuir uma atualização.</p><p class="muted small">Atualização efetiva de versões: use o atualizador Windows instalado, com pacote de CI aprovada e SHA-256 confirmado. Feche o navegador antes de executar. <a href="https://github.com/diegolordelo16-netizen/LordMarketplacesAnalytics/actions" target="_blank" rel="noopener noreferrer">Consultar builds e artefatos</a>. O rollback preserva o banco atual antes de restaurar o anterior.</p><pre class="json">node.exe update-manager.mjs install &lt;pasta do pacote&gt; &lt;SHA-256 aprovado&gt; --approve\nnode.exe update-manager.mjs rollback --approve\nnode.exe update-manager.mjs recover --approve</pre><div id="au-out" class="out"></div><div hidden>
+    </div><label class="wide">Código atual (sem credenciais ou dados pessoais)<textarea id="au-code" maxlength="40000" rows="5"></textarea></label><p class="muted small">A proposta usa Gemini mediante confirmação. Não executa código gerado; exporte e valide o diff em ambiente isolado antes de distribuir uma atualização.</p><p class="muted small">Atualização efetiva de versões: use o atualizador Windows instalado, com pacote de CI aprovada e SHA-256 confirmado. Feche o navegador antes de executar. <a href="https://github.com/diegolordelo16-netizen/LordMarketplacesAnalytics/actions" target="_blank" rel="noopener noreferrer">Consultar builds e artefatos</a>. O rollback preserva o banco atual antes de restaurar o anterior.</p><pre class="json">node.exe update-manager.mjs install &lt;pasta do pacote&gt; &lt;SHA-256 aprovado&gt; --approve\nnode.exe update-manager.mjs rollback --approve\nnode.exe update-manager.mjs recover --approve</pre><label class="wide">Diff local revisado (sem execução)<textarea id="au-local-diff" maxlength="200000" rows="5"></textarea></label><button class="btn" data-act="au-propose-local">Registrar proposta local</button><p class="muted small">Não envia código ao Gemini. Não executa testes ou aplica alterações.</p><div id="au-out" class="out"></div><div hidden>
     </div>
     ${table(['Quando', 'Módulo', 'Risco', 'Status', 'Ações'],
       (upgrades || []).map((u) => `<tr><td>${dt(u.created_at)}</td><td>${esc(u.module || '—')}</td>
@@ -4051,6 +4114,129 @@ const ACTIONS = {
     renderView();
   },
 
+  'autonomous-remember':async()=>{
+    const host=autonomousAccount(),body=$('#autonomous-note-body').value,category=$('#autonomous-note-category').value;
+    if(!confirm('Guardar esta nota localmente nesta loja? Não inclua credenciais ou dados pessoais.'))return;
+    const signature=JSON.stringify([category,body]);
+    if(host.dataset.noteSignature!==signature){host.dataset.noteSignature=signature;host.dataset.noteId=crypto.randomUUID();}
+    await run(()=>api('autonomous.update',{action:'REMEMBER',accountId:host.dataset.account,noteId:host.dataset.noteId,expectedRevision:null,category,body,confirmed:true}),'Memória registrada.');
+    renderView();
+  },
+  'autonomous-forget':async d=>{
+    const host=autonomousAccount();
+    if(!confirm('Excluir esta memória do banco ativo? Backups anteriores podem preservá-la.'))return;
+    await run(()=>api('autonomous.update',{action:'FORGET',accountId:host.dataset.account,noteId:d.id,expectedRevision:d.revision,confirmed:true}),'Memória excluída.');
+    renderView();
+  },
+  'autonomous-skill':async d=>{
+    autonomousAccount();
+    $('#autonomous-title').value=d.title;
+    $('#autonomous-days').value=d.days;
+    $('#autonomous-cadence').value=d.cadence;
+  },
+  'autonomous-brief':async()=>{
+    const host=autonomousAccount(),context=autonomousReplyContext(host);
+    const status=$('#autonomous-brief-status'),synth=globalThis.speechSynthesis;
+    if(!status)return;
+    status.textContent='Consultando estado atual...';
+    const voiceModule=await import('./autonomous-voice.js');
+    const reply=await voiceModule.freshAutonomousReply('resumo',context.read,context.current);
+    if(reply===null||!context.current())return;
+    status.textContent=reply;
+    if(!synth||typeof globalThis.SpeechSynthesisUtterance!=='function'||synth.speaking||synth.pending)return;
+    const voice=synth.getVoices().find(v=>v.localService===true&&/^pt-br$/i.test(v.lang.replace('_','-')));
+    if(!voice){status.textContent+=' Voz local PT-BR indisponível.';return;}
+    const utterance=new SpeechSynthesisUtterance(status.textContent);
+    utterance.voice=voice;utterance.lang='pt-BR';
+    try{synth.speak(utterance);}catch{status.textContent+=' Narração indisponível.';}
+  },
+  'autonomous-command':async()=>{
+    const host=autonomousAccount(),text=$('#autonomous-command-text')?.value??'',context=autonomousReplyContext(host);
+    const status=$('#autonomous-brief-status');
+    status.textContent='Consultando estado atual...';
+    const voice=await import('./autonomous-voice.js');
+    const reply=await voice.freshAutonomousReply(text,context.read,context.current);
+    if(reply!==null&&context.current())status.textContent=reply;
+  },
+  'autonomous-listen':async()=>{
+    const host=autonomousAccount(),status=$('#autonomous-brief-status');
+    if(host.dataset.listening==='true')return;
+    host.dataset.listening='true';
+    const context=autonomousReplyContext(host);
+    const current=()=>context.current()&&!document.hidden;
+    try{
+      const voice=await import('./autonomous-voice.js');
+      if(!current())return;
+      status.textContent='Verificando reconhecimento local PT-BR...';
+      let diagnostic='UNAVAILABLE';
+      const text=await voice.listenLocalCommand(globalThis.SpeechRecognition??globalThis.webkitSpeechRecognition,current,value=>{
+        diagnostic=value;
+        if(current()&&value==='LISTENING')status.textContent='Ouvindo localmente (PT-BR)...';
+      });
+      if(!current())return;
+      if(text===null){
+        const messages={UNSUPPORTED:'Este navegador não oferece reconhecimento local compatível.',PROBE_TIMEOUT:'A verificação de voz local excedeu o tempo limite.',LANGUAGE_UNAVAILABLE:'Pacote de voz local PT-BR indisponível.',PERMISSION_DENIED:'Permissão de microfone negada.',MICROPHONE_UNAVAILABLE:'Microfone indisponível.',NO_SPEECH:'Nenhuma fala reconhecida.',CAPTURE_TIMEOUT:'Tempo de escuta encerrado.',PROBE_FAILED:'Falha ao consultar a voz local.',CAPTURE_FAILED:'Falha na captura local.'};
+        status.textContent=(messages[diagnostic]||'Reconhecimento local indisponível ou encerrado.')+' Digite a consulta. Nenhum áudio será enviado a serviços externos.';
+        return;
+      }
+      const reply=await voice.freshAutonomousReply(text,context.read,current);
+      if(reply!==null&&current())status.textContent=reply;
+    }catch{if(current())status.textContent='Reconhecimento local indisponível. Digite a consulta.';}
+    finally{delete host.dataset.listening;}
+  },
+  'autonomous-approve-suggestion':async d=>{
+    const host=autonomousAccount();
+    if(!confirm('Salvar a sugestão vinculada aos recibos atuais como habilidade pessoal? Não ativa nenhuma missão.'))return;
+    if(host.dataset.approvalFingerprint!==d.fingerprint){host.dataset.approvalFingerprint=d.fingerprint;host.dataset.approvalSkillId=crypto.randomUUID();}
+    await run(()=>api('autonomous.update',{action:'APPROVE_SUGGESTION',accountId:host.dataset.account,suggestionId:d.id,fingerprint:d.fingerprint,skillId:host.dataset.approvalSkillId,confirmed:true}),'Habilidade aprovada.');
+    renderView();
+  },
+  'autonomous-save-skill':async()=>{
+    const host=autonomousAccount(),title=$('#autonomous-title').value,days=Number($('#autonomous-days').value),cadenceMinutes=Number($('#autonomous-cadence').value);
+    if(!confirm('Salvar este formulário como modelo reutilizável, sem ativar missão?'))return;
+    const signature=JSON.stringify([title,days,cadenceMinutes]);
+    if(host.dataset.skillSignature!==signature){host.dataset.skillSignature=signature;host.dataset.skillId=crypto.randomUUID();}
+    await run(()=>api('autonomous.update',{action:'SAVE_SKILL',accountId:host.dataset.account,skillId:host.dataset.skillId,expectedRevision:null,title,days,cadenceMinutes,confirmed:true}),'Habilidade salva.');
+    renderView();
+  },
+  'autonomous-delete-skill':async d=>{
+    const host=autonomousAccount();
+    if(!confirm('Excluir o modelo? Missões já autorizadas não serão alteradas.'))return;
+    await run(()=>api('autonomous.update',{action:'DELETE_SKILL',accountId:host.dataset.account,skillId:d.id,expectedRevision:d.revision,confirmed:true}),'Habilidade excluída.');
+    renderView();
+  },
+  'autonomous-profile':async()=>{
+    const host=autonomousAccount();
+    await run(()=>api('autonomous.update',{action:'PROFILE',accountId:host.dataset.account,expectedRevision:host.dataset.revision||null,preferences:{name:$('#autonomous-name').value,tone:$('#autonomous-tone').value,focus:$('#autonomous-focus').value},confirmed:true}),'Preferências salvas.');
+    renderView();
+  },
+  'autonomous-reset':async()=>{
+    const host=autonomousAccount();
+    if(!confirm('Restaurar preferências padrão?'))return;
+    await run(()=>api('autonomous.update',{action:'RESET_PROFILE',accountId:host.dataset.account,expectedRevision:host.dataset.revision,confirmed:true}),'Preferências restauradas.');
+    renderView();
+  },
+  'autonomous-create':async()=>{
+    const host=autonomousAccount(),title=$('#autonomous-title').value,listingIds=$('#autonomous-listings').value.split(',').map(x=>x.trim()).filter(Boolean),days=Number($('#autonomous-days').value),cadenceMinutes=Number($('#autonomous-cadence').value);
+    const browserRead=$('#autonomous-browser-read').checked;
+    if(!confirm(browserRead?'Autorizar análises recorrentes e coleta de leitura somente nas rotas verificadas do Director até encerrar a missão?':'Autorizar análises locais recorrentes nesta loja até encerrar a missão? Nenhuma publicação será realizada.'))return;
+    const signature=JSON.stringify([title,listingIds,days,cadenceMinutes,browserRead,host.dataset.policy]);
+    if(host.dataset.missionSignature!==signature){host.dataset.missionSignature=signature;host.dataset.missionId=crypto.randomUUID();host.dataset.missionStart=new Date().toISOString();}
+    await run(()=>api('autonomous.update',{action:'CREATE',accountId:host.dataset.account,mission:{missionId:host.dataset.missionId,title,listingIds,days,cadenceMinutes,startsAt:host.dataset.missionStart,expectedRevision:host.dataset.policy,browserRead},confirmed:true}),'Missão registrada.');
+    renderView();
+  },
+  'autonomous-recover-browser':async d=>{
+    const host=autonomousAccount();
+    if(!confirm('Retomar somente a coleta pendente, após comprovar uma nova rota da mesma loja? A análise anterior não será repetida.'))return;
+    await run(()=>api('autonomous.update',{action:'RECOVER_BROWSER',accountId:host.dataset.account,missionId:d.id,confirmed:true}),'Coleta recuperada.');
+    renderView();
+  },
+  'autonomous-stop':async d=>{
+    const host=autonomousAccount();
+    if(!confirm('Encerrar a missão e cancelar seus planos locais pendentes?'))return;
+    await run(()=>api('autonomous.update',{action:'STOP',accountId:host.dataset.account,missionId:d.id,confirmed:true}),'Missão encerrada.');
+    renderView();
+  },
   'director-save': async()=>{
     const accountId=directorAccount(),expectedRevision=$('#director-config').dataset.revision||null;
     const objectives=[...document.querySelectorAll('[data-director-goal]:checked')].map(el=>({goal:el.dataset.directorGoal,weight:Number(document.querySelector('[data-director-weight="'+el.dataset.directorGoal+'"]').value)}));
@@ -4070,7 +4256,7 @@ const ACTIONS = {
   },
   'director-detail':async d=>{
     const accountId=directorAccount(),result=await api('director.plan.get',{accountId,planId:d.id});
-    if(state.accountId===accountId&&$('#director-detail'))$('#director-detail').innerHTML='<h3>Prioridades por evidência</h3>'+table(['Anúncio','Prioridade','Contribuição histórica','Estoque (dias)'],(result.priorities||[]).map(x=>'<tr><td>'+esc(x.listingId)+'</td><td>'+esc(x.tier)+'</td><td>'+ (Number.isSafeInteger(x.historical?.profitCents)?brl(x.historical.profitCents):'Não conciliada')+'</td><td>'+ (typeof x.stockDays==='number'?num(x.stockDays,1):'Não observado')+'</td></tr>'),'Nenhuma análise concluída.')+'<p class="muted small">Contribuição histórica não é ganho previsto. Coletas adicionais devem seguir o agente de navegação autorizado.</p><button type="button" class="btn" data-act="nav" data-view="browserSync">Coletas e recuperação</button><details><summary>Recibos e decisões completas</summary><pre class="json">'+esc(JSON.stringify(result,null,2))+'</pre></details>'+directorObservationMarkup(result);
+    if(state.accountId===accountId&&$('#director-detail'))$('#director-detail').innerHTML='<h3>Prioridades por evidência</h3>'+table(['Anúncio','Prioridade','Contribuição histórica','Estoque (dias)'],(result.priorities||[]).map(x=>'<tr><td>'+esc(x.listingId)+'</td><td>'+esc(x.tier)+'</td><td>'+ (Number.isSafeInteger(x.historical?.profitCents)?brl(x.historical.profitCents):'Não conciliada')+'</td><td>'+ (typeof x.stockDays==='number'?num(x.stockDays,1):'Não observado')+'</td></tr>'),'Nenhuma análise concluída.')+directorReceiptMarkup(result)+'<p class="muted small">Contribuição histórica não é ganho previsto. Coletas adicionais devem seguir o agente de navegação autorizado.</p><button type="button" class="btn" data-act="nav" data-view="browserSync">Coletas e recuperação</button><details><summary>Recibos e decisões completas</summary><pre class="json">'+esc(JSON.stringify(result,null,2))+'</pre></details>'+directorObservationMarkup(result);
   },
   'director-observe':async d=>{
     const accountId=directorAccount(),form=$('#director-observation');
@@ -5044,6 +5230,14 @@ const ACTIONS = {
     if(!confirm('Enviar o código e o sintoma ao Gemini? Confirme que não há credenciais ou dados pessoais.'))return;
     const result=await api('autoupgrade.propose',{module,symptoms,currentCode,confirmedExternal:true});
     if(!result?.ok)throw Error(result?.message||'Proposta não gerada.');
+    toast(result.message);renderView();
+  },
+  'au-propose-local':async()=>{
+    const module=$('#au-mod').value.trim(),symptoms=$('#au-sym').value.trim(),localDiff=$('#au-local-diff').value;
+    if(!module||symptoms.length<5||!localDiff.trim())throw Error('Informe módulo, sintoma e diff local.');
+    if(!confirm('Registrar somente uma proposta local não testada, sem alterar arquivos?'))return;
+    const result=await api('autoupgrade.propose',{module,symptoms,localDiff,confirmedLocal:true});
+    if(!result?.ok)throw Error(result?.message||'Proposta local não registrada.');
     toast(result.message);renderView();
   },
   'au-inspect': async d=>{

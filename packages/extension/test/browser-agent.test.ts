@@ -16,7 +16,7 @@ function fixture(initialStorage:Record<string,any>={},initialTabs=new Map<number
   waitForTabComplete:async()=>{},marketplaceOf:()=>control.marketplace,AUTHORIZED_AREA_KINDS:new Set(['seller_dashboard']),readCapturePageInfo:async(id:number)=>({ok:true,accountId:control.account,pageKind:'seller_dashboard',url:tabs.get(id).url,filterSignature:control.filterSignature}),
   captureTab:async(_id:number,expected:any)=>{if(control.receiptMetadata&&expected.onPrepared)await expected.onPrepared({captureKey:expected.captureKey,receiptMethods:['capture.ingest','voc.ingestBatch']});control.captureCount++;control.captureScopes.push(expected.filterSignature);if(control.failCapture)throw Error('uncertain');return control.queuedCapture?{ok:false,queued:true,...(control.receiptMetadata?{captureKey:expected.captureKey,receiptMethods:['capture.ingest','voc.ingestBatch']}:{})}:{ok:true};},
   api:{} as Record<string,(...args:any[])=>any>};
- runInNewContext(code+'\nObject.assign(api,{browserAgentUrl,browserAgentPlan,browserAgentCommand,browserAgentTick,browserAgentParsePlan,browserAgentControls,browserAgentPrompt});',ctx);
+ runInNewContext(code+'\nObject.assign(api,{browserAgentUrl,browserAgentPlan,browserAgentCommand,browserAgentTick,browserAgentParsePlan,browserAgentControls,browserAgentPrompt,browserAgentHandoffDelay});',ctx);
  return {storage,tabs,events,control,api:ctx.api};
 }
 async function start(f:ReturnType<typeof fixture>,accountId?:string){
@@ -304,3 +304,19 @@ describe('4.2.2 durable recovery',()=>{
   }
  });
 });
+
+ describe('opt-in manual handoff checkpoint',()=>{
+  it('preserves existing jobs and Director; expires without extending the deadline',()=>{
+   const f=fixture(),delay=f.api.browserAgentHandoffDelay!;
+   expect(delay({seen:[]},100)).toBe(0);
+   expect(delay({seen:[],handoffOffer:true,directorJob:true},100)).toBe(0);
+   for(const key of ['handoffDetached','captureStarted','pendingReceipt','tabProgress','planPending'])expect(delay({seen:[],handoffOffer:true,[key]:true},100)).toBe(0);
+   expect(delay({seen:[root],handoffOffer:true},100)).toBe(0);
+   const job={seen:[],handoffOffer:true};expect(delay(job,100)).toBe(15000);
+   expect(delay(job,101)).toBe(14999);expect(delay(job,15100)).toBe(0);expect(delay(job,16000)).toBe(0);
+  });
+  it('does not opt in unless explicitly requested',async()=>{
+   const f=fixture();await start(f);expect((await f.api.browserAgentCommand!('status')).job.handoffOffer).toBe(false);
+   await f.api.browserAgentTick!();expect((await f.api.browserAgentCommand!('status')).job.seen).toEqual([root]);
+  });
+ });

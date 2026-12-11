@@ -150,6 +150,7 @@ export function bootstrap(options: BootstrapOptions = {}): Bootstrap {
 
   const service = new LocalService({
     dataDir,
+    ...(existsSync(join(__dirname,'parallel-agent-worker.cjs'))?{parallelWorkerPath:join(__dirname,'parallel-agent-worker.cjs')}:{}),
     db,
     secrets,
     tasks,

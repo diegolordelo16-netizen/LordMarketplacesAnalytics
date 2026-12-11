@@ -33,6 +33,8 @@ await build({
   logLevel: 'info',
 });
 
+await build({entryPoints:[join(root,'packages/local-agent/src/ai/parallel-agent-worker.ts')],outfile:join(outdir,'parallel-agent-worker.cjs'),bundle:true,platform:'node',target:'node22',format:'cjs',legalComments:'none',external:['node:*']});
+
 // Painel local (HTML/CSS/JS) é servido pelo próprio serviço.
 // O painel é servido direto de panel/src (index.html, app.js, app.css, prestart.*).
 // Manter uma cópia em dist/ criava duas versões divergentes do mesmo arquivo.

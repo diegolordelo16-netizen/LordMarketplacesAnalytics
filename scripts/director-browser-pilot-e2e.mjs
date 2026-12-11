@@ -55,6 +55,53 @@ try{
  const panel=await context.newPage();await panel.goto('chrome-extension://'+id+'/panel/panel.html');
  await panel.locator('#manual-port').fill(origin.split(':').at(-1));await panel.locator('#manual-token').fill(token);await panel.locator('#manual-save').click();
  await panel.waitForFunction(()=>document.querySelector('#manual-out')?.textContent?.includes('sinal de vida confirmado'),{},{timeout:60000});
+ if(process.env.LORD_HANDOFF_BROWSER_TEST==='1'){
+  // Use the actual panel, worker, browser tabs and real local service, no injected job state.
+  await panel.bringToFront();
+  await worker.evaluate(async origin=>browserAgentCommand('siteAdd',{origin,confirmed:true}),sellerOrigin);
+  await panel.locator('#agent-refresh').click();
+  await panel.locator('#agent-seeds').fill(url);
+  await panel.locator('#agent-limit').fill('1');
+  await panel.locator('#agent-account').selectOption('');
+  for(const name of ['scroll','menus','explore','read-routes','read-tabs','collect-tabs','ai-web','ai-api'])await panel.locator('#agent-'+name).uncheck();
+  await panel.locator('#agent-max-ai').fill('0');
+  await panel.locator('#agent-handoff-offer').check();
+  panel.once('dialog',d=>d.accept());
+  await panel.locator('#agent-start').click();
+  const deadline=Date.now()+45000;
+  while(Date.now()<deadline){
+   await panel.locator('#agent-refresh').click();
+   if((await panel.locator('#agent-state').textContent())?.includes('Página pronta:'))break;
+   await sleep(200);
+  }
+  assert.match(await panel.locator('#agent-state').textContent(),/Página pronta:/);
+  assert.ok(served.some(x=>x.path==='/anuncios'),'actual fixture page was requested');
+  const before=await worker.evaluate(()=>browserAgentLoad());
+  assert.equal(before.job.status,'RUNNING');assert.ok(Number.isInteger(before.job.tabId));
+  const tabId=before.job.tabId,jobId=before.job.id;
+  panel.once('dialog',d=>d.dismiss());
+  await panel.locator('#agent-handoff').click();
+  const cancelled=await worker.evaluate(()=>browserAgentLoad());
+  assert.equal(cancelled.job.status,'RUNNING');assert.equal(cancelled.job.tabId,tabId);assert.equal(cancelled.job.id,jobId);
+  panel.once('dialog',d=>d.accept());
+  await panel.locator('#agent-handoff').click();
+  await panel.waitForFunction(()=>document.querySelector('#agent-state')?.textContent?.startsWith('PAUSED'),{},{timeout:15000});
+  const handed=await worker.evaluate(async id=>({state:await browserAgentLoad(),tab:await chrome.tabs.get(id)}),tabId);
+  assert.equal(handed.state.job.id,jobId);assert.equal(handed.state.job.status,'PAUSED');assert.equal(handed.state.job.tabId,null);
+  assert.equal(handed.state.job.handoffDetached,true);assert.equal(handed.tab.id,tabId);assert.equal(handed.tab.url,url);assert.equal(handed.tab.active,true);
+  await panel.bringToFront();
+  for(let i=0;i<3;i++)await worker.evaluate(()=>browserAgentTick());
+  const retained=await worker.evaluate(async id=>({state:await browserAgentLoad(),tab:await chrome.tabs.get(id)}),tabId);
+  assert.equal(retained.state.job.status,'PAUSED');assert.equal(retained.state.job.tabId,null);assert.equal(retained.tab.id,tabId);
+  assert.equal(await panel.locator('#agent-handoff').isDisabled(),true);
+  await panel.locator('#agent-stop').click();
+  await panel.waitForFunction(()=>document.querySelector('#agent-state')?.textContent?.startsWith('STOPPED'),{},{timeout:15000});
+  const stopped=await worker.evaluate(async id=>({state:await browserAgentLoad(),tab:await chrome.tabs.get(id)}),tabId);
+  assert.equal(stopped.state.job.status,'STOPPED');assert.equal(stopped.tab.id,tabId);assert.equal(stopped.tab.url,url);
+  const report={platform:process.platform,browser:'Playwright Chromium',realExtension:true,realService:true,fixture:'synthetic-seller',jobId,tabId,cancelKeepsRunning:true,confirmPauses:true,sameTab:true,automaticTicks:3,noAutomaticResume:true,stopPreservesTab:true,passed:true};
+  writeFileSync(join(output,'browser-handoff-'+process.platform+'.json'),JSON.stringify(report,null,2));
+  console.log('BROWSER_HANDOFF_EVIDENCE '+JSON.stringify(report));
+ }else{
  const seller=await context.newPage();await seller.goto(url);
  const info=await worker.evaluate(async url=>{const tabs=await chrome.tabs.query({url});return readCapturePageInfo(tabs[0].id);},url);
  assert.equal(info.pageKind,'seller_listings');assert.equal(info.accountHandle,'Loja Director CI');assert.ok(info.accountId);
@@ -71,11 +118,27 @@ try{
  const policy=await ipc('director.policy.set',{accountId,expectedRevision:null,policy:{enabled:true,automatic:true,collectEvidence:true,objectives:[{goal:'PROFIT',weight:90}],maxSpecialists:1},confirmed:true});
  const vision=await ipc('capture.vision.set',{accountId,origin:sellerOrigin,expectedRevision:null,enabled:true,localQwen:false,confirmed:true});assert.equal(vision.localQwen,undefined);
  await worker.evaluate(async origin=>browserAgentCommand('siteAdd',{origin,confirmed:true}),sellerOrigin);
- const plan=await ipc('director.plan.create',{accountId,expectedRevision:policy.revision,requestId:randomUUID(),listingIds:[listing.id],days:30,automatic:true,confirmed:true});
- const step=await ipc('director.plan.step',{accountId,planId:plan.id,stepId:plan.steps[0].id,confirmed:true});
- assert.equal(step.plan.collections[0].status,'QUEUED',JSON.stringify(step.plan.collections));
- const jobId=step.plan.collections[0].id;
- phase='closed';await seller.close();await panel.bringToFront();
+ const autonomous=process.env.LORD_AUTONOMOUS_BROWSER_TEST==='1';
+ let missionId=null,jobId;
+ if(autonomous){
+  missionId=randomUUID();
+  phase='closed';await seller.close();await panel.bringToFront();
+  await ipc('autonomous.update',{action:'CREATE',accountId,mission:{missionId,title:'Revisar anúncio sintético',listingIds:[listing.id],days:30,cadenceMinutes:60,startsAt:new Date().toISOString(),expectedRevision:policy.revision,browserRead:true},confirmed:true});
+  // The actual packaged service owns its 60-second scheduler. No direct DB
+  // writes, fabricated receipts or manual Director step to advance this mission.
+  for(let i=0;i<160;i++){
+   const row=query(`SELECT c.id,c.status FROM autonomous_mission_batches b JOIN director_collections c ON c.plan_id=b.plan_id WHERE b.mission_id=?`,missionId);
+   if(row){assert.ok(['QUEUED','CLAIMED','RECONCILED'].includes(row.status),JSON.stringify(row));jobId=row.id;break;}
+   await sleep(500);
+  }
+  assert.ok(jobId,'recurring scheduler did not enqueue a real mission collection');
+ }else{
+  const plan=await ipc('director.plan.create',{accountId,expectedRevision:policy.revision,requestId:randomUUID(),listingIds:[listing.id],days:30,automatic:true,confirmed:true});
+  const step=await ipc('director.plan.step',{accountId,planId:plan.id,stepId:plan.steps[0].id,confirmed:true});
+  assert.equal(step.plan.collections[0].status,'QUEUED',JSON.stringify(step.plan.collections));
+  jobId=step.plan.collections[0].id;
+ }
+ if(!autonomous){phase='closed';await seller.close();await panel.bringToFront();}
  let row;
  for(let i=0;i<12;i++){
   await worker.evaluate(()=>directorBrowserTick());await sleep(400);
@@ -108,6 +171,8 @@ try{
   finally{await chrome.tabs.remove(tab.id);}
  },{url,accountId});
  assert.equal(blocked.reason,'LOGIN_OR_CHALLENGE');assert.deepEqual(counts(),before);
- const report={fixture:'synthetic-seller-not-real-account',realChromium:true,fixtureTransport:'loopback-https-pinned-test-certificate',realExtension:true,realServiceRestart:true,realSQLite:true,accountMatches:true,stock:15,receiptReconciled:true,replayed:true,noDuplicates:true,qwenDisabled:true,loginBlocked:true,counts:before};
- writeFileSync(join(output,'director-browser-pilot.json'),JSON.stringify(report,null,2));console.log('DIRECTOR_BROWSER_PILOT '+JSON.stringify(report));
+ if(autonomous){const status=await ipc('autonomous.status',{accountId});assert.equal(status.missions.find(m=>m.id===missionId).collections[0].status,'RECONCILED');await ipc('autonomous.update',{action:'STOP',accountId,missionId,confirmed:true});assert.deepEqual(counts(),before);}
+ const report={autonomousMission:autonomous,fixture:'synthetic-seller-not-real-account',realChromium:true,fixtureTransport:'loopback-https-pinned-test-certificate',realExtension:true,realServiceRestart:true,realSQLite:true,accountMatches:true,stock:15,receiptReconciled:true,replayed:true,noDuplicates:true,qwenDisabled:true,loginBlocked:true,counts:before};
+ writeFileSync(join(output,autonomous?'autonomous-browser-mission.json':'director-browser-pilot.json'),JSON.stringify(report,null,2));console.log('DIRECTOR_BROWSER_PILOT '+JSON.stringify(report));
+ }
 }finally{await context?.close();if(fixtureServer)await new Promise(resolve=>fixtureServer.close(resolve));if(child?.exitCode===null){const exited=once(child,'exit');child.kill();await exited;}rmSync(profile,{recursive:true,force:true});rmSync(data,{recursive:true,force:true});}
