@@ -226,7 +226,21 @@ jobs:
         with:
           name: MarketplaceIntelligence-validated-update
           path: update-payload/
+          # The signed-off inventory includes dotfiles from the bundled OCR runtime.
+          include-hidden-files: true
           if-no-files-found: error
+      - uses: actions/download-artifact@v4
+        if: ${{ !startsWith(github.head_ref, 'pilot/') && !startsWith(github.ref_name, 'pilot/') }}
+        with:
+          name: MarketplaceIntelligence-validated-update
+          path: update-payload-roundtrip/
+      - name: Verify actual uploaded update artifact against original manifest
+        if: ${{ !startsWith(github.head_ref, 'pilot/') && !startsWith(github.ref_name, 'pilot/') }}
+        shell: pwsh
+        run: |
+          node --input-type=module -e 'import { createHash } from "node:crypto"; import { readFileSync } from "node:fs"; import { verifyPayload } from "./installer/scripts/update-manager.mjs"; const sha=createHash("sha256").update(readFileSync("update-payload/update-manifest.json")).digest("hex"); const verified=verifyPayload("update-payload-roundtrip",sha); if(verified.commit!==process.env.GITHUB_SHA) throw Error("commit divergente"); console.log("UPDATE_ARTIFACT_ROUNDTRIP_PASS",verified.commit,Object.keys(verified.files).length,sha);'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item -LiteralPath update-payload-roundtrip -Recurse -Force
       - name: Install Inno Setup
         if: ${{ !startsWith(github.head_ref, 'pilot/') && !startsWith(github.ref_name, 'pilot/') }}
         run: choco install innosetup --no-progress -y
