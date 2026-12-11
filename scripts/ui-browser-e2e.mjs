@@ -463,10 +463,54 @@ try{
     results.push({view:key,status,variants,...(status==='error'?{error:await view.innerText()}:{} )});
     await page.setViewportSize({width:1440,height:1000});
   }
+  // Cover the three navigation-only gaps where the underlying action is
+  // available today. All inputs are synthetic, all requests stay on loopback.
+  activeModule=null;
+  const targetedActions=[];
+  const openModule=async key=>{
+    await page.locator('#nav-groups [data-view="'+key+'"]').evaluate(el=>{el.closest('details')?.setAttribute('open','');el.click();});
+    await page.locator('#view[data-render-view="'+key+'"][data-render-state=ready]').waitFor();
+  };
+  const exerciseIpc=async(action,method,out)=>{
+    const pending=page.waitForResponse(res=>res.url().endsWith('/api/ipc')&&res.request().postDataJSON()?.method===method);
+    await page.locator('[data-act="'+action+'"]').click();
+    const response=await pending,body=await response.json();
+    assert.equal(body.ok,true,method+' rejected');
+    assert.notEqual(body.result?.ok,false,method+' handler rejected');
+    await page.locator(out+' tbody tr').first().waitFor();
+    targetedActions.push({view:'finance',action,method,result:'PASS'});
+  };
+  await openModule('finance');
+  await exerciseIpc('finance-simulate','finance.simulate','#finance-out');
+  await exerciseIpc('bundle-simulate','finance.bundle.simulate','#bundle-out');
+  await openModule('pricing');
+  for(const [id,value] of [['pr-cost','100'],['pr-min','15'],['pr-comm','16'],['pr-fixed','5'],['pr-tax','6'],['pr-ship','0'],['pr-comp','180'],['pr-cur','200']])await page.locator('#'+id).fill(value);
+  await page.locator('[data-act=price-calc]').click();
+  const floor=await page.locator('#price-out .kpi').first().innerText();
+  assert.match(floor,/166,67/,'Local price floor must round upward to 16667 cents');
+  targetedActions.push({view:'pricing',action:'price-calc',result:'PASS',transport:'LOCAL'});
+  await page.locator('#pr-min').fill('90');
+  await page.locator('[data-act=price-calc]').click();
+  assert.match(await page.locator('#price-out .kpi').first().innerText(),/impossível/);
+  targetedActions.push({view:'pricing',action:'price-calc-impossible-margin',result:'PASS',transport:'LOCAL'});
+  await openModule('prestart');
+  const environment=page.waitForResponse(res=>new URL(res.url()).pathname==='/api/prestart'&&res.status()===200);
+  const extension=page.waitForResponse(res=>new URL(res.url()).pathname==='/api/prestart/extension'&&res.status()===200);
+  await page.locator('[data-act=prestart-refresh]').click();
+  await Promise.all([environment,extension]);
+  await page.locator('#view[data-render-view=prestart][data-render-state=ready]').waitFor();
+  assert.ok(await page.locator('#view').getByText('Heartbeat autenticado:',{exact:false}).isVisible());
+  targetedActions.push({view:'prestart',action:'prestart-refresh',result:'PASS',transport:'HTTP',routes:['/api/prestart','/api/prestart/extension']});
+  // Radar's two current registration buttons call read-only IPCs. Do not
+  // treat a successful SELECT as evidence of a committed manual record.
+  targetedActions.push({view:'market',action:'mk-snapshot',method:'market.categorySnapshot',result:'REVIEW_READ_ONLY_HANDLER'});
+  targetedActions.push({view:'market',action:'op-add',method:'market.opportunities',result:'REVIEW_READ_ONLY_HANDLER'});
+  writeReportEvidence(join(output,'targeted-module-actions.json'),JSON.stringify(targetedActions,null,2));
+  console.log('TARGETED_MODULE_ACTION_EVIDENCE '+JSON.stringify({passed:targetedActions.filter(a=>a.result==='PASS').length,review:targetedActions.filter(a=>a.result!=='PASS').length,commercialStoreTested:false}));
   activeModule=null;
   page.off('request',observeRequest);page.off('response',observeResponse);
   await Promise.allSettled(responseReads);
-  const functional=results.map(row=>({view:row.view,renderState:row.status,visibleControls:row.variants[0].visibleControls,controlInventory:row.variants[0].controlInventory,navigationIpc:observedByView.get(row.view),coverage:'NAVIGATION_ONLY',allControlsExercised:false,commercialStoreTested:false}));
+  const functional=results.map(row=>({view:row.view,renderState:row.status,visibleControls:row.variants[0].visibleControls,controlInventory:row.variants[0].controlInventory,navigationIpc:observedByView.get(row.view),targetedActions:targetedActions.filter(a=>a.view===row.view),coverage:targetedActions.some(a=>a.view===row.view&&a.result==='PASS')?'NAVIGATION_AND_TARGETED_ACTIONS':'NAVIGATION_ONLY',allControlsExercised:false,commercialStoreTested:false}));
   assert.equal(functional.length,57);
   assert.ok(functional.some(r=>r.navigationIpc.some(i=>i.result==='ACCEPTED')),'Expected actual authenticated IPC responses');
   writeReportEvidence(join(output,'module-functional-navigation-matrix.json'),JSON.stringify(functional,null,2));
