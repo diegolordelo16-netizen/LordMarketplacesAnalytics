@@ -729,16 +729,17 @@ async function viewKeywords() {
 
 // ------------------------------------------------------------------ RADAR DE MERCADO
 async function viewMarket() {
+  if(!state.accountId)return card('Radar de mercado','<p>Selecione uma loja ativa para registrar observações.</p>');
   return card('Snapshot de categoria', `
     <div class="form-grid">
-      <label>Marketplace <input id="mk-mp" value="mercado_livre"></label>
+      <label>Marketplace da loja <input id="mk-mp" value="${esc(state.activeAccounts?.find(a=>a.id===state.accountId)?.marketplace||'')}" readonly></label>
       <label>Categoria <input id="mk-cat" placeholder="Capacetes"></label>
       <label>Preço mínimo (R$) <input id="mk-min" type="number" step="0.01"></label>
       <label>Preço mediano (R$) <input id="mk-med" type="number" step="0.01"></label>
       <label>Preço máximo (R$) <input id="mk-max" type="number" step="0.01"></label>
       <label>Anúncios observados <input id="mk-count" type="number"></label>
     </div>
-    <div class="actions"><button class="btn primary" data-act="mk-snapshot">Registrar snapshot</button></div>`)
+    <label>Referência da evidência <input id="mk-evidence" maxlength="500" placeholder="Relatório, data ou origem"></label><div class="actions"><button class="btn primary" data-act="mk-snapshot">Registrar snapshot</button></div><div id="mk-result" aria-live="polite"></div>`)
   + card('Oportunidades de produto', `
     <div class="form-grid">
       <label>Termo/nicho <input id="op-term" placeholder="capacete infantil"></label>
@@ -746,8 +747,8 @@ async function viewMarket() {
       <label>Concorrência (0-100) <input id="op-comp" type="number" min="0" max="100"></label>
       <label>Margem projetada (%) <input id="op-margin" type="number" step="0.1"></label>
     </div>
-    <div class="actions"><button class="btn primary" data-act="op-add">Registrar oportunidade</button></div>
-    <p class="muted small">O score explica os componentes; sem dados mínimos ele fica "dados insuficientes".</p>`);
+    <label>Referência da evidência <input id="op-evidence" maxlength="500" placeholder="Relatório, data ou origem"></label><div class="actions"><button class="btn primary" data-act="op-add">Registrar oportunidade</button></div><div id="op-result" aria-live="polite"></div>
+    <p class="muted small">Premissas manuais não verificadas: não geram score comprovado nem alteram o marketplace.</p>`);
 }
 
 // ------------------------------------------------------------------ CONCORRÊNCIA (núcleo)
@@ -4838,19 +4839,23 @@ const ACTIONS = {
   },
 
   'mk-snapshot': async () => {
-    await run(() => api('market.categorySnapshot', {
-      marketplace: $('#mk-mp').value.trim(), category: $('#mk-cat').value.trim(),
-      minPriceCents: Math.round((Number($('#mk-min').value) || 0) * 100) || null,
-      medianPriceCents: Math.round((Number($('#mk-med').value) || 0) * 100) || null,
-      maxPriceCents: Math.round((Number($('#mk-max').value) || 0) * 100) || null,
-      observedListings: Number($('#mk-count').value) || null,
-    }), 'Snapshot de categoria registrado.');
+    const accountId=state.accountId,host=$('#mk-result');
+    if(!accountId)throw Error('Selecione uma loja.');
+    const n=id=>$(id).value.trim()===''?null:Number($(id).value);
+    const cents=id=>{const v=n(id);return v===null?null:Math.round(v*100);};
+    const result=await api('market.categorySnapshot.record',{accountId,marketplace:$('#mk-mp').value,category:$('#mk-cat').value.trim(),minPriceCents:cents('#mk-min'),medianPriceCents:cents('#mk-med'),maxPriceCents:cents('#mk-max'),observedListings:n('#mk-count'),evidenceRef:$('#mk-evidence').value.trim(),confirmed:true});
+    if(!result.ok||!result.id)throw Error('Registro não confirmado; consulte a auditoria antes de repetir.');
+    if(host?.isConnected&&state.accountId===accountId)host.textContent='Registrado localmente: '+result.id+' — fonte manual não verificada.';
+    toast('Snapshot de categoria registrado.');
   },
   'op-add': async () => {
-    await run(() => api('market.opportunities', {
-      term: $('#op-term').value.trim(), demand: Number($('#op-demand').value),
-      competition: Number($('#op-comp').value), marginPct: Number($('#op-margin').value),
-    }), 'Oportunidade registrada.');
+    const accountId=state.accountId,host=$('#op-result');
+    if(!accountId)throw Error('Selecione uma loja.');
+    const n=id=>$(id).value.trim()===''?null:Number($(id).value);
+    const result=await api('market.opportunity.record',{accountId,marketplace:$('#mk-mp').value,term:$('#op-term').value.trim(),demand:n('#op-demand'),competition:n('#op-comp'),marginPct:n('#op-margin'),evidenceRef:$('#op-evidence').value.trim(),confirmed:true});
+    if(!result.ok||!result.id)throw Error('Registro não confirmado; consulte a auditoria antes de repetir.');
+    if(host?.isConnected&&state.accountId===accountId)host.textContent='Registrado localmente: '+result.id+' — score não verificado.';
+    toast('Oportunidade registrada.');
   },
 
   'price-calc': async () => {

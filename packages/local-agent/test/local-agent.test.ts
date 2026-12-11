@@ -6025,3 +6025,45 @@ it('lista filas por loja sem cruzar lotes e permite reservas simultâneas de loj
  expect((await call('sync.claimAccount',{batchId:first.batchId,accountId:b})).result).toMatchObject({claimed:false});
  expect((await call('sync.claimAccount',{batchId:second.batchId,accountId:a})).result).toMatchObject({claimed:false});
 });
+
+it('persiste registros manuais do Radar com autoria e escopo, sem transformar premissas em score',async()=>{
+ const accountId='radar-a',other='radar-b';seedImportAccount(accountId);seedImportAccount(other);
+ const scope={accountId,marketplace:'mercado_livre',confirmed:true,evidenceRef:'relatorio sintetico CI'};
+ const snapshot={...scope,category:'Capacetes CI',minPriceCents:0,medianPriceCents:null,maxPriceCents:15000,observedListings:3};
+ const opportunity={...scope,term:'Nicho CI',demand:0,competition:null,marginPct:-5};
+ const a=await call('market.categorySnapshot.record',snapshot),b=await call('market.opportunity.record',opportunity);
+ expect(a.ok,JSON.stringify(a.error)).toBe(true);expect(b.ok,JSON.stringify(b.error)).toBe(true);
+ const ai=(a.result as {id:string}).id,bi=(b.result as {id:string}).id;
+ const row=db.row<any>('SELECT * FROM category_snapshots WHERE id=?',ai)!;
+ expect(row).toMatchObject({account_id:accountId,source_class:'F_USER_INPUT',sample_size:3});
+ expect(JSON.parse(row.data_json)).toMatchObject({minPriceCents:0,medianPriceCents:null,maxPriceCents:15000,classification:'MANUAL_UNVERIFIED'});
+ const opp=db.row<any>('SELECT * FROM product_opportunities WHERE id=?',bi)!;
+ expect(opp.account_id).toBe(accountId);expect(JSON.parse(opp.validation_plan_json)).toMatchObject({demand:0,competition:null,marginPct:-5,sourceClass:'F_USER_INPUT'});
+ expect(db.row('SELECT score,confidence FROM opportunity_scores WHERE product_opportunity_id=?',bi)).toMatchObject({score:null,confidence:null});
+ const audit=db.rows<any>("SELECT entity_id,actor_user_id,account_id,correlation_id FROM audit_log WHERE action IN ('MARKET_CATEGORY_RECORD','MARKET_OPPORTUNITY_RECORD')");
+ expect(audit).toHaveLength(2);expect(audit.every(r=>r.account_id===accountId&&r.actor_user_id&&r.correlation_id)).toBe(true);
+ expect(JSON.parse(row.data_json).recordedBy).toBe(audit.find(r=>r.entity_id===ai).actor_user_id);
+ expect((await call('market.categorySnapshot',{accountId,marketplace:'mercado_livre',category:snapshot.category})).result).toHaveLength(1);
+ expect((await call('market.categorySnapshot',{accountId:other,marketplace:'mercado_livre',category:snapshot.category})).result).toEqual([]);
+ expect((await call('market.opportunities',{accountId:other})).result).toEqual([]);
+ expect((await call('market.opportunities',{})).result).toEqual([]);
+ expect((await call('market.categorySnapshot.record',{...snapshot,marketplace:'shopee'})).ok).toBe(false);
+ expect((await call('market.categorySnapshot.record',{...snapshot,minPriceCents:20000})).ok).toBe(false);
+ expect((await call('market.opportunity.record',{...opportunity,demand:101})).ok).toBe(false);
+ expect((await call('market.opportunity.record',{...opportunity,confirmed:false})).ok).toBe(false);
+ const {hash,salt}=hashPassword('senha-radar-view-123');
+ db.db.prepare('INSERT INTO users(id,email,display_name,role,password_hash,password_salt,is_active,created_at) VALUES(?,?,?,?,?,?,1,?)').run('radar-view','radar-view@local.test','Viewer','visualizador',hash,salt,new Date().toISOString());
+ const login=await service.handle({id:'l',protocolVersion:1,method:'auth.login',payload:{email:'radar-view@local.test',password:'senha-radar-view-123'}});
+ const viewerToken=(login.result as {token:string}).token;
+ for(const [method,payload] of [['market.categorySnapshot.record',snapshot],['market.opportunity.record',opportunity]] as const){
+  const denied=await service.handle({id:'v',protocolVersion:1,method,payload,token:viewerToken});expect(denied.error?.code).toBe('FORBIDDEN');
+ }
+ db.db.exec("CREATE TRIGGER reject_radar_audit BEFORE INSERT ON audit_log WHEN NEW.action='MARKET_CATEGORY_RECORD' BEGIN SELECT RAISE(ABORT,'audit offline'); END");
+ expect((await call('market.categorySnapshot.record',snapshot)).ok).toBe(false);
+ db.db.exec('DROP TRIGGER reject_radar_audit');
+ expect(db.rows('SELECT id FROM category_snapshots')).toHaveLength(1);
+ expect(db.rows('SELECT id FROM product_opportunities')).toHaveLength(1);
+ db.close();db=new LocalDatabase({file:join(dir,'test.db')});db.migrate();service=build();
+ expect(db.row('SELECT id FROM category_snapshots WHERE id=?',ai)).toMatchObject({id:ai});
+ expect(db.row('SELECT id FROM product_opportunities WHERE id=?',bi)).toMatchObject({id:bi});
+});

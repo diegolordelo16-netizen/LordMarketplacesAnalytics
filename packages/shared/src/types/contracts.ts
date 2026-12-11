@@ -241,6 +241,8 @@ export const IPC_METHODS = [
   'competitor.monitoring.history',
   'competitor.stats',
   'market.categorySnapshot',
+  'market.categorySnapshot.record',
+  'market.opportunity.record',
   'growth.orderImport.preview',
   'growth.regional.get',
   'growth.regional.set',

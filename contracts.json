@@ -916,7 +916,10 @@
     "offset": "optional",
     "limit": "1..200"
   },
-  "market.opportunities": "accountId?",
+  "market.categorySnapshot": {"marketplace":"string","category":"string","accountId":"optional; unscoped legacy records if absent"},
+  "market.categorySnapshot.record": {"accountId":"active account","marketplace":"matching marketplace","category":"nonempty","minPriceCents":"integer or null","medianPriceCents":"integer or null","maxPriceCents":"integer or null","observedListings":"nonnegative integer or null","evidenceRef":"manual source reference","confirmed":true},
+  "market.opportunity.record": {"accountId":"active account","marketplace":"matching marketplace","term":"nonempty","demand":"0..100 or null","competition":"0..100 or null","marginPct":"-100..100 or null","evidenceRef":"manual source reference","confirmed":true},
+  "market.opportunities": "accountId?; unscoped legacy records if absent",
   "growth.initiative.upsert": {
     "id": "optional existing initiative",
     "accountId": "optional account or null",

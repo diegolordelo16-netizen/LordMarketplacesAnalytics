@@ -501,10 +501,35 @@ try{
   await page.locator('#view[data-render-view=prestart][data-render-state=ready]').waitFor();
   assert.ok(await page.locator('#view').getByText('Heartbeat autenticado:',{exact:false}).isVisible());
   targetedActions.push({view:'prestart',action:'prestart-refresh',result:'PASS',transport:'HTTP',routes:['/api/prestart','/api/prestart/extension']});
-  // Radar's two current registration buttons call read-only IPCs. Do not
-  // treat a successful SELECT as evidence of a committed manual record.
-  targetedActions.push({view:'market',action:'mk-snapshot',method:'market.categorySnapshot',result:'REVIEW_READ_ONLY_HANDLER'});
-  targetedActions.push({view:'market',action:'op-add',method:'market.opportunities',result:'REVIEW_READ_ONLY_HANDLER'});
+  await openModule('market');
+  assert.equal(await page.locator('#mk-mp').inputValue(),'mercado_livre');
+  for(const [id,value] of [['mk-cat','Capacetes Radar CI'],['mk-min','0'],['mk-max','150'],['mk-count','3'],['mk-evidence','Relatorio sintetico CI'],['op-term','Nicho Radar CI'],['op-demand','0'],['op-margin','-5'],['op-evidence','Premissas sinteticas CI']])await page.locator('#'+id).fill(value);
+  const radarRecord=async(action,method,outputId)=>{
+    const pending=page.waitForResponse(res=>res.url().endsWith('/api/ipc')&&res.request().postDataJSON()?.method===method);
+    await page.locator('[data-act="'+action+'"]').click();
+    const body=await (await pending).json();
+    assert.equal(body.ok,true,JSON.stringify(body.error));assert.equal(body.result.ok,true);assert.ok(body.result.id);
+    await page.waitForFunction(id=>document.querySelector(id)?.textContent.includes('Registrado localmente:'),outputId);
+    return body.result.id;
+  };
+  const snapshotId=await radarRecord('mk-snapshot','market.categorySnapshot.record','#mk-result');
+  const opportunityId=await radarRecord('op-add','market.opportunity.record','#op-result');
+  const radarDb=new DatabaseSync(join(data,'marketplace-intelligence.db'),{readOnly:true});
+  try{
+    const snap=radarDb.prepare('SELECT * FROM category_snapshots WHERE id=?').get(snapshotId);
+    assert.equal(snap.account_id,'premium-e2e');assert.equal(snap.source_class,'F_USER_INPUT');
+    const metrics=JSON.parse(snap.data_json);assert.equal(metrics.minPriceCents,0);assert.equal(metrics.medianPriceCents,null);
+    const opp=radarDb.prepare('SELECT * FROM product_opportunities WHERE id=?').get(opportunityId);
+    assert.equal(opp.account_id,'premium-e2e');const evidence=JSON.parse(opp.validation_plan_json);assert.equal(evidence.demand,0);assert.equal(evidence.competition,null);
+    const score=radarDb.prepare('SELECT score,confidence FROM opportunity_scores WHERE product_opportunity_id=?').get(opportunityId);assert.equal(score.score,null);assert.equal(score.confidence,null);
+    for(const id of [snapshotId,opportunityId]){
+      const audit=radarDb.prepare("SELECT account_id,actor_user_id,correlation_id FROM audit_log WHERE entity_id=? AND action IN ('MARKET_CATEGORY_RECORD','MARKET_OPPORTUNITY_RECORD')").get(id);
+      assert.equal(audit.account_id,'premium-e2e');assert.ok(audit.actor_user_id&&audit.correlation_id);
+    }
+  }finally{radarDb.close();}
+  targetedActions.push({view:'market',action:'mk-snapshot',method:'market.categorySnapshot.record',result:'PASS',persisted:true});
+  targetedActions.push({view:'market',action:'op-add',method:'market.opportunity.record',result:'PASS',persisted:true});
+  console.log('MARKET_RADAR_PERSISTENCE_EVIDENCE real UI, authenticated IPC, SQLite rows and scoped audit PASS');
   writeReportEvidence(join(output,'targeted-module-actions.json'),JSON.stringify(targetedActions,null,2));
   console.log('TARGETED_MODULE_ACTION_EVIDENCE '+JSON.stringify({passed:targetedActions.filter(a=>a.result==='PASS').length,review:targetedActions.filter(a=>a.result!=='PASS').length,commercialStoreTested:false}));
   activeModule=null;

@@ -17,7 +17,7 @@ export const STOPPED_METHODS=new Set([
  'variation.api.createUpOffer','variation.api.create','variation.api.remove','variation.api.editStock',
  'analysis.run','analysis.schedule.create','report.schedule.create','agent.run','agent.debate','agent.workspace.ask','ai.providers.benchmark','forecast.run','control.simulate',
  'connector.sync','connector.test','seo.external.volume','seo.external.research','seo.watch.create','keyword.googleVolume','gemini.testKey','autoupgrade.propose','autoupgrade.apply','autoupgrade.rollback',
- 'competitor.search','competitor.reanalyze','competitor.searchPlan',
+ 'competitor.search','competitor.reanalyze','competitor.searchPlan','market.categorySnapshot.record','market.opportunity.record',
 ]);
 export function effectivePermission(role:AccessRole,denied:readonly Permission[],permission:Permission):boolean{
  return roleHasPermission(role,permission)&&(role==='super_admin'||!denied.includes(permission));
