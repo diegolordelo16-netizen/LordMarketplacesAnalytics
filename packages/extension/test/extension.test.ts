@@ -1386,3 +1386,20 @@ it('encerra interrupção com contagens persistidas, sem repetir captura ou sobr
  expect(await vm.runInContext('finalizeInterruptedSync("b","a","lease")',ctx)).toMatchObject({status:'FAILED'});
  expect(calls[1]?.payload).toMatchObject({pagesScanned:0,pagesSucceeded:0});
 });
+
+it('distingue pesquisa vazia, layout, carregamento e login sem salvar observação',()=>{
+ const source=readFileSync(join(ext,'service-worker.js'),'utf8');
+ const code=source.slice(source.indexOf('function collectPublicCompetitorCards(){'),source.indexOf('/** Ponte para o painel lateral'));
+ const el=(text:string)=>({innerText:text,textContent:text,getClientRects:()=>[{}]});
+ const ctx=vm.createContext({URL,location:{href:'https://lista.mercadolivre.com.br/capacete'},window:{getComputedStyle:()=>({visibility:'visible',display:'block'})},document:{readyState:'complete',querySelector:()=>null,querySelectorAll:()=>[]}});
+ const read=()=>vm.runInContext(code+';collectPublicCompetitorCards()',ctx);
+ expect(read().error).toContain('LAYOUT_NAO_RECONHECIDO');
+ ctx.document.querySelectorAll=(sel:string)=>sel.startsWith('main')?[el('Nenhum produto encontrado')]:[];
+ expect(read().error).toContain('SEM_RESULTADOS_OBSERVADOS');
+ ctx.document.readyState='loading';
+ expect(read().error).toContain('CARREGANDO');
+ ctx.document.readyState='complete';ctx.document.querySelector=()=>el('');
+ expect(read().error).toContain('LOGIN_OU_DESAFIO');
+ ctx.location.href='https://www.mercadolivre.com.br/login';
+ expect(read().error).toContain('LOGIN_OU_DESAFIO');
+});

@@ -320,3 +320,11 @@ describe('4.2.2 durable recovery',()=>{
    await f.api.browserAgentTick!();expect((await f.api.browserAgentCommand!('status')).job.seen).toEqual([root]);
   });
  });
+
+it('oferta do Director depende de aba previamente verificada e não prorroga prazo',()=>{
+ const {api}=fixture();const delay=api.browserAgentHandoffDelay!;
+ const j={directorJob:true,directorHandoffReady:true,seen:[]};
+ expect(delay(j,100)).toBe(15000);expect(delay(j,15100)).toBe(0);
+ expect(delay({...j,pendingReceipt:{}},101)).toBe(0);
+ expect(delay({...j,directorHandoffReady:false},101)).toBe(0);
+});

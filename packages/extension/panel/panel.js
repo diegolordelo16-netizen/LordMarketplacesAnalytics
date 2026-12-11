@@ -946,8 +946,8 @@ async function renderBrowserAgent(){
  if(j?.pendingReceipt)$('agent-state').textContent+=' · Aguardando confirmação da captura'+(j.pendingReceipt.kind==='TAB'?' da aba de relatório':'')+'. A retomada é automática.';
  $('agent-log').textContent=[...(j?.results??[]).slice(-15).map(v=>v.state+' · '+v.url+(v.tabCaptures?.length?' · abas: '+v.tabCaptures.map(t=>t.state).join(', '):'')+(v.layoutChanged?' · layout alterado':'')+(v.controls?' · '+JSON.stringify(v.controls):'')+(v.planSource?' · plano '+v.planSource+(v.category?' / '+v.category:''):'')),...s.log.slice(-10).map(v=>v.at+' · '+v.event+(v.origin?' · '+v.origin:''))].join('\n');
  const busy=j&&['RUNNING','PAUSED'].includes(j.status);
- $('agent-handoff').disabled=!busy||j?.directorJob===true||j?.handoffDetached===true||!!(j?.captureStarted||j?.pendingReceipt||j?.tabProgress||j?.planPending);
- $('agent-start').disabled=!!busy;$('agent-pause').disabled=j?.status!=='RUNNING';$('agent-resume').disabled=j?.status!=='PAUSED';$('agent-stop').disabled=!busy;
+ $('agent-handoff').disabled=!busy||(j?.directorJob===true&&(!j.directorHandoffReady||j.status!=='RUNNING'||j.tabId==null))||j?.handoffDetached===true||!!(j?.captureStarted||j?.pendingReceipt||j?.tabProgress||j?.planPending);
+ $('agent-start').disabled=!!busy;$('agent-pause').disabled=j?.status!=='RUNNING';$('agent-resume').disabled=j?.status!=='PAUSED'||(j?.directorJob===true&&j?.handoffDetached===true);$('agent-stop').disabled=!busy;
 }
 async function browserAgentPanelAction(action,payload){
  const r=await call('browser.agent.'+action,payload??{});

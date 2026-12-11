@@ -2187,8 +2187,12 @@ function collectPublicCompetitorCards(){
     page.hostname==='lista.mercadolivre.com.br'?'mercado_livre':
     page.hostname==='shopee.com.br'&&page.pathname==='/search'&&page.searchParams.has('keyword')?'shopee':
     page.hostname==='www.amazon.com.br'&&page.pathname==='/s'&&page.searchParams.has('k')?'amazon':null:null;
-  if(!mp)return {error:'Abra uma busca pública reconhecida.'};
+  const blockedRoute=/(?:^|\/)(?:login|signin|auth|captcha|challenge|security-check)(?:\/|$)/i.test(page.pathname)||/^(?:login|auth)\./i.test(page.hostname);
+  if(blockedRoute)return {error:'LOGIN_OU_DESAFIO: regularize a sessão manualmente; nada foi salvo.'};
+  if(!mp)return {error:'DESTINO_NAO_RECONHECIDO: abra uma busca pública autorizada.'};
   const visible=el=>Boolean(el&&el.getClientRects().length&&window.getComputedStyle(el).visibility!=='hidden'&&window.getComputedStyle(el).display!=='none');
+  if(visible(document.querySelector?.('input[type="password"], form[action*="login"], iframe[src*="captcha"], [data-testid="captcha"], [id="captcha"]')))return {error:'LOGIN_OU_DESAFIO: controle visível; nenhuma tentativa de contorno.'};
+  if(document.readyState==='loading'||visible(document.querySelector?.('main [aria-busy="true"], main [role="progressbar"]')))return {error:'CARREGANDO: aguarde a conclusão da página.'};
   const selector=mp==='mercado_livre'?'.ui-search-layout__item':mp==='shopee'?'.shopee-search-item-result__item, [data-sqe="item"]':'[data-component-type="s-search-result"][data-asin]';
   const cards=[...document.querySelectorAll(selector)].filter(visible),seen=new Set(),candidates=[];
   const text=el=>visible(el)?String(el.innerText||el.textContent||'').trim():'';
@@ -2229,6 +2233,11 @@ function collectPublicCompetitorCards(){
       break;
     }
   }
+  if(!candidates.length){
+    const empty=[...document.querySelectorAll('main h1,main h2,main [role="status"],.ui-search-rescue__title')].filter(visible).some(el=>/^(?:nenhum resultado(?: encontrado)?|nenhum produto encontrado|não encontramos (?:resultados|produtos|anúncios)(?: para (?:a|sua) busca)?|no results(?: found)?)[.!]?$/i.test(text(el)));
+    if(empty&&!cards.length)return {error:'SEM_RESULTADOS_OBSERVADOS: página informa ausência de resultados; dados insuficientes.'};
+    return {error:cards.length?'CARTOES_SEM_IDENTIDADE: cartões visíveis sem título/ID/link verificáveis.':'LAYOUT_NAO_RECONHECIDO: sem cartões reconhecidos nem aviso explícito de ausência.'};
+  }
   return {marketplace:mp,sourceUrl:page.href,observedAt:new Date().toISOString(),candidates};
 }
 /** Ponte para o painel lateral e para o popup. */
@@ -2265,16 +2274,28 @@ async function executePublicCompetitorPlan(input){
             temporary=await chrome.tabs.create({url:'about:blank',active:false});
             await new Promise(resolve=>setTimeout(resolve,250));
             await chrome.tabs.update(temporary.id,{url:url.href});
-            await waitForTabComplete(temporary.id,url.href,10000);
+            try{await waitForTabComplete(temporary.id,url.href,10000);}catch{
+              const observed=await chrome.tabs.get(temporary.id).catch(()=>null);
+              if(!observed)throw Error('ABA_INDISPONIVEL: a aba de pesquisa foi fechada.');
+              const actual=new URL(observed.url||'about:blank');
+              if(/(?:^|\/)(?:login|signin|auth|captcha|challenge|security-check)(?:\/|$)/i.test(actual.pathname)||/^(?:login|auth)\./i.test(actual.hostname))throw Error('LOGIN_OU_DESAFIO: regularize a sessão manualmente.');
+              if(observed.url!==url.href&&observed.status==='complete')throw Error('REDIRECIONAMENTO: destino diferente da pesquisa solicitada.');
+              throw Error('TIMEOUT_CARREGAMENTO: página não confirmou o carregamento no prazo.');
+            }
             let captured;
             for(let attempt=0;attempt<4;attempt++){
-              const results=await chrome.scripting.executeScript({target:{tabId:temporary.id},func:collectPublicCompetitorCards});
-              captured=results[0]?.result;
-              if(captured?.error||captured?.candidates?.length)break;
+              const results=await chrome.scripting.executeScript({target:{tabId:temporary.id},func:collectPublicCompetitorCards}).catch(()=>null);
+              captured=results?.[0]?.result;
+              if(!captured)throw Error('LEITOR_INDISPONIVEL: extensão não recebeu resposta da página.');
+              if(captured.candidates?.length||captured.error?.startsWith('LOGIN_OU_DESAFIO')||captured.error?.startsWith('DESTINO_NAO_RECONHECIDO')||captured.error?.startsWith('SEM_RESULTADOS_OBSERVADOS'))break;
               await new Promise(resolve=>setTimeout(resolve,700));
             }
             const current=await chrome.tabs.get(temporary.id);
-            if(!captured||captured.error||!captured.candidates?.length||captured.marketplace!==row.marketplace||captured.sourceUrl!==current.url||current.url!==url.href)throw Error(captured?.error||'Página mudou ou não exibiu cartões reconhecidos.');
+            if(current.url!==url.href)throw Error('REDIRECIONAMENTO: endereço mudou durante a leitura.');
+            if(captured?.error?.startsWith('CARREGANDO'))throw Error('TIMEOUT_CARREGAMENTO: conteúdo não estabilizou no prazo.');
+            if(captured?.error)throw Error(captured.error);
+            if(!captured?.candidates?.length)throw Error('DADOS_INSUFICIENTES: nenhum cartão confirmado.');
+            if(captured.marketplace!==row.marketplace||captured.sourceUrl!==current.url)throw Error('CONTEXTO_DIVERGENTE: origem da evidência não corresponde à busca.');
             const saved=await callService('competitor.capturePublicSearch',{accountId:input.accountId,ownProductId:input.ownProductId,...captured});
             if(!saved?.ok)throw Error(saved?.error?.message||'Persistência recusada.');
             outcomes.push({marketplace:row.marketplace,status:'OBSERVED',observedCards:saved.result.observedCards});
@@ -2711,7 +2732,8 @@ async function browserAgentCommand(action,input={},directorJobId=null){
   if(!s.job)throw Error('nenhum trabalho');
   const job=s.job;
   if(action==='handoff'){
-   if(input.confirmed!==true||job.directorJob||!['RUNNING','PAUSED'].includes(job.status))throw Error('transferência disponível apenas em navegação iniciada no painel');
+   if(input.confirmed!==true||!['RUNNING','PAUSED'].includes(job.status))throw Error('confirme a transferência de um trabalho ativo');
+   if(job.directorJob&&(!job.directorHandoffReady||job.status!=='RUNNING'||job.tabId==null))throw Error('aguarde uma aba do Director verificada antes da captura');
    if(job.handoffDetached)throw Error('página já entregue; retome manualmente ou encerre o trabalho');
    if(job.captureStarted||job.pendingReceipt||job.tabProgress||job.planPending)throw Error('aguarde a confirmação da etapa em curso antes de assumir');
    const raw=job.current??job.seen.at(-1)??job.queue[0];
@@ -2727,6 +2749,10 @@ async function browserAgentCommand(action,input={},directorJobId=null){
     return tab;
    };
    if(trackedId!=null)await readTrackedTab();
+   if(job.directorJob){
+    const verified=await directorVerifiedPage(job,trackedId,url);
+    if(!verified.info)throw Error('identidade ou contexto da missão mudou; transferência bloqueada');
+   }
    await browserAgentEvent(job,'PAUSED',origin);
    job.status='PAUSED';job.tabId=null;job.handoffDetached=true;
    browserAgentLog(s,'HANDOFF',origin);
@@ -2737,10 +2763,14 @@ async function browserAgentCommand(action,input={},directorJobId=null){
     await chrome.tabs.update(tab.id,{active:true});
     await chrome.windows.update(tab.windowId,{focused:true});
    }else await chrome.tabs.create({url,active:true});
+   if(job.directorJob){
+    // The periodic tick reconciles this exact collection in REVIEW; never replay it.
+    browserAgentLog(s,'DIRECTOR_HANDOFF_REVIEW',origin);await browserAgentSave(s);
+   }
    return s;
   }
   if(action==='pause'){if(job.status!=='RUNNING')throw Error('trabalho não está ativo');await browserAgentEvent(job,'PAUSED');job.status='PAUSED';}
-  else if(action==='resume'){if(job.status!=='PAUSED')throw Error('trabalho não está pausado');if(job.captureStarted&&!job.pendingReceipt)throw Error('captura incerta: confira a fila e encerre o trabalho antes de iniciar outro');if(Date.now()-job.startedAt>86400000)throw Error('trabalho expirado; inicie outro');await browserAgentEvent(job,'RESUME');job.status='RUNNING';job.handoffDetached=false;job.attempts=0;if(job.pendingReceipt)job.pendingReceipt.at=Date.now();}
+  else if(action==='resume'){if(job.directorJob&&job.handoffDetached)throw Error('missão entregue para revisão; não retome a mesma reserva');if(job.status!=='PAUSED')throw Error('trabalho não está pausado');if(job.captureStarted&&!job.pendingReceipt)throw Error('captura incerta: confira a fila e encerre o trabalho antes de iniciar outro');if(Date.now()-job.startedAt>86400000)throw Error('trabalho expirado; inicie outro');await browserAgentEvent(job,'RESUME');job.status='RUNNING';job.handoffDetached=false;job.attempts=0;if(job.pendingReceipt)job.pendingReceipt.at=Date.now();}
   else throw Error('comando desconhecido');
   browserAgentLog(s,action);await browserAgentSave(s);return s;
  });
@@ -2753,7 +2783,12 @@ async function directorBrowserTick(){
   await browserAgentTick();
   const s=await browserAgentLoad();
   if(s.job?.directorJob&&['COMPLETE','STOPPED','PAUSED'].includes(s.job.status)){
-   try{await callService('director.collection.finish',{jobId:s.job.id,status:s.job.status==='COMPLETE'?'NO_DATA':s.job.status});}catch{}
+   try{
+    const done=await callService('director.collection.finish',{jobId:s.job.id,status:s.job.status==='COMPLETE'?'NO_DATA':s.job.status});
+    if(s.job.handoffDetached&&s.job.status==='PAUSED'&&done?.ok&&done.result?.ok===true&&['REVIEW','RECONCILED'].includes(done.result.status)){
+     await browserAgentLock(async()=>{const latest=await browserAgentLoad();if(latest.job?.id===s.job.id&&latest.job.status==='PAUSED'&&latest.job.handoffDetached){latest.job.status='STOPPED';browserAgentLog(latest,'DIRECTOR_HANDOFF_RECONCILED');await browserAgentSave(latest);}});
+    }
+   }catch{}
   }
   if(s.job&&['RUNNING','PAUSED'].includes(s.job.status))return;
   const r=await callService('director.collection.claim',{});
@@ -2783,7 +2818,7 @@ async function directorVerifiedPage(job,tabId,url){
 // Release the page lock once on the first manual page, after the verified load.
 // A short, persisted offer survives worker suspension; the normal alarm is a fallback.
 function browserAgentHandoffDelay(job,now){
- if(job.handoffOffer!==true||job.directorJob||job.handoffDetached||job.captureStarted||job.pendingReceipt||job.tabProgress||job.planPending||job.seen.length)return 0;
+ if((job.directorJob?job.directorHandoffReady!==true:job.handoffOffer!==true)||job.handoffDetached||job.captureStarted||job.pendingReceipt||job.tabProgress||job.planPending||job.seen.length)return 0;
  if(job.handoffReadyUntil===undefined)job.handoffReadyUntil=now+15000;
  return Math.max(0,job.handoffReadyUntil-now);
 }
@@ -2856,6 +2891,11 @@ async function browserAgentTick(){
    await waitForTabComplete(tab.id,url,15000);
    readOnlyFailure=false;
    const before=await chrome.tabs.get(tab.id);if(before.active||before.url!==url){await finish('PAUSED','TAB_CHANGED');return;}
+   if(j.directorJob){
+    const verified=await directorVerifiedPage(j,tab.id,url);
+    if(!verified.info){await finish('PAUSED',verified.reason);return;}
+    j.directorHandoffReady=true;
+   }
    const handoffDelay=browserAgentHandoffDelay(j,Date.now());
    if(handoffDelay>0){
     await browserAgentSave(s);
