@@ -240,8 +240,37 @@ jobs:
           # The signed-off inventory includes dotfiles from the bundled OCR runtime.
           include-hidden-files: true
           if-no-files-found: error
-      - uses: actions/download-artifact@v4
+      - name: Download uploaded update artifact (first attempt)
+        id: update_download_first
+        uses: actions/download-artifact@v4
         if: ${{ !startsWith(github.head_ref, 'pilot/') && !startsWith(github.ref_name, 'pilot/') }}
+        continue-on-error: true
+        with:
+          name: MarketplaceIntelligence-validated-update
+          path: update-payload-roundtrip/
+      - name: Allow artifact indexing and clean partial download
+        if: ${{ steps.update_download_first.outcome == 'failure' }}
+        shell: pwsh
+        run: |
+          if (Test-Path -LiteralPath update-payload-roundtrip) { Remove-Item -LiteralPath update-payload-roundtrip -Recurse -Force -ErrorAction Stop }
+          Start-Sleep -Seconds 15
+      - name: Download uploaded update artifact (second attempt)
+        id: update_download_second
+        if: ${{ steps.update_download_first.outcome == 'failure' }}
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: MarketplaceIntelligence-validated-update
+          path: update-payload-roundtrip/
+      - name: Allow final artifact indexing and clean partial download
+        if: ${{ steps.update_download_second.outcome == 'failure' }}
+        shell: pwsh
+        run: |
+          if (Test-Path -LiteralPath update-payload-roundtrip) { Remove-Item -LiteralPath update-payload-roundtrip -Recurse -Force -ErrorAction Stop }
+          Start-Sleep -Seconds 30
+      - name: Download uploaded update artifact (mandatory final attempt)
+        if: ${{ steps.update_download_second.outcome == 'failure' }}
+        uses: actions/download-artifact@v4
         with:
           name: MarketplaceIntelligence-validated-update
           path: update-payload-roundtrip/
