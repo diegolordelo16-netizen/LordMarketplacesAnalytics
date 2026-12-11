@@ -395,6 +395,26 @@ try{
   assert.equal(await page.locator('#control-audit-output tbody tr').count(),3);
   writeReportEvidence(join(output,'single-command-audit.json'),JSON.stringify({fixture:'synthetic',method:'report.export',correlationId:auditCorrelation,accountId:'premium-e2e',events:auditBody.result.map(r=>({result:r.result,at:r.at})),commercialStoreTested:false},null,2));
   console.log('SINGLE_COMMAND_AUDIT_EVIDENCE real Control Center query; exact store, method and correlation, three lifecycle events PASS');
+  // Exercise the audit result filter and actual browser download separately.
+  await page.locator('#control-audit-status').fill('COMPLETED');
+  const filteredResponse=page.waitForResponse(res=>res.url().endsWith('/api/ipc')&&res.request().postDataJSON()?.method==='control.audit.list');
+  await page.locator('[data-act=control-audit]:not([data-export])').click();
+  const filteredAudit=await (await filteredResponse).json();
+  assert.equal(filteredAudit.ok,true);
+  assert.equal(filteredAudit.result.length,1);
+  assert.equal(filteredAudit.result[0].result,'COMPLETED');
+  assert.equal(filteredAudit.result[0].account_id,'premium-e2e');
+  assert.equal(filteredAudit.result[0].correlation_id,auditCorrelation);
+  await page.waitForFunction(()=>document.querySelectorAll('#control-audit-output tbody tr').length===1);
+  const [auditDownload]=await Promise.all([page.waitForEvent('download'),page.locator('[data-act=control-audit][data-export="1"]').click()]);
+  assert.equal(auditDownload.suggestedFilename(),'lord-audit-page.json');
+  const exportedAudit=JSON.parse(readFileSync(await auditDownload.path(),'utf8'));
+  assert.equal(exportedAudit.pageSize,100);
+  assert.deepEqual(exportedAudit.rows,filteredAudit.result);
+  assert.equal(exportedAudit.nextBeforeId,filteredAudit.result[0].id);
+  writeReportEvidence(join(output,'control-audit-filter-export.json'),JSON.stringify({fixture:'synthetic',view:'controlCenter',method:'control.audit.list',filter:'COMPLETED',matchingRows:1,downloadParity:true,commercialStoreTested:false},null,2));
+  console.log('CONTROL_AUDIT_FILTER_EXPORT_EVIDENCE actual filtered query and JSON download parity PASS');
+  await page.locator('#control-audit-status').fill('');
   // Exercise each registered navigation target and check actual render completion.
   const targets=await page.locator('#nav-groups [data-view]').evaluateAll(els=>[...new Set(els.map(el=>el.dataset.view))]);
   assert.equal(targets.length,57);
@@ -434,7 +454,7 @@ try{
         const visible=node=>node.getClientRects().length>0&&getComputedStyle(node).visibility!=='hidden';
         const controls=[...el.querySelectorAll('button,input:not([type=hidden]),select,textarea,a[href]')].filter(visible);
         const unnamed=controls.filter(n=>!((n.getAttribute('aria-label')||n.getAttribute('aria-labelledby')||n.title||n.textContent||n.getAttribute('placeholder')||[...(n.labels||[])].map(l=>l.textContent).join(' ')).trim())).map(n=>({tag:n.tagName,id:n.id,action:n.dataset.act||null}));
-        return {title:document.querySelector('#view-title')?.textContent?.trim(),width:Math.round(rect.width),bodyWidth:doc.scrollWidth,viewport:doc.clientWidth,overflow:Math.max(0,doc.scrollWidth-doc.clientWidth),visibleControls:controls.length,unnamedControls:unnamed,contentChars:el.innerText.trim().length};
+        return {title:document.querySelector('#view-title')?.textContent?.trim(),width:Math.round(rect.width),bodyWidth:doc.scrollWidth,viewport:doc.clientWidth,overflow:Math.max(0,doc.scrollWidth-doc.clientWidth),visibleControls:controls.length,controlInventory:controls.map((n,index)=>({index,tag:n.tagName.toLowerCase(),type:n.getAttribute('type'),id:n.id||null,action:n.dataset.act||null,view:n.dataset.view||null,name:(n.getAttribute('aria-label')||n.getAttribute('aria-labelledby')||n.title||n.textContent||n.getAttribute('placeholder')||[...(n.labels||[])].map(l=>l.textContent).join(' ')).trim().slice(0,160),disabled:!!n.disabled||n.getAttribute('aria-disabled')==='true',functionalCoverage:'NOT_ESTABLISHED_BY_NAVIGATION'})),unnamedControls:unnamed,contentChars:el.innerText.trim().length};
       });
       const file=key+'-'+mode+'.png';
       await page.screenshot({path:join(output,file),fullPage:true,animations:'disabled'});
@@ -446,7 +466,7 @@ try{
   activeModule=null;
   page.off('request',observeRequest);page.off('response',observeResponse);
   await Promise.allSettled(responseReads);
-  const functional=results.map(row=>({view:row.view,renderState:row.status,visibleControls:row.variants[0].visibleControls,navigationIpc:observedByView.get(row.view),coverage:'NAVIGATION_ONLY',allControlsExercised:false,commercialStoreTested:false}));
+  const functional=results.map(row=>({view:row.view,renderState:row.status,visibleControls:row.variants[0].visibleControls,controlInventory:row.variants[0].controlInventory,navigationIpc:observedByView.get(row.view),coverage:'NAVIGATION_ONLY',allControlsExercised:false,commercialStoreTested:false}));
   assert.equal(functional.length,57);
   assert.ok(functional.some(r=>r.navigationIpc.some(i=>i.result==='ACCEPTED')),'Expected actual authenticated IPC responses');
   writeReportEvidence(join(output,'module-functional-navigation-matrix.json'),JSON.stringify(functional,null,2));
