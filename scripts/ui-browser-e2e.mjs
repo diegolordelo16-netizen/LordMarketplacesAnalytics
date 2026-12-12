@@ -805,6 +805,118 @@ try{
   persistBatch3();
   console.log('BATCH3_CONTROL_EVIDENCE '+JSON.stringify({passed:batch3Evidence.filter(r=>r.result==='PASS').length,failed:batch3Evidence.filter(r=>r.result==='FAIL').length,blocked:batch3Evidence.filter(r=>r.result==='BLOCKED').length,commercialStoreTested:false}));
   assert.deepEqual(batch3Evidence.filter(r=>r.result!=='PASS'),[],'Batch 3 requires actual successful assertions; inspect individual evidence before correcting');
+  // Batch 4: exact inventory identities, actual Chromium actions, isolated database.
+  // Directory navigation tests are explicitly separate from business operations.
+  const batch4Evidence=[];
+  const persistBatch4=()=>writeReportEvidence(join(output,'batch4-control-evidence.json'),JSON.stringify({baselineCommit:'5bdc99444a74dbcccc250c480e3297a8d8de2e8a',baselineCi:49004739484,inventoryControls:1284,commercialStoreTested:false,physicalMicrophoneTested:false,scenarios:batch4Evidence},null,2));
+  const case4=async(controlIds,kind,scenario,method,fn)=>{
+    try{const evidence=await fn();batch4Evidence.push({controlIds,kind,scenario,method,result:'PASS',evidence});}
+    catch(error){batch4Evidence.push({controlIds,kind,scenario,method,result:'FAIL',reason:String(error).slice(0,800)});}
+    finally{persistBatch4();}
+  };
+  const blocked4=(controlIds,scenario,reason)=>{batch4Evidence.push({controlIds,kind:'BUSINESS_CONTROL',scenario,result:'BLOCKED',reason});persistBatch4();};
+  const db4=new DatabaseSync(join(data,'marketplace-intelligence.db'),{readOnly:true});
+  try{
+    const invoke4=async(selector,method)=>{
+      const pending=ipcResponse(method);await page.locator(selector).click();return await (await pending).json();
+    };
+    const ok4=async(selector,method)=>{
+      const body=await invoke4(selector,method);assert.equal(body.ok,true,method+': '+JSON.stringify(body.error??null));assert.notEqual(body.result?.ok,false);return body.result;
+    };
+    const productFields=['accounts:015','accounts:016','accounts:017','accounts:018','accounts:019'];
+    const skuFields=['accounts:020','accounts:021','accounts:022','accounts:023','accounts:024','accounts:025'];
+    const productCount=()=>db4.prepare('SELECT count(*) n FROM catalog_products WHERE account_id=?').get('premium-e2e').n;
+    const skuCount=()=>db4.prepare('SELECT count(*) n FROM skus WHERE account_id=?').get('premium-e2e').n;
+    let product4,sku4;
+    await page.locator('#account').selectOption('premium-e2e');await openModule('accounts');
+    await case4(productFields,'BUSINESS_CONTROL','catalog product saved with exact manual fields','catalog.product.upsert',async()=>{
+      const before=productCount();
+      for(const [id,value] of Object.entries({'cp-name':'Produto fictício lote 4','cp-brand':'Marca CI','cp-model':'Modelo CI','cp-category':'Categoria CI'}))await page.locator('#'+id).fill(value);
+      const result=await ok4('[data-act=catalog-product-add]','catalog.product.upsert');product4=result.id;assert.ok(product4);
+      const row=db4.prepare('SELECT account_id,name,brand,model,category FROM catalog_products WHERE id=?').get(product4);
+      assert.deepEqual({...row},{account_id:'premium-e2e',name:'Produto fictício lote 4',brand:'Marca CI',model:'Modelo CI',category:'Categoria CI'});
+      assert.equal(productCount(),before+1);
+      await page.locator('#view').getByText('Produto fictício lote 4',{exact:true}).waitFor();
+      return {persisted:true,accountScoped:true,allFieldsMatched:true};
+    });
+    await case4(['accounts:015','accounts:019'],'BUSINESS_CONTROL','empty product name rejected without write',null,async()=>{
+      await openModule('accounts');const before=productCount();await page.locator('#cp-name').fill('');
+      await page.locator('[data-act=catalog-product-add]').click();
+      await page.getByText('Informe o nome do produto.',{exact:true}).waitFor();
+      assert.equal(productCount(),before);return {explicitRejection:true,noWrite:true};
+    });
+    const fillSku4=async(code,productId)=>{
+      await openModule('accounts');
+      for(const [id,value] of Object.entries({'sku-code':code,'sku-product-id':productId,'sku-ean':'7891234567895','sku-gtin':'07891234567895','sku-upc':'123456789012'}))await page.locator('#'+id).fill(value);
+    };
+    if(product4){
+      await case4(skuFields,'BUSINESS_CONTROL','SKU linked to own product with exact identifiers','catalog.sku.upsert',async()=>{
+        const before=skuCount();await fillSku4('BATCH4-SKU',product4);
+        const result=await ok4('[data-act=catalog-sku-add]','catalog.sku.upsert');sku4=result.id;assert.ok(sku4);
+        const row=db4.prepare('SELECT account_id,catalog_product_id,sku_code,ean,gtin,upc FROM skus WHERE id=?').get(sku4);
+        assert.deepEqual({...row},{account_id:'premium-e2e',catalog_product_id:product4,sku_code:'BATCH4-SKU',ean:'7891234567895',gtin:'07891234567895',upc:'123456789012'});
+        assert.equal(skuCount(),before+1);await page.locator('#view').getByText('BATCH4-SKU',{exact:true}).waitFor();
+        return {persisted:true,accountScoped:true,allFieldsMatched:true};
+      });
+      await case4(['accounts:020','accounts:021','accounts:025'],'BUSINESS_CONTROL','same SKU code cannot duplicate within store','catalog.sku.upsert',async()=>{
+        const before=skuCount();await fillSku4('BATCH4-SKU',product4);const body=await invoke4('[data-act=catalog-sku-add]','catalog.sku.upsert');
+        assert.equal(body.ok,false);assert.equal(skuCount(),before);
+        return {rejected:true,noDuplicate:true};
+      });
+      await case4(['accounts:021','accounts:025'],'BUSINESS_CONTROL','cross-store product linkage rejected','catalog.sku.upsert',async()=>{
+        await page.locator('#account').selectOption('finance-other-ci');await fillSku4('BATCH4-CROSS',product4);
+        const before=db4.prepare('SELECT count(*) n FROM skus').get().n;
+        const body=await invoke4('[data-act=catalog-sku-add]','catalog.sku.upsert');assert.equal(body.ok,false);assert.equal(db4.prepare('SELECT count(*) n FROM skus').get().n,before);
+        assert.equal(await page.locator('#view').getByText('Produto fictício lote 4',{exact:true}).count(),0);
+        assert.equal(await page.locator('#view').getByText('BATCH4-SKU',{exact:true}).count(),0);
+        return {rejected:true,noWrite:true,otherStoreDoesNotDisplayProductOrSku:true};
+      });
+    }else blocked4(skuFields,'SKU scenarios','product creation was not confirmed');
+    await page.locator('#account').selectOption('premium-e2e');await openModule('inventory');
+    await case4(['inventory:000','inventory:001'],'BUSINESS_CONTROL','inventory period filters invoke real scoped IPC','inventory.dashboard',async()=>{
+      const captures=[];
+      for(const days of [7,90]){
+        await page.locator('#inventory-days').selectOption(String(days));
+        const pending=ipcResponse('inventory.dashboard');await page.locator('[data-act=inventory-filter]').click();
+        const response=await pending,body=await response.json();
+        assert.equal(body.ok,true);assert.deepEqual(response.request().postDataJSON().payload,{accountId:'premium-e2e',days});
+        assert.ok(body.result.items.some(r=>r.id==='batch2-listing-a'));assert.ok(body.result.items.every(r=>r.id!=='batch2-listing-b'));
+        assert.equal(body.result.coverageVerified,false);
+        assert.ok(Math.abs(Date.parse(body.result.cutoff)-(Date.now()-days*86400000))<60000);
+        await page.locator('#view[data-render-view=inventory][data-render-state=ready]').waitFor();
+        assert.equal(await page.locator('#inventory-days').inputValue(),String(days));
+        await page.locator('#view').getByText('Capacete esportivo laranja',{exact:true}).waitFor();
+        assert.equal(await page.locator('#view').getByText('Luva impermeavel azul',{exact:true}).count(),0);
+        captures.push({days,scope:'premium-e2e',cutoff:body.result.cutoff});
+      }
+      return {filters:captures,accountIsolation:true};
+    });
+    // Original inventory includes one directory shortcut per non-executive module.
+    // Map by original control identity and destination; use real click, not evaluation.
+    const directoryKeys=['compare','browserSync','regionalIntelligence','listings','productOperations','inventory','accounts','tasks','connectors','finance','profitability','ads','pricing','pricingAnalytics','adsIntelligence','growthOpportunities','marketResearch','market','competition','keywords','contentIntelligence','competitiveBenchmark','commercialStrength','buyBox','shareSearch','searchSimulator','revenueRadar','growth','portfolioMatrix','expansionIntelligence','supplierIntelligence','immobilizedCapital','freightIntelligence','seasonality','launchIntelligence','strategyMemory','commercialGoals','digitalSimulator','lifecycle','assortment','kitAffinity','stockCapital','skuForecast','voc','cohorts','repeatPurchase','predictiveHealth','reputationIntelligence','agents','observedLearning','controlCenter','systemHealth','prestart','media','users','admin'];
+    const executiveInventory=results.find(row=>row.view==='exec').variants[0].controlInventory;
+    for(const [i,key] of directoryKeys.entries()){
+      const index=75+2*i,controlId='exec:'+String(index).padStart(3,'0');
+      await case4([controlId],'NAVIGATION_CONTROL','workspace shortcut opens '+key,null,async()=>{
+        const original=executiveInventory.find(row=>row.index===index);
+        assert.equal(original?.view,key,'Inventory identity changed; do not assign evidence to another control');
+        assert.equal(original?.action,'nav');assert.ok(original?.name.includes('Abrir módulo'));
+        await openModule('exec');await page.locator('.workspace-directory').waitFor();
+        const shortcut=page.locator('.workspace-directory .workspace-module[data-view="'+key+'"]');
+        assert.equal(await shortcut.count(),1);
+        const group=shortcut.locator('xpath=ancestor::details[1]');
+        if(await group.getAttribute('open')===null)await group.locator('summary').click();
+        await shortcut.click();
+        await page.locator('#view[data-render-view="'+key+'"][data-render-state=ready]').waitFor();
+        const title=await page.locator('#view-title').innerText();assert.ok(title.trim().length>0);
+        assert.ok((await page.locator('#view').innerText()).trim().length>0);
+        return {destination:key,title,ready:true,navigationOnly:true};
+      });
+    }
+  }finally{db4.close();}
+  persistBatch4();
+  console.log('BATCH4_CONTROL_EVIDENCE '+JSON.stringify({passed:batch4Evidence.filter(r=>r.result==='PASS').length,failed:batch4Evidence.filter(r=>r.result==='FAIL').length,blocked:batch4Evidence.filter(r=>r.result==='BLOCKED').length,uniqueControls:new Set(batch4Evidence.flatMap(r=>r.controlIds)).size,commercialStoreTested:false}));
+  assert.deepEqual(batch4Evidence.filter(r=>r.result!=='PASS'),[],'Batch 4 requires individual successful assertions');
   writeReportEvidence(join(output,'targeted-module-actions.json'),JSON.stringify(targetedActions,null,2));
   console.log('TARGETED_MODULE_ACTION_EVIDENCE '+JSON.stringify({passed:targetedActions.filter(a=>a.result==='PASS').length,review:targetedActions.filter(a=>a.result!=='PASS').length,commercialStoreTested:false}));
   activeModule=null;
