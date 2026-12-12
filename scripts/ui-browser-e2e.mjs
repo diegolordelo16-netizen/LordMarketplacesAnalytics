@@ -917,6 +917,157 @@ try{
   persistBatch4();
   console.log('BATCH4_CONTROL_EVIDENCE '+JSON.stringify({passed:batch4Evidence.filter(r=>r.result==='PASS').length,failed:batch4Evidence.filter(r=>r.result==='FAIL').length,blocked:batch4Evidence.filter(r=>r.result==='BLOCKED').length,uniqueControls:new Set(batch4Evidence.flatMap(r=>r.controlIds)).size,commercialStoreTested:false}));
   assert.deepEqual(batch4Evidence.filter(r=>r.result!=='PASS'),[],'Batch 4 requires individual successful assertions');
+  // Batch 5: business controls, actual UI with synthetic accounts, no external calls.
+  // Resolve IDs from the captured inventory rather than assuming positions.
+  const batch5Evidence=[];
+  const persist5=()=>writeReportEvidence(join(output,'batch5-control-evidence.json'),JSON.stringify({baselineCommit:'677e3e0cae84685abb0e4a6355e05df22bb03917',baselineCi:49011622371,inventoryControls:1284,commercialStoreTested:false,physicalMicrophoneTested:false,scenarios:batch5Evidence},null,2));
+  const id5=(view,identity)=>{
+    const items=results.find(r=>r.view===view).variants[0].controlInventory.filter(r=>r.id===identity||r.action===identity);
+    assert.equal(items.length,1,view+': ambiguous or missing identity '+identity);
+    return view+':'+String(items[0].index).padStart(3,'0');
+  };
+  const ids5=(view,identities)=>identities.map(i=>id5(view,i));
+  const case5=async(controlIds,scenario,method,fn)=>{
+    try{const evidence=await fn();batch5Evidence.push({controlIds,kind:'BUSINESS_CONTROL',scenario,method,result:'PASS',evidence});}
+    catch(error){batch5Evidence.push({controlIds,kind:'BUSINESS_CONTROL',scenario,method,result:'FAIL',reason:String(error).slice(0,800)});}
+    finally{persist5();}
+  };
+  const skip5=(controlIds,scenario,reason)=>{batch5Evidence.push({controlIds,scenario,result:'BLOCKED',reason});persist5();};
+  const db5=new DatabaseSync(join(data,'marketplace-intelligence.db'),{readOnly:true});
+  try{
+    const invoke5=async(selector,method)=>{
+      const pending=ipcResponse(method);await page.locator(selector).click();const response=await pending;
+      return {body:await response.json(),payload:response.request().postDataJSON().payload};
+    };
+    const ok5=async(selector,method)=>{
+      const r=await invoke5(selector,method);assert.equal(r.body.ok,true,method+' rejected');assert.notEqual(r.body.result?.ok,false);return r;
+    };
+    const mediaIds=ids5('media',['media-file','media-alt','media-add']);
+    const countMedia=()=>db5.prepare('SELECT count(*) n FROM media_library').get().n;
+    const png5=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jfXcAAAAASUVORK5CYII=','base64');
+    const {createHash:hash5}=await import('node:crypto');
+    const expectedHash=hash5('sha256').update(png5).digest('hex');
+    let media5;
+    await page.locator('#account').selectOption('premium-e2e');await openModule('media');
+    await case5(mediaIds,'missing file rejected with no local write',null,async()=>{
+      const before=countMedia();await page.locator('#media-file').setInputFiles([]);await page.locator('[data-act=media-add]').click();
+      await page.getByText('Escolha uma imagem.',{exact:true}).waitFor();assert.equal(countMedia(),before);return {noWrite:true};
+    });
+    await case5(mediaIds,'invalid image signature rejected','media.add',async()=>{
+      const before=countMedia();await page.locator('#media-file').setInputFiles({name:'invalid.png',mimeType:'image/png',buffer:Buffer.from('not a PNG')});
+      const r=await invoke5('[data-act=media-add]','media.add');assert.equal(r.body.ok,false);assert.equal(countMedia(),before);return {noWrite:true};
+    });
+    await case5(mediaIds,'local image preserves bytes, description and selected store','media.add',async()=>{
+      const before=countMedia();await page.locator('#media-file').setInputFiles({name:'batch5.png',mimeType:'image/png',buffer:png5});await page.locator('#media-alt').fill('Imagem sintética lote 5');
+      const r=await ok5('[data-act=media-add]','media.add');media5=r.body.result.id;assert.ok(media5);assert.equal(r.body.result.sha256,expectedHash);
+      const row=db5.prepare('SELECT account_id,filename,mime_type,byte_size,sha256,content_base64,alt_text FROM media_library WHERE id=?').get(media5);
+      assert.deepEqual({...row},{account_id:'premium-e2e',filename:'batch5.png',mime_type:'image/png',byte_size:png5.length,sha256:expectedHash,content_base64:png5.toString('base64'),alt_text:'Imagem sintética lote 5'});
+      assert.equal(countMedia(),before+1);await page.locator('[data-act=media-preview][data-id="'+media5+'"]').waitFor();return {persisted:true,sha256:expectedHash,accountScoped:true};
+    });
+    if(media5){
+      const preview='[data-act=media-preview][data-id="'+media5+'"]',remove='[data-act=media-delete][data-id="'+media5+'"]',previewId='media:conditional:preview:batch5',deleteId='media:conditional:delete:batch5';
+      await case5([previewId],'preview uses persisted image and alt text','media.get',async()=>{
+        const r=await ok5(preview,'media.get');assert.equal(r.body.result.sha256,expectedHash);assert.equal(r.payload.accountId,'premium-e2e');
+        const img=page.locator('#media-'+media5+' img');await img.waitFor();assert.equal(await img.getAttribute('alt'),'Imagem sintética lote 5');
+        await img.evaluate(el=>el.decode());assert.ok(await img.evaluate(el=>el.naturalWidth>0));return {decoded:true,hashMatched:true};
+      });
+      await case5([previewId],'image absent from other store', 'media.list',async()=>{
+        await page.locator('#account').selectOption('finance-other-ci');await openModule('media');assert.equal(await page.locator(preview).count(),0);assert.equal(await page.locator(remove).count(),0);
+        await page.locator('#account').selectOption('premium-e2e');await openModule('media');await page.locator(preview).waitFor();return {otherStoreHidden:true,ownStoreVisible:true};
+      });
+      await case5([deleteId],'cancel deletion preserves row',null,async()=>{
+        await Promise.all([page.waitForEvent('dialog').then(d=>d.dismiss()),page.locator(remove).click()]);assert.ok(db5.prepare('SELECT id FROM media_library WHERE id=?').get(media5));return {noWrite:true};
+      });
+      await case5([deleteId],'confirmed deletion removes only fixture image','media.delete',async()=>{
+        const before=countMedia(),pending=ipcResponse('media.delete');
+        await Promise.all([page.waitForEvent('dialog').then(d=>d.accept()),page.locator(remove).click()]);
+        const body=await (await pending).json();assert.equal(body.ok,true);assert.equal(countMedia(),before-1);
+        assert.equal(db5.prepare('SELECT id FROM media_library WHERE id=?').get(media5),undefined);
+        await page.locator(remove).waitFor({state:'detached'});return {deleted:true,onlyFixture:true};
+      });
+    }else skip5(['media:conditional:preview:batch5','media:conditional:delete:batch5'],'preview and delete','fixture image not confirmed');
+    await openModule('users');
+    const userIds=ids5('users',['us-name','us-email','us-password','us-role','us-save']);
+    const email5='batch5-fixture@example.invalid';
+    const userRow=()=>db5.prepare('SELECT id,email,display_name,role,is_active FROM users WHERE email=?').get(email5);
+    const fillUser=async(password)=>{
+      await page.locator('#us-name').fill('Usuário sintético lote 5');await page.locator('#us-email').fill(email5);
+      await page.locator('#us-password').fill(password);await page.locator('#us-role').selectOption('visualizador');
+    };
+    await case5(userIds,'missing password rejects new local user','user.upsert',async()=>{
+      await fillUser('');const r=await invoke5('[data-act=user-save]','user.upsert');assert.equal(r.body.ok,false);assert.equal(userRow(),undefined);return {noWrite:true};
+    });
+    await case5(userIds,'create synthetic viewer with correct role','user.upsert',async()=>{
+      await fillUser('fixture-only-password-2026');const r=await ok5('[data-act=user-save]','user.upsert');assert.equal(r.body.result.created,true);
+      const row=userRow();assert.equal(row.id,r.body.result.id);assert.equal(row.display_name,'Usuário sintético lote 5');assert.equal(row.role,'visualizador');assert.equal(row.is_active,1);
+      await page.locator('[data-act=user-edit][data-id="'+row.id+'"]').waitFor();return {persisted:true,role:'visualizador'};
+    });
+    const createdUser=userRow();
+    if(createdUser){
+      const uid=createdUser.id,edit='[data-act=user-edit][data-id="'+uid+'"]',toggle='[data-act=user-toggle][data-id="'+uid+'"]';
+      await case5(['users:conditional:edit:batch5'],'edit loads exact record, never password',null,async()=>{
+        await page.locator(edit).click();assert.equal(await page.locator('#us-id').inputValue(),uid);assert.equal(await page.locator('#us-email').inputValue(),email5);
+        assert.equal(await page.locator('#us-password').inputValue(),'');assert.equal(await page.locator('#us-role').inputValue(),'visualizador');assert.equal(await page.locator('#us-save').innerText(),'Salvar alterações');return {identityMatched:true,passwordEmpty:true};
+      });
+      await case5(userIds.concat('users:conditional:edit:batch5'),'update same local user without replacing password','user.upsert',async()=>{
+        await page.locator(edit).click();await page.locator('#us-name').fill('Usuário sintético atualizado');
+        const r=await ok5('[data-act=user-save]','user.upsert');assert.equal(r.body.result.id,uid);assert.equal(r.body.result.created,false);
+        assert.equal(userRow().display_name,'Usuário sintético atualizado');assert.equal(db5.prepare('SELECT count(*) n FROM users WHERE email=?').get(email5).n,1);
+        await page.locator('#view').getByText('Usuário sintético atualizado',{exact:true}).waitFor();return {oneRow:true,updated:true};
+      });
+      await case5(['users:conditional:toggle:batch5'],'deactivate and reactivate fixture viewer','user.setActive',async()=>{
+        for(const [before,after] of [[1,0],[0,1],[1,0]]){
+          const sel=toggle+'[data-enabled="'+before+'"]';await page.locator(sel).waitFor();await ok5(sel,'user.setActive');assert.equal(userRow().is_active,after);
+          await page.locator(toggle+'[data-enabled="'+after+'"]').waitFor();
+        }return {deactivatedAtEnd:true};
+      });
+    }else skip5(['users:conditional:edit:batch5','users:conditional:toggle:batch5'],'edit and toggle','synthetic user not confirmed');
+    await openModule('compare');
+    const dateFields=['cmp-primary-from','cmp-primary-to','cmp-previous-from','cmp-previous-to'];
+    const compareFields=['cmp-account','cmp-marketplace','cmp-listing-id','cmp-sku-id','cmp-group',...dateFields,'compare-detail'];
+    const compareIds=ids5('compare',compareFields);
+    const d5=offset=>{const now=new Date();return new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),now.getUTCDate()+offset)).toISOString().slice(0,10);};
+    for(const [preset,offsets] of [['7',[-7,-1,-14,-8]],['30',[-30,-1,-60,-31]],['today',[0,0,-1,-1]]]){
+      await case5(ids5('compare',['cmp-preset',...dateFields]),'preset '+preset+' computes exact UTC date windows',null,async()=>{
+        await page.locator('#cmp-preset').selectOption(preset);
+        for(const [i,id] of dateFields.entries())assert.equal(await page.locator('#'+id).inputValue(),d5(offsets[i]));
+        return {preset,utcWindows:offsets.map(d5)};
+      });
+    }
+    const dates5=['2020-01-08','2020-01-14','2020-01-01','2020-01-07'];
+    const compareSetup=async()=>{
+      await page.locator('#cmp-account').selectOption('premium-e2e');await page.locator('#cmp-marketplace').selectOption('mercado_livre');
+      await page.locator('#cmp-listing-id').fill('batch2-listing-a');await page.locator('#cmp-sku-id').fill('');
+      for(const [i,id] of dateFields.entries())await page.locator('#'+id).fill(dates5[i]);
+    };
+    await case5(compareIds,'custom periods and exact filters reach real service','kpi.compare.detail',async()=>{
+      await compareSetup();await page.locator('#cmp-group').selectOption('listing');assert.equal(await page.locator('#cmp-preset').inputValue(),'custom');
+      const r=await ok5('[data-act=compare-detail]','kpi.compare.detail');
+      assert.deepEqual(r.payload,{accountId:'premium-e2e',marketplace:'mercado_livre',listingId:'batch2-listing-a',groupBy:'listing',primaryFrom:dates5[0],primaryTo:dates5[1],comparisonFrom:dates5[2],comparisonTo:dates5[3]});
+      assert.equal(r.body.result.primary.start,dates5[0]+'T00:00:00.000Z');assert.equal(r.body.result.comparison.start,dates5[2]+'T00:00:00.000Z');
+      await page.locator('#compare-detail-out').getByText('Diagnósticos de desempenho',{exact:true}).waitFor();
+      assert.equal(await page.locator('#compare-detail-out').getByText('Luva impermeavel azul',{exact:true}).count(),0);
+      return {scopeMatched:true,datesMatched:true,otherStoreNotDisplayed:true};
+    });
+    for(const group of ['account','product','marketplace']){
+      await case5(ids5('compare',['cmp-group','compare-detail']),'comparison grouping '+group,'kpi.compare.detail',async()=>{
+        await page.locator('#cmp-group').selectOption(group);const r=await ok5('[data-act=compare-detail]','kpi.compare.detail');
+        assert.equal(r.payload.groupBy,group);assert.ok(Array.isArray(r.body.result.rows));await page.locator('#compare-detail-out').getByText('Diagnósticos de desempenho',{exact:true}).waitFor();
+        return {group,rows:r.body.result.rows.length};
+      });
+    }
+    await case5(ids5('compare',['cmp-sku-id','compare-detail']),'nonexistent SKU filter does not manufacture rows','kpi.compare.detail',async()=>{
+      await page.locator('#cmp-listing-id').fill('');await page.locator('#cmp-sku-id').fill('batch5-absent-sku');await page.locator('#cmp-group').selectOption('listing');
+      const r=await ok5('[data-act=compare-detail]','kpi.compare.detail');assert.equal(r.payload.skuId,'batch5-absent-sku');assert.deepEqual(r.body.result.rows,[]);
+      await page.locator('#compare-detail-out').getByText('Nenhum snapshot encontrado nos períodos escolhidos.',{exact:true}).waitFor();return {emptyResult:true};
+    });
+    await case5(ids5('compare',['cmp-primary-from','cmp-primary-to','compare-detail']),'reversed dates rejected','kpi.compare.detail',async()=>{
+      await page.locator('#cmp-primary-from').fill('2020-01-15');const r=await invoke5('[data-act=compare-detail]','kpi.compare.detail');assert.equal(r.body.ok,false);return {rejected:true};
+    });
+  }finally{db5.close();}
+  persist5();
+  console.log('BATCH5_CONTROL_EVIDENCE '+JSON.stringify({passed:batch5Evidence.filter(r=>r.result==='PASS').length,failed:batch5Evidence.filter(r=>r.result==='FAIL').length,blocked:batch5Evidence.filter(r=>r.result==='BLOCKED').length,uniqueControls:new Set(batch5Evidence.flatMap(r=>r.controlIds)).size,commercialStoreTested:false}));
+  assert.deepEqual(batch5Evidence.filter(r=>r.result!=='PASS'),[],'Batch 5 requires individual successful assertions');
   writeReportEvidence(join(output,'targeted-module-actions.json'),JSON.stringify(targetedActions,null,2));
   console.log('TARGETED_MODULE_ACTION_EVIDENCE '+JSON.stringify({passed:targetedActions.filter(a=>a.result==='PASS').length,review:targetedActions.filter(a=>a.result!=='PASS').length,commercialStoreTested:false}));
   activeModule=null;
