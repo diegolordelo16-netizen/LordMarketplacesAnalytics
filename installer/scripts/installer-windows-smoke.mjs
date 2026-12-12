@@ -193,8 +193,38 @@ try{
     run(join(root,'node.exe'),[join(root,'start-panel.mjs'),'--background']);
     const reopenedPort=Number(readFileSync(join(data,'port.txt'),'utf8').trim());
     const reopenedBase='http://127.0.0.1:'+reopenedPort;
-    const health=await fetch(reopenedBase+'/api/health',{headers:{Connection:'close'},signal:AbortSignal.timeout(5000)});
-    assert.equal(health.status,200);assert.equal((await health.json()).version,version);
+    // Repeated ECONNRESET after restart (CI 48910137676 and 49024455611).
+    // Use a fresh connection, not Undici's pre-restart socket pool.
+    // Retry only the idempotent loopback health GET on transient transport failure.
+    // Never retry the proposal creation, recovery or any state-changing operation.
+    const {get:healthGet}=await import('node:http');
+    const healthStarted=Date.now(),healthDeadline=healthStarted+15000;
+    const transportFailures=[];
+    for(;;){
+      let response;
+      try{
+        response=await new Promise((resolveHealth,rejectHealth)=>{
+          const req=healthGet(reopenedBase+'/api/health',{agent:false,headers:{Connection:'close'},signal:AbortSignal.timeout(Math.min(3000,Math.max(1,healthDeadline-Date.now())))},res=>{
+            let body='';res.setEncoding('utf8');res.on('data',chunk=>body+=chunk);
+            res.once('error',rejectHealth);res.once('aborted',()=>rejectHealth(Object.assign(Error('Health response aborted'),{code:'ECONNRESET'})));
+            res.once('end',()=>resolveHealth({status:res.statusCode,body}));
+          });
+          req.once('error',rejectHealth);
+        });
+      }catch(error){
+        const code=error.code??error.cause?.code;
+        if(!['ECONNRESET','ECONNREFUSED','ETIMEDOUT','ABORT_ERR','EPIPE'].includes(code)||Date.now()>=healthDeadline)throw error;
+        transportFailures.push(code);
+        await new Promise(resolveDelay=>setTimeout(resolveDelay,250));
+        if(Date.now()>=healthDeadline)throw error;
+        continue;
+      }
+      // Wrong HTTP status or version remains a hard failure, never retried.
+      assert.equal(response.status,200);
+      assert.equal(JSON.parse(response.body).version,version);
+      console.log('INSTALLED_RESTART_HEALTH_EVIDENCE '+JSON.stringify({freshConnection:true,transportFailures,elapsedMs:Date.now()-healthStarted,status:response.status,version}));
+      break;
+    }
     run(process.execPath,[script,reopenedBase,evidence,'recover'],{timeout:120000});
     const recovered=JSON.parse(readFileSync(join(evidence,'installed-proposal-restart.json'),'utf8'));
     assert.equal(recovered.id,before.id);assert.equal(recovered.diff,before.diff);assert.equal(recovered.checksum,before.checksum);
