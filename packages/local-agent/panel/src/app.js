@@ -4827,11 +4827,13 @@ const ACTIONS = {
     $('#kw-intelligence-out').innerHTML = `<pre class="json">${esc(JSON.stringify(result,null,2))}</pre>`;
   },
   'rk-add': async () => {
-    // rank.record é por ANÚNCIO: o serviço exige listingId e posição.
+    // Do not turn a missing observation into an explicit zero.
+    const raw=$('#rk-pos').value.trim();
+    if(raw==='')throw Error('Informe a posição observada antes de registrar.');
     await run(() => api('rank.record', {
       listingId: $('#rk-listing').value.trim(),
       keywordId: null,
-      position: Number($('#rk-pos').value),
+      position: Number(raw),
       isSponsored: false,
     }), 'Posição registrada.');
   },

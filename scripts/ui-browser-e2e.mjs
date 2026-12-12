@@ -746,9 +746,9 @@ try{
       const before=ranks('batch2-listing-a').length;
       await page.locator('#rk-pos').fill('');
       await page.locator('[data-act=rk-add]').click();
-      await page.waitForFunction(()=>[...document.querySelectorAll('#toasts>*')].some(n=>n.textContent.includes('Posição registrada.')||n.classList.contains('bad')),{},{timeout:5000});
+      await page.getByText('Informe a posição observada antes de registrar.',{exact:true}).waitFor({timeout:5000});
       assert.equal(ranks('batch2-listing-a').length,before,'Blank rank created an observation');
-      return {noWrite:true};
+      return {noWrite:true,explicitRejection:true};
     });
     await openModule('accounts');
     const account3='batch3-manual-account';
