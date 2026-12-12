@@ -1068,6 +1068,169 @@ try{
   persist5();
   console.log('BATCH5_CONTROL_EVIDENCE '+JSON.stringify({passed:batch5Evidence.filter(r=>r.result==='PASS').length,failed:batch5Evidence.filter(r=>r.result==='FAIL').length,blocked:batch5Evidence.filter(r=>r.result==='BLOCKED').length,uniqueControls:new Set(batch5Evidence.flatMap(r=>r.controlIds)).size,commercialStoreTested:false}));
   assert.deepEqual(batch5Evidence.filter(r=>r.result!=='PASS'),[],'Batch 5 requires individual successful assertions');
+  // Batch 6: exercise actual table controls and each favorite, not mere rendering.
+  // Keep conditional prerequisites explicit, and persist individual assertions.
+  const batch6Evidence=[];
+  const persist6=()=>writeReportEvidence(join(output,'batch6-control-evidence.json'),JSON.stringify({baselineCommit:'a5f4937e32f87df050612b77fff828ee3387198c',baselineCi:49027345090,inventoryControls:1284,commercialStoreTested:false,physicalMicrophoneTested:false,scenarios:batch6Evidence},null,2));
+  const record6=(controlId,kind,scenario,result,evidence)=>{batch6Evidence.push({controlIds:[controlId],kind,scenario,result,...(result==='PASS'?{evidence}:{reason:String(evidence).slice(0,800)})});persist6();};
+  const check6=async(id,kind,scenario,fn)=>{
+    try{record6(id,kind,scenario,'PASS',await fn());}
+    catch(error){record6(id,kind,scenario,'FAIL',error);}
+  };
+  const controlId6=(view,row)=>view+':'+String(row.index).padStart(3,'0');
+  await page.locator('#account').selectOption('premium-e2e');
+  await openModule('exec');await page.locator('.workspace-directory').waitFor();
+  const favorites6=results.find(r=>r.view==='exec').variants[0].controlInventory.filter(r=>r.name.startsWith('Favoritar '));
+  assert.equal(favorites6.length,56,'Expected original inventory of favorites');
+  const star6=row=>page.locator('.workspace-directory').getByRole('button',{name:row.name,exact:true});
+  const expand6=async star=>{const group=star.locator('xpath=ancestor::details[1]');if(await group.getAttribute('open')===null)await group.locator('summary').click();};
+  const prior6=new Map(), toggled6=new Map();
+  for(const row of favorites6){
+    const id=controlId6('exec',row),star=star6(row);
+    try{
+      assert.equal(await star.count(),1);await expand6(star);
+      const before=await star.getAttribute('aria-pressed');assert.ok(['true','false'].includes(before));prior6.set(id,before);
+      const key=await star.locator('..').locator('.workspace-module').getAttribute('data-view');assert.ok(key);
+      // Exercise both states, then persist the enabled state across reload.
+      if(before==='true'){await star.click();assert.equal(await star.getAttribute('aria-pressed'),'false');}
+      await star.click();assert.equal(await star.getAttribute('aria-pressed'),'true');
+      const quick=page.locator('.lord-quick .actions').first().locator('[data-view="'+key+'"]');assert.equal(await quick.count(),1);
+      toggled6.set(id,key);
+    }catch(error){record6(id,'PREFERENCE_CONTROL','toggle exact favorite','FAIL',error);}
+  }
+  const save6=async()=>{
+    const save=page.locator('[data-custom=save]');
+    if(!await save.isVisible())await page.locator('[data-custom=open]').click();
+    const pending=ipcResponse('ui.preferences.set');await save.click();
+    const body=await (await pending).json();assert.equal(body.ok,true);
+    await page.getByText('Preferências salvas para o usuário.',{exact:true}).last().waitFor();
+    await page.reload();await page.locator('#view[data-render-view=exec][data-render-state=ready]').waitFor();await page.locator('.lord-widget').first().waitFor({state:'attached'});
+  };
+  let saveError6;
+  try{await save6();}catch(error){saveError6=error;}
+  for(const row of favorites6){
+    const id=controlId6('exec',row);if(!toggled6.has(id))continue;
+    await check6(id,'PREFERENCE_CONTROL','favorite survives actual preference save and reload',async()=>{
+      if(saveError6)throw saveError6;
+      const star=star6(row),key=toggled6.get(id);
+      assert.equal(await star.getAttribute('aria-pressed'),'true');assert.equal(await page.locator('.lord-quick .actions').first().locator('[data-view="'+key+'"]').count(),1);
+      return {key,enabledAfterReload:true,realIpc:'ui.preferences.set',baseline:prior6.get(id)};
+    });
+  }
+  // Restore the baseline user's preferences; do not carry artificial favorites into later checks.
+  for(const row of favorites6){
+    const id=controlId6('exec',row);if(!prior6.has(id))continue;
+    const star=star6(row);await expand6(star);
+    if(await star.getAttribute('aria-pressed')!==prior6.get(id))await star.click();
+  }
+  // Saving the restored state is required; if not dirty no save is necessary.
+  if(await page.locator('[data-custom=save]').isEnabled())await save6();
+  for(const row of favorites6){
+    const id=controlId6('exec',row);if(prior6.has(id))assert.equal(await star6(row).getAttribute('aria-pressed'),prior6.get(id),'Favorite restoration '+id);
+  }
+  // Add synthetic rows only to the temporary CI database after all earlier batches.
+  // Enough distinct account/listing rows to exercise previously disabled page controls.
+  const fixture6=new DatabaseSync(join(data,'marketplace-intelligence.db'));
+  try{
+    fixture6.exec('PRAGMA busy_timeout=5000');const at=new Date().toISOString();
+    const insertAccount=fixture6.prepare('INSERT INTO accounts(id,marketplace,external_ref,display_name,handle,detection_confidence,verified_by_user,is_active,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)');
+    const insertListing=fixture6.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)');
+    for(let i=0;i<28;i++){
+      const n=String(i).padStart(2,'0'),market=i%2?'shopee':'mercado_livre';
+      insertAccount.run('batch6-account-'+n,market,'batch6-seller-'+n,'Loja fictícia paginação '+n,'batch6-'+n,(i+1)/30,i%2,1,at,at);
+      insertListing.run('batch6-listing-'+n,'premium-e2e','mercado_livre','MLB600000'+n,'Produto fictício paginação '+n,'ACTIVE',at,at);
+    }
+  }finally{fixture6.close();}
+  // Inventory identities are matched by full original table header signatures.
+  // Ambiguous or absent tables and equal-valued columns remain BLOCKED.
+  const tables6=[];
+  for(const view of results){
+    const items=view.variants[0].controlInventory;
+    for(let i=0;i<items.length;i++){
+      if(items[i].name!=='Pesquisar nesta tabela'||items[i+1]?.name!=='Anterior'||items[i+2]?.name!=='Próxima')continue;
+      const sorts=[];let j=i+3;
+      while(items[j]?.name.startsWith('Ordenar por ')){sorts.push(items[j]);j++;}
+      if(sorts.length)tables6.push({view:view.view,search:items[i],prev:items[i+1],next:items[i+2],sorts});
+    }
+  }
+  const readRows6=table=>table.locator('tbody tr').evaluateAll(rows=>rows.map(r=>({text:r.textContent,hidden:r.hidden,cells:Array.from(r.cells,c=>c.textContent.trim())})));
+  const compare6=(a,b,dir)=>{
+    const empty=v=>!v||/^(?:—|–|não informado|não comprovada|indisponível)$/i.test(v);
+    if(empty(a)||empty(b))return empty(a)===empty(b)?0:empty(a)?1:-1;
+    const number=v=>{const m=v.match(/^(R\$\s*)?(-?\d+(?:\.\d{3})*(?:,\d+)?)(?:\s*(%|d))?$/);return m?{n:Number(m[2].split('.').join('').replace(',','.')),u:m[1]?'BRL':m[3]||''}:null;};
+    const date=v=>{const m=v.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:,?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);if(!m)return null;const t=Date.UTC(+m[3],+m[2]-1,+m[1],+(m[4]||0),+(m[5]||0),+(m[6]||0));const d=new Date(t);return d.getUTCDate()===+m[1]&&d.getUTCMonth()===+m[2]-1&&d.getUTCFullYear()===+m[3]?t:null;};
+    const x=number(a),y=number(b),da=date(a),db=date(b);
+    if(x&&y&&x.u===y.u)return dir*(x.n-y.n);
+    if(da!==null&&db!==null)return dir*(da-db);
+    return dir*new Intl.Collator('pt-BR',{numeric:true,sensitivity:'base'}).compare(a,b);
+  };
+  for(const spec of tables6){
+    const view=spec.view,signature=spec.sorts.map(r=>r.name),controls=[spec.search,spec.prev,spec.next,...spec.sorts];
+    await openModule(view);
+    const wrappers=page.locator('#view [data-table-id]');
+    const candidates=await wrappers.evaluateAll((nodes,expected)=>nodes.map((n,i)=>({i,headers:Array.from(n.querySelectorAll('[data-table-sort]'),x=>x.getAttribute('aria-label'))})).filter(t=>JSON.stringify(t.headers)===JSON.stringify(expected)).map(t=>t.i),signature);
+    if(candidates.length!==1){
+      for(const row of controls)record6(controlId6(view,row),'TABLE_CONTROL','match exact original table','BLOCKED','Original header signature not unique or not present in current fixture');
+      continue;
+    }
+    const table=wrappers.nth(candidates[0]),search=table.locator('[data-table-search]'),prev=table.locator('[data-table-action=prev]'),next=table.locator('[data-table-action=next]');
+    const rows=await readRows6(table);
+    if(!rows.length){
+      for(const row of controls)record6(controlId6(view,row),'TABLE_CONTROL','exercise table','BLOCKED','No fixture rows');
+      continue;
+    }
+    await check6(controlId6(view,spec.search),'TABLE_CONTROL','search filters actual rows and resets',async()=>{
+      const token=rows[0].cells.find(v=>v&&v!=='—')||rows[0].text.trim();
+      assert.ok(token);
+      await search.fill(token);
+      const actual=await readRows6(table),expected=actual.filter(r=>r.text.toLocaleLowerCase('pt-BR').includes(token.trim().toLocaleLowerCase('pt-BR'))).slice(0,25).map(r=>r.text);
+      assert.deepEqual(actual.filter(r=>!r.hidden).map(r=>r.text),expected);
+      await search.fill('zz_batch6_no_matching_row_zz');assert.equal((await readRows6(table)).filter(r=>!r.hidden).length,0);
+      await search.fill('');assert.equal((await readRows6(table)).filter(r=>!r.hidden).length,Math.min(rows.length,25));
+      return {positiveMatches:expected.length,negativeMatches:0,restoredRows:rows.length,tableHeaders:signature};
+    });
+    await search.fill('');
+    if(rows.length>25){
+      await check6(controlId6(view,spec.next),'TABLE_CONTROL','next page changes visible rows',async()=>{
+        const before=await readRows6(table);assert.equal(await next.isEnabled(),true);await next.click();
+        assert.equal(await table.getAttribute('data-page'),'1');const after=await readRows6(table);
+        assert.deepEqual(after.filter(r=>!r.hidden).map(r=>r.text),before.slice(25,50).map(r=>r.text));
+        assert.equal(await prev.isEnabled(),true);return {page:1,visibleRows:after.filter(r=>!r.hidden).length,total:rows.length};
+      });
+      await check6(controlId6(view,spec.prev),'TABLE_CONTROL','previous page restores first rows',async()=>{
+        assert.equal(await prev.isEnabled(),true);await prev.click();assert.equal(await table.getAttribute('data-page'),'0');
+        const after=await readRows6(table);assert.deepEqual(after.filter(r=>!r.hidden).map(r=>r.text),after.slice(0,25).map(r=>r.text));assert.equal(await prev.isEnabled(),false);return {page:0,total:rows.length};
+      });
+    }else for(const row of [spec.prev,spec.next])record6(controlId6(view,row),'TABLE_CONTROL','pagination prerequisite','BLOCKED','Requires more than 25 actual fixture rows; current rows='+rows.length);
+    for(const [column,row] of spec.sorts.entries()){
+      const id=controlId6(view,row);
+      const current=await readRows6(table),values=current.map(r=>r.cells[column]||'');
+      const nonMissing=values.filter(v=>v&&!/^(?:—|–|não informado|não comprovada|indisponível)$/i.test(v));
+      if(!nonMissing.some(v=>compare6(v,nonMissing[0],1)!==0)){
+        record6(id,'TABLE_CONTROL','sort ascending and descending','BLOCKED','No two distinct comparable non-missing values in this fixture column');continue;
+      }
+      await check6(id,'TABLE_CONTROL','sort actual rows both directions',async()=>{
+        const button=table.getByRole('button',{name:row.name,exact:true});assert.equal(await button.count(),1);
+        const original=await readRows6(table);
+        // Current column may already be active; force the ascending direction by real clicks.
+        await button.click();if(await table.getAttribute('data-sort-direction')!=='asc')await button.click();
+        assert.equal(await table.getAttribute('data-sort-column'),String(column));
+        for(const dir of [1,-1]){
+          if(dir===-1)await button.click();
+          assert.equal(await table.getAttribute('data-sort-direction'),dir===1?'asc':'desc');
+          const sorted=await readRows6(table);
+          assert.deepEqual(sorted.map(r=>r.text).sort(),original.map(r=>r.text).sort(),'Sorting lost or duplicated rows');
+          const ordered=sorted.map(r=>r.cells[column]||'');
+          assert.ok(ordered.slice(1).every((v,i)=>compare6(ordered[i],v,dir)<=0),'Rows not monotonic in requested direction');
+          assert.deepEqual(sorted.filter(r=>!r.hidden).map(r=>r.text),sorted.slice(0,25).map(r=>r.text));
+        }
+        return {rows:original.length,column,ascending:true,descending:true,noRowLoss:true,tableHeaders:signature};
+      });
+    }
+  }
+  persist6();
+  console.log('BATCH6_CONTROL_EVIDENCE '+JSON.stringify({passed:batch6Evidence.filter(r=>r.result==='PASS').length,failed:batch6Evidence.filter(r=>r.result==='FAIL').length,blocked:batch6Evidence.filter(r=>r.result==='BLOCKED').length,uniqueControls:new Set(batch6Evidence.flatMap(r=>r.controlIds)).size,tableGroups:tables6.length,commercialStoreTested:false}));
+  assert.deepEqual(batch6Evidence.filter(r=>r.result==='FAIL'),[],'Batch 6 actual assertion failures; blocked prerequisites are never marked approved');
   writeReportEvidence(join(output,'targeted-module-actions.json'),JSON.stringify(targetedActions,null,2));
   console.log('TARGETED_MODULE_ACTION_EVIDENCE '+JSON.stringify({passed:targetedActions.filter(a=>a.result==='PASS').length,review:targetedActions.filter(a=>a.result!=='PASS').length,commercialStoreTested:false}));
   activeModule=null;
