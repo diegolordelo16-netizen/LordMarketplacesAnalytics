@@ -1233,6 +1233,161 @@ try{
   persist6();
   console.log('BATCH6_CONTROL_EVIDENCE '+JSON.stringify({passed:batch6Evidence.filter(r=>r.result==='PASS').length,failed:batch6Evidence.filter(r=>r.result==='FAIL').length,blocked:batch6Evidence.filter(r=>r.result==='BLOCKED').length,uniqueControls:new Set(batch6Evidence.flatMap(r=>r.controlIds)).size,tableGroups:tables6.length,commercialStoreTested:false}));
   assert.deepEqual(batch6Evidence.filter(r=>r.result==='FAIL'),[],'Batch 6 actual assertion failures; blocked prerequisites are never marked approved');
+  // Batch 7: validate actual local configuration controls by exact original identity.
+  // Blank numeric fields are individually exercised, not credited as valid numeric updates.
+  // Only synthetic accounts; never invoke any report run, remote connector or marketplace write.
+  const batch7Evidence=[];
+  const persist7=()=>writeReportEvidence(join(output,'batch7-control-evidence.json'),JSON.stringify({baselineCommit:'3ae957ae71e91e64c074983f1edf7642fe8667c2',baselineCi:49031586883,inventoryControls:1284,commercialStoreTested:false,physicalMicrophoneTested:false,scenarios:batch7Evidence},null,2));
+  const rec7=(ids,kind,scenario,result,detail)=>{
+    batch7Evidence.push({controlIds:ids,kind,scenario,result,...(result==='PASS'?{evidence:detail}:{reason:String(detail).slice(0,800)})});persist7();
+  };
+  const check7=async(ids,kind,scenario,fn)=>{
+    try{rec7(ids,kind,scenario,'PASS',await fn());return true;}
+    catch(error){rec7(ids,kind,scenario,'FAIL',error);return false;}
+  };
+  const specs7=[
+    ['regionalIntelligence','regional','regional-save','growth.regional'],
+    ['pricingAnalytics','pricing','pricing-save','growth.pricing'],
+    ['adsIntelligence','ads-intelligence','ads-intelligence-save','growth.ads'],
+    ['marketResearch','market','market-save','growth.market'],
+    ['contentIntelligence','content-intelligence','content-intelligence-save','growth.content'],
+    ['competitiveBenchmark','bench','bench-save','growth.benchmark'],
+    ['commercialStrength','strength','strength-save','growth.strength'],
+    ['buyBox','buy-box','buy-box-policy','growth.buyBox'],
+    ['shareSearch','share-search','share-search-save','growth.shareSearch'],
+    ['searchSimulator','search-sim','search-sim-save','growth.searchSimulator'],
+    ['portfolioMatrix','portfolio','portfolio-save','growth.portfolio'],
+    ['expansionIntelligence','expansion','expansion-save','growth.expansion'],
+    ['supplierIntelligence','supplier','supplier-save','growth.suppliers'],
+    ['immobilizedCapital','imm','imm-save','growth.immobilized'],
+    ['freightIntelligence','freight','freight-save','growth.freight'],
+    ['seasonality','season','season-save','growth.seasonality'],
+    ['launchIntelligence','launch-intel','launch-intel-policy','growth.launchIntel'],
+    ['strategyMemory','strategy','strategy-save-policy','growth.strategy'],
+    ['commercialGoals','goals','goals-save-policy','growth.goals'],
+    ['digitalSimulator','digital','digital-save','growth.digital'],
+    ['lifecycle','life','life-save','growth.lifecycle'],
+    ['assortment','assortment','assortment-save','growth.assortment'],
+    ['kitAffinity','kit','kit-save','growth.kitAffinity'],
+    ['stockCapital','stock-capital','stock-capital-save','growth.stockCapital'],
+    ['skuForecast','sku-forecast','sku-forecast-save','growth.skuForecast'],
+    ['cohorts','cohort','cohort-save','growth.cohorts'],
+    ['repeatPurchase','repeat','repeat-save','growth.repeatPurchase'],
+    ['predictiveHealth','hr','hr-save','growth.predictiveHealth'],
+    ['reputationIntelligence','rep','rep-save','growth.reputation'],
+    ['observedLearning','learning','learning-save','control.learning']
+  ];
+  const selected7='batch6-account-00',other7='batch6-account-01';
+  // Refresh the account selector to observe the previously inserted synthetic fixtures.
+  await page.reload();await page.locator('#account option[value="'+selected7+'"]').waitFor({state:'attached'});
+  await page.locator('#account').selectOption(selected7);
+  const state7=async(method,accountId)=>{
+    const r=await reportIpc(method+'.get',{accountId});
+    const cfg=r.config??r;assert.ok(cfg.policy&&Object.hasOwn(cfg,'revision'));
+    return {revision:cfg.revision,policy:cfg.policy};
+  };
+  for(const [view,prefix,action,method] of specs7){
+    const inventory=results.find(r=>r.view===view).variants[0].controlInventory;
+    const numeric=inventory.filter(r=>r.type==='number'&&r.id?.startsWith(prefix+'-'));
+    const saveRow=inventory.find(r=>r.action===action),enabledRow=inventory.find(r=>r.id===prefix+'-enabled');
+    assert.ok(saveRow&&enabledRow,'Original policy controls missing: '+view);
+    const saveId=controlId6(view,saveRow),enabledId=controlId6(view,enabledRow);
+    const numericIds=numeric.map(r=>controlId6(view,r));
+    const config=page.locator('#'+prefix+(prefix==='learning'?'-editor':'-config'));
+    const save=config.locator('[data-act="'+action+'"]'),enabled=config.locator('#'+prefix+'-enabled');
+    let baseline,other;
+    try{
+      await openModule(view);await config.waitFor({state:'visible',timeout:5000});
+      assert.equal(await config.getAttribute('data-account'),selected7);
+      baseline=await state7(method,selected7);other=await state7(method,other7);
+      assert.equal(await enabled.isChecked(),baseline.policy.enabled);
+    }catch(error){rec7([saveId,enabledId,...numericIds],'POLICY_CONTROL','establish exact synthetic policy fixture','BLOCKED',error);continue;}
+    let setterRequests=0;
+    const observe7=req=>{try{if(req.url().endsWith('/api/ipc')&&req.postDataJSON()?.method===method+'.set')setterRequests++;}catch{}};
+    page.on('request',observe7);
+    try{
+      for(const row of numeric){
+        const id=controlId6(view,row),field=config.locator('#'+row.id);
+        if(await field.count()!==1||!await field.isVisible()||!await field.isEnabled()){
+          rec7([id],'FIELD_VALIDATION','reject individually blank numeric field','BLOCKED','Field not uniquely available in original policy configuration');continue;
+        }
+        const original=await field.inputValue(),requestsBefore=setterRequests;
+        await check7([id],'FIELD_VALIDATION','blank numeric field rejected before policy write',async()=>{
+          assert.notEqual(original.trim(),'','Baseline must have a known numeric value');
+          // Observe newly inserted error toast only; existing toasts cannot satisfy this assertion.
+          await page.evaluate(()=>{
+            window.__batch7Observer?.disconnect();window.__batch7Error=null;
+            window.__batch7Observer=new MutationObserver(changes=>{
+              for(const change of changes)for(const n of change.addedNodes)
+                if(n instanceof HTMLElement&&n.matches('.toast.bad'))window.__batch7Error=n.textContent;
+            });
+            window.__batch7Observer.observe(document.querySelector('#toasts'),{childList:true});
+          });
+          try{
+            await field.fill('');await save.click({timeout:3000});
+            await page.waitForFunction(()=>typeof window.__batch7Error==='string',null,{timeout:3000});
+            const message=await page.evaluate(()=>window.__batch7Error);
+            assert.match(message,/Preencha.*limites|Preencha.*pesos/i);
+            assert.equal(setterRequests,requestsBefore,'Invalid field issued a policy write');
+            assert.deepEqual(await state7(method,selected7),baseline);
+            return {field:row.id,explicitRejection:message,noSetterRequest:true,revisionUnchanged:true};
+          }finally{
+            await page.evaluate(()=>window.__batch7Observer?.disconnect());
+            await field.fill(original);
+          }
+        });
+      }
+      // Test cancel independently of the write. If the current policy changed
+      // unexpectedly, do not attempt additional writes for this module.
+      const unchanged=await state7(method,selected7);
+      if(JSON.stringify(unchanged)!==JSON.stringify(baseline)){
+        rec7([saveId,enabledId],'POLICY_CONTROL','save and restore policy','BLOCKED','Unexpected policy change during invalid input checks; no further writes');continue;
+      }
+      const cancelled=await check7([saveId,enabledId],'POLICY_CONTROL','cancel confirmation leaves revision unchanged',async()=>{
+        await enabled.setChecked(!baseline.policy.enabled);
+        const before=setterRequests;
+        await Promise.all([page.waitForEvent('dialog',{timeout:5000}).then(d=>d.dismiss()),save.click({timeout:5000})]);
+        assert.equal(setterRequests,before);assert.deepEqual(await state7(method,selected7),baseline);
+        return {noWrite:true,cancelled:true};
+      });
+      if(!cancelled){rec7([saveId,enabledId],'POLICY_CONTROL','confirmed policy change','BLOCKED','Cancel prerequisite failed; no further writes');continue;}
+      const submit7=async(expected)=>{
+        const [response]=await Promise.all([
+          page.waitForResponse(res=>res.url().endsWith('/api/ipc')&&res.request().postDataJSON()?.method===method+'.set',{timeout:10000}),
+          page.waitForEvent('dialog',{timeout:5000}).then(d=>d.accept()),save.click({timeout:5000})
+        ]);
+        const body=await response.json();assert.equal(body.ok,true,JSON.stringify(body.error??null));
+        const payload=response.request().postDataJSON().payload;
+        assert.equal(payload.accountId,selected7);assert.equal(payload.confirmed,true);
+        assert.equal(payload.expectedRevision,expected.revision);assert.deepEqual(payload.policy,{...expected.policy,enabled:!expected.policy.enabled});
+        assert.ok(body.result.revision);assert.notEqual(body.result.revision,expected.revision);
+        const stored=await state7(method,selected7);
+        assert.deepEqual(stored,{revision:body.result.revision,policy:payload.policy});
+        await page.locator('#view[data-render-view="'+view+'"][data-render-state=ready]').waitFor();
+        await page.waitForFunction(([id,revision])=>document.getElementById(id)?.dataset.revision===revision,[prefix+(prefix==='learning'?'-editor':'-config'),stored.revision],{timeout:5000});
+        assert.equal(await enabled.isChecked(),stored.policy.enabled);
+        assert.deepEqual(await state7(method,other7),other);
+        return stored;
+      };
+      let stored;
+      const saved=await check7([saveId,enabledId],'POLICY_CONTROL','confirmed local policy save and scoped readback',async()=>{
+        await enabled.setChecked(!baseline.policy.enabled);
+        stored=await submit7(baseline);
+        await openModule(view);assert.equal(await enabled.isChecked(),stored.policy.enabled);
+        return {revision:stored.revision,enabled:stored.policy.enabled,readbackMatched:true,otherStoreUnchanged:true};
+      });
+      if(saved){
+        await check7([saveId,enabledId],'POLICY_CONTROL','restore original policy on synthetic account',async()=>{
+          await enabled.setChecked(baseline.policy.enabled);
+          const restored=await submit7(stored);assert.deepEqual(restored.policy,baseline.policy);
+          return {restored:true,otherStoreUnchanged:true};
+        });
+      }else rec7([saveId,enabledId],'POLICY_CONTROL','restore original policy','BLOCKED','Confirmed save not established; do not repeat an uncertain write');
+    }finally{page.off('request',observe7);}
+  }
+  persist7();
+  console.log('BATCH7_CONTROL_EVIDENCE '+JSON.stringify({passed:batch7Evidence.filter(r=>r.result==='PASS').length,failed:batch7Evidence.filter(r=>r.result==='FAIL').length,blocked:batch7Evidence.filter(r=>r.result==='BLOCKED').length,uniqueControls:new Set(batch7Evidence.flatMap(r=>r.controlIds)).size,modules:specs7.length,commercialStoreTested:false}));
+  assert.deepEqual(batch7Evidence.filter(r=>r.result==='FAIL'),[],'Batch 7 actual policy assertion failures');
   writeReportEvidence(join(output,'targeted-module-actions.json'),JSON.stringify(targetedActions,null,2));
   console.log('TARGETED_MODULE_ACTION_EVIDENCE '+JSON.stringify({passed:targetedActions.filter(a=>a.result==='PASS').length,review:targetedActions.filter(a=>a.result!=='PASS').length,commercialStoreTested:false}));
   activeModule=null;
