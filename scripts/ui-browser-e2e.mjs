@@ -483,6 +483,58 @@ try{
   await openModule('finance');
   await exerciseIpc('finance-simulate','finance.simulate','#finance-out');
   await exerciseIpc('bundle-simulate','finance.bundle.simulate','#bundle-out');
+  // Real browser regression: a missing cost is not an explicit zero.
+  const costFixture=new DatabaseSync(join(data,'marketplace-intelligence.db'));
+  try{
+    costFixture.exec('PRAGMA busy_timeout=5000');
+    const at=new Date().toISOString();
+    costFixture.prepare('INSERT INTO accounts(id,marketplace,external_ref,display_name,handle,detection_confidence,verified_by_user,is_active,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)').run('finance-other-ci','mercado_livre','seller-other-ci','Outra loja CI','other-ci',1,1,1,at,at);
+    for(const [id,account] of [['cost-sku-ci','premium-e2e'],['cost-sku-other-ci','finance-other-ci']])costFixture.prepare('INSERT INTO skus(id,account_id,sku_code,created_at) VALUES(?,?,?,?)').run(id,account,'COST-CI',at);
+  }finally{costFixture.close();}
+  await page.locator('#fc-sku').fill('COST-CI');
+  await page.locator('#fc-cost').fill('');
+  await page.locator('[data-act=finance-cost]').click();
+  await page.getByText('Informe o custo unitário; use 0 somente se confirmado.',{exact:true}).waitFor();
+  const costDb=new DatabaseSync(join(data,'marketplace-intelligence.db'),{readOnly:true});
+  try{
+    const costs=id=>costDb.prepare('SELECT version,unit_cost_cents FROM sku_costs WHERE sku_id=? ORDER BY version').all(id).map(row=>({...row}));
+    assert.deepEqual(costs('cost-sku-ci'),[]);
+    for(const [value,expected] of [['89.50',8950],['0',0],['92.00',9200]]){
+      await page.locator('#fc-cost').fill(value);
+      const pending=ipcResponse('finance.costs.upsert');
+      await page.locator('[data-act=finance-cost]').click();
+      const body=await (await pending).json();
+      assert.equal(body.ok,true,JSON.stringify(body.error));assert.equal(body.result.ok,true);
+      assert.equal(costs('cost-sku-ci').at(-1).unit_cost_cents,expected);
+    }
+    assert.deepEqual(costs('cost-sku-ci'),[{version:1,unit_cost_cents:8950},{version:2,unit_cost_cents:0},{version:3,unit_cost_cents:9200}]);
+    assert.deepEqual(costs('cost-sku-other-ci'),[]);
+  }finally{costDb.close();}
+  targetedActions.push({view:'finance',action:'finance-cost',method:'finance.costs.upsert',result:'PASS',blankRejected:true,explicitZeroPreserved:true,versionHistory:true,accountIsolation:true});
+  // Exercise the existing financial reconciliation control independently.
+  for(const [key,value] of Object.entries({listing:'',from:'2026-11-01',to:'2026-11-02',evidence:'Conciliação sintética CI',netRevenueCents:'200',productCostCents:'80',packagingCents:'5',shippingCents:'10',marketplaceFeesCents:'20',taxesCents:'5',adSpendCents:'10',refundsCents:'0',returnLogisticsCents:'0',cancellationLossCents:'0',otherCostsCents:'0'}))await page.locator('#rp-'+key).fill(value);
+  await page.locator('#rp-refundsCents').fill('');
+  await page.locator('[data-act=finance-realized-save]').click();
+  await page.getByText('Informe Reembolsos; use 0 somente se confirmado.',{exact:true}).waitFor();
+  await page.locator('#rp-refundsCents').fill('0');
+  const realizedDb=new DatabaseSync(join(data,'marketplace-intelligence.db'),{readOnly:true});
+  try{
+    const count=()=>realizedDb.prepare('SELECT count(*) n FROM realized_profit_snapshots WHERE account_id=?').get('premium-e2e').n;
+    assert.equal(count(),0);
+    await Promise.all([page.waitForEvent('dialog').then(d=>d.dismiss()),page.locator('[data-act=finance-realized-save]').click()]);
+    assert.equal(count(),0);
+    for(let repeat=0;repeat<2;repeat++){
+      const pending=ipcResponse('finance.realized.upsert');
+      await Promise.all([page.waitForEvent('dialog').then(d=>d.accept()),page.locator('[data-act=finance-realized-save]').click()]);
+      const body=await (await pending).json();assert.equal(body.ok,true,JSON.stringify(body.error));assert.equal(body.result.realizedProfitCents,7000);
+      await page.waitForFunction(()=>document.querySelector('#rp-out')?.textContent.includes('Lucro registrado:'));
+      assert.equal(count(),1);
+    }
+    const row=realizedDb.prepare('SELECT account_id,source_class,refunds_cents,net_revenue_cents,created_by FROM realized_profit_snapshots WHERE account_id=?').get('premium-e2e');
+    assert.equal(row.source_class,'F_USER_INPUT');assert.equal(row.refunds_cents,0);assert.equal(row.net_revenue_cents,20000);assert.ok(row.created_by);
+  }finally{realizedDb.close();}
+  targetedActions.push({view:'finance',action:'finance-realized-save',method:'finance.realized.upsert',result:'PASS',blankRejected:true,cancelNoWrite:true,repeatNoDuplicate:true,persisted:true});
+  console.log('FINANCE_CONTROL_PERSISTENCE_EVIDENCE explicit cost, version history, scoped SKU, reconciled profit, cancel and duplicate guards PASS');
   await openModule('pricing');
   for(const [id,value] of [['pr-cost','100'],['pr-min','15'],['pr-comm','16'],['pr-fixed','5'],['pr-tax','6'],['pr-ship','0'],['pr-comp','180'],['pr-cur','200']])await page.locator('#'+id).fill(value);
   await page.locator('[data-act=price-calc]').click();

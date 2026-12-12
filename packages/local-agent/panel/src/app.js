@@ -4707,10 +4707,12 @@ const ACTIONS = {
     initializeTables($('#finance-out'));
   },
   'finance-cost': async () => {
-    await run(() => api('finance.costs.upsert', {
-      accountId: state.accountId, sku: $('#fc-sku').value.trim(),
-      costCents: Math.round((Number($('#fc-cost').value) || 0) * 100),
-    }), 'Custo registrado (versão preservada).');
+    const accountId=state.accountId,sku=$('#fc-sku').value.trim(),raw=$('#fc-cost').value.trim();
+    if(!accountId||!sku)throw Error('Selecione uma loja e informe o SKU.');
+    if(!/^\d+(?:\.\d{1,2})?$/.test(raw))throw Error('Informe o custo unitário; use 0 somente se confirmado.');
+    const costCents=Math.round(Number(raw)*100);
+    if(!Number.isSafeInteger(costCents)||costCents<0)throw Error('Custo unitário inválido.');
+    await run(() => api('finance.costs.upsert', {accountId,sku,costCents}), 'Custo registrado (versão preservada).');
   },
 
   'bundle-simulate': async () => {
