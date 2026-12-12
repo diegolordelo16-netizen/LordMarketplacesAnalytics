@@ -688,6 +688,123 @@ try{
     assert.equal(batches(),initialBatches);
   }finally{batchDb.close();}
   console.log('BATCH2_CONTROL_EVIDENCE '+JSON.stringify({passed:localControls.filter(r=>r.result==='PASS').length,failed:localControls.filter(r=>r.result==='FAIL').length,commercialStoreTested:false}));
+  // Batch 3: individual controls from the 1284-control matrix, on the same isolated fixture.
+  // Do not execute marketplace operations, retries, or remote requests.
+  const batch3Evidence=[];
+  const persistBatch3=()=>writeReportEvidence(join(output,'batch3-control-evidence.json'),JSON.stringify({baselineCommit:'7d0d83bc2070a4ae83205246afbc34b14917bcd5',baselineCi:48910137676,inventoryControls:1284,commercialStoreTested:false,physicalMicrophoneTested:false,scenarios:batch3Evidence},null,2));
+  const case3=async(controlIds,scenario,method,fn)=>{
+    try{const evidence=await fn();batch3Evidence.push({controlIds,scenario,method,result:'PASS',evidence});}
+    catch(error){batch3Evidence.push({controlIds,scenario,method,result:'FAIL',reason:String(error).slice(0,800)});}
+    finally{persistBatch3();}
+  };
+  const blocked3=(controlIds,scenario,reason)=>{batch3Evidence.push({controlIds,scenario,result:'BLOCKED',reason});persistBatch3();};
+  const db3=new DatabaseSync(join(data,'marketplace-intelligence.db'),{readOnly:true});
+  try{
+    const invoke3=async(selector,method)=>{
+      const pending=ipcResponse(method);
+      await page.locator(selector).click();
+      return await (await pending).json();
+    };
+    const ok3=async(selector,method)=>{
+      const body=await invoke3(selector,method);assert.equal(body.ok,true,method+': '+JSON.stringify(body.error??null));assert.notEqual(body.result?.ok,false);return body.result;
+    };
+    const ranks=id=>db3.prepare('SELECT position,is_sponsored FROM rank_observations WHERE listing_id=? ORDER BY observed_at').all(id).map(r=>({...r}));
+    await openModule('keywords');
+    await case3(['keywords:034','keywords:035','keywords:036'],'valid rank persisted for exact listing','rank.record',async()=>{
+      const before=ranks('batch2-listing-a').length;
+      await page.locator('#rk-listing').fill('batch2-listing-a');
+      await page.locator('#rk-pos').fill('7');
+      await ok3('[data-act=rk-add]','rank.record');
+      assert.equal(ranks('batch2-listing-a').length,before+1);
+      assert.deepEqual(ranks('batch2-listing-a').at(-1),{position:7,is_sponsored:0});
+      return {persisted:true,listing:'batch2-listing-a',position:7};
+    });
+    await case3(['keywords:034','keywords:037'],'history displays persisted observation','rank.history',async()=>{
+      await page.locator('#rk-listing').fill('batch2-listing-a');
+      const rows=await ok3('[data-act=rk-hist]','rank.history');
+      assert.ok(rows.some(r=>r.listing_id==='batch2-listing-a'&&r.position===7));
+      assert.ok(rows.every(r=>r.listing_id==='batch2-listing-a'));
+      await page.locator('#rk-out pre').waitFor();
+      await page.waitForFunction(()=>document.querySelector('#rk-out pre')?.textContent.includes('"position": 7'));
+      return {exactListing:true,positionDisplayed:7,rows:rows.length};
+    });
+    await case3(['keywords:034','keywords:037'],'different listing does not inherit rank','rank.history',async()=>{
+      await page.locator('#rk-listing').fill('batch2-listing-b');
+      const rows=await ok3('[data-act=rk-hist]','rank.history');
+      assert.deepEqual(rows,[]);
+      await page.waitForFunction(()=>document.querySelector('#rk-out pre')?.textContent.trim()==='[]');
+      return {emptyHistoryDisplayed:true};
+    });
+    await case3(['keywords:035','keywords:036'],'out-of-range position rejected without persistence','rank.record',async()=>{
+      const before=ranks('batch2-listing-a').length;
+      await page.locator('#rk-listing').fill('batch2-listing-a');await page.locator('#rk-pos').fill('501');
+      const body=await invoke3('[data-act=rk-add]','rank.record');
+      assert.equal(body.ok,false);assert.equal(ranks('batch2-listing-a').length,before);
+      return {rejected:true,noWrite:true};
+    });
+    await case3(['keywords:035','keywords:036'],'blank position must not become zero observation','rank.record',async()=>{
+      const before=ranks('batch2-listing-a').length;
+      await page.locator('#rk-pos').fill('');
+      await page.locator('[data-act=rk-add]').click();
+      await page.waitForFunction(()=>[...document.querySelectorAll('#toasts>*')].some(n=>n.textContent.includes('Posição registrada.')||n.classList.contains('bad')),{},{timeout:5000});
+      assert.equal(ranks('batch2-listing-a').length,before,'Blank rank created an observation');
+      return {noWrite:true};
+    });
+    await openModule('accounts');
+    const account3='batch3-manual-account';
+    const accountFields=['accounts:000','accounts:001','accounts:002','accounts:003','accounts:004'];
+    const accountRow=()=>db3.prepare('SELECT id,marketplace,display_name,handle,verified_by_user,is_active FROM accounts WHERE id=?').get(account3);
+    const manual3=async(marketplace,name,handle)=>{
+      await openModule('accounts');
+      const field=page.locator('#ac-id');
+      if(!await field.isVisible())await page.getByText('Mostrar cadastro manual',{exact:true}).click();
+      await field.fill(account3);await page.locator('#ac-market').selectOption(marketplace);await page.locator('#ac-name').fill(name);await page.locator('#ac-handle').fill(handle);
+    };
+    await case3(accountFields,'manual synthetic account persisted with selected marketplace','account.upsert',async()=>{
+      await manual3('shopee','Loja fictícia Lote 3','fixture-batch3');
+      const result=await ok3('[data-act=account-save]','account.upsert');assert.equal(result.accountId,account3);
+      const row=accountRow();assert.equal(row.marketplace,'shopee');assert.equal(row.display_name,'Loja fictícia Lote 3');assert.equal(row.handle,'fixture-batch3');assert.equal(row.verified_by_user,1);assert.equal(row.is_active,1);
+      await page.locator('#account option[value="'+account3+'"]').waitFor({state:'attached'});
+      await page.locator('#view').getByText('Loja fictícia Lote 3',{exact:true}).waitFor();
+      return {persisted:true,accountId:account3,marketplace:'shopee',synthetic:true};
+    });
+    if(accountRow()){
+      await case3(accountFields,'same marketplace updates only the same account','account.upsert',async()=>{
+        await manual3('shopee','Loja fictícia Lote 3 atualizada','fixture-batch3-edit');
+        await ok3('[data-act=account-save]','account.upsert');
+        assert.equal(accountRow().display_name,'Loja fictícia Lote 3 atualizada');assert.equal(accountRow().handle,'fixture-batch3-edit');
+        assert.equal(db3.prepare('SELECT count(*) n FROM accounts WHERE id=?').get(account3).n,1);
+        await page.locator('#view').getByText('Loja fictícia Lote 3 atualizada',{exact:true}).waitFor();
+        return {oneRow:true,updated:true};
+      });
+      await case3(accountFields,'same ID cannot change marketplace','account.upsert',async()=>{
+        await manual3('amazon','Não sobrescrever','fixture-invalid');
+        const before={...accountRow()};const body=await invoke3('[data-act=account-save]','account.upsert');assert.equal(body.ok,false);
+        assert.deepEqual({...accountRow()},before);
+        return {rejected:true,unchanged:true};
+      });
+      await case3(['accounts:conditional:account-toggle:'+account3],'deactivate and reactivate only synthetic account','account.setActive',async()=>{
+        const beforeOther=db3.prepare('SELECT is_active FROM accounts WHERE id=?').get('premium-e2e').is_active;
+        await openModule('accounts');
+        for(const [before,after] of [[1,0],[0,1],[1,0]]){
+          const selector='[data-act=account-toggle][data-id="'+account3+'"][data-enabled="'+before+'"]';
+          await page.locator(selector).waitFor();
+          await ok3(selector,'account.setActive');
+          assert.equal(accountRow().is_active,after);
+          await page.locator('[data-act=account-toggle][data-id="'+account3+'"][data-enabled="'+after+'"]').waitFor();
+          assert.equal(db3.prepare('SELECT is_active FROM accounts WHERE id=?').get('premium-e2e').is_active,beforeOther);
+        }
+        await page.locator('#account option[value="'+account3+'"]').waitFor({state:'detached'});
+        return {deactivatedAtEnd:true,otherAccountUnchanged:true};
+      });
+    }else{
+      blocked3(accountFields,'account update and marketplace rejection','synthetic account creation not confirmed');
+      blocked3(['accounts:conditional:account-toggle:'+account3],'toggle','synthetic account creation not confirmed');
+    }
+  }finally{db3.close();}
+  persistBatch3();
+  console.log('BATCH3_CONTROL_EVIDENCE '+JSON.stringify({passed:batch3Evidence.filter(r=>r.result==='PASS').length,failed:batch3Evidence.filter(r=>r.result==='FAIL').length,blocked:batch3Evidence.filter(r=>r.result==='BLOCKED').length,commercialStoreTested:false}));
+  assert.deepEqual(batch3Evidence.filter(r=>r.result!=='PASS'),[],'Batch 3 requires actual successful assertions; inspect individual evidence before correcting');
   writeReportEvidence(join(output,'targeted-module-actions.json'),JSON.stringify(targetedActions,null,2));
   console.log('TARGETED_MODULE_ACTION_EVIDENCE '+JSON.stringify({passed:targetedActions.filter(a=>a.result==='PASS').length,review:targetedActions.filter(a=>a.result!=='PASS').length,commercialStoreTested:false}));
   activeModule=null;
