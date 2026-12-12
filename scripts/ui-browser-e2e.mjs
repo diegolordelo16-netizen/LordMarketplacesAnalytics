@@ -1082,7 +1082,8 @@ try{
   await openModule('exec');await page.locator('.workspace-directory').waitFor();
   const favorites6=results.find(r=>r.view==='exec').variants[0].controlInventory.filter(r=>r.name.startsWith('Favoritar '));
   assert.equal(favorites6.length,56,'Expected original inventory of favorites');
-  const star6=row=>page.locator('.workspace-directory').getByRole('button',{name:row.name,exact:true});
+  // Locate collapsed controls by DOM identity before expanding their category.
+  const star6=row=>page.locator('.workspace-directory').getByRole('button',{name:row.name,exact:true,includeHidden:true});
   const expand6=async star=>{const group=star.locator('xpath=ancestor::details[1]');if(await group.getAttribute('open')===null)await group.locator('summary').click();};
   const prior6=new Map(), toggled6=new Map();
   for(const row of favorites6){
@@ -1101,18 +1102,19 @@ try{
   const save6=async()=>{
     const save=page.locator('[data-custom=save]');
     if(!await save.isVisible())await page.locator('[data-custom=open]').click();
-    const pending=ipcResponse('ui.preferences.set');await save.click();
-    const body=await (await pending).json();assert.equal(body.ok,true);
+    assert.equal(await save.isEnabled(),true,'Preferences must be dirty before saving');
+    const [response]=await Promise.all([ipcResponse('ui.preferences.set'),save.click({timeout:5000})]);
+    const body=await response.json();assert.equal(body.ok,true);
     await page.getByText('Preferências salvas para o usuário.',{exact:true}).last().waitFor();
     await page.reload();await page.locator('#view[data-render-view=exec][data-render-state=ready]').waitFor();await page.locator('.lord-widget').first().waitFor({state:'attached'});
   };
   let saveError6;
-  try{await save6();}catch(error){saveError6=error;}
+  if(toggled6.size>0){try{await save6();}catch(error){saveError6=error;}}
   for(const row of favorites6){
     const id=controlId6('exec',row);if(!toggled6.has(id))continue;
     await check6(id,'PREFERENCE_CONTROL','favorite survives actual preference save and reload',async()=>{
       if(saveError6)throw saveError6;
-      const star=star6(row),key=toggled6.get(id);
+      const star=star6(row),key=toggled6.get(id);await expand6(star);
       assert.equal(await star.getAttribute('aria-pressed'),'true');assert.equal(await page.locator('.lord-quick .actions').first().locator('[data-view="'+key+'"]').count(),1);
       return {key,enabledAfterReload:true,realIpc:'ui.preferences.set',baseline:prior6.get(id)};
     });
@@ -1124,7 +1126,7 @@ try{
     if(await star.getAttribute('aria-pressed')!==prior6.get(id))await star.click();
   }
   // Saving the restored state is required; if not dirty no save is necessary.
-  if(await page.locator('[data-custom=save]').isEnabled())await save6();
+  if(prior6.size>0&&await page.locator('[data-custom=save]').isEnabled())await save6();
   for(const row of favorites6){
     const id=controlId6('exec',row);if(prior6.has(id))assert.equal(await star6(row).getAttribute('aria-pressed'),prior6.get(id),'Favorite restoration '+id);
   }
