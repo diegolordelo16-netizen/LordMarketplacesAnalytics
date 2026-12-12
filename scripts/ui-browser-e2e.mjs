@@ -582,6 +582,112 @@ try{
   targetedActions.push({view:'market',action:'mk-snapshot',method:'market.categorySnapshot.record',result:'PASS',persisted:true});
   targetedActions.push({view:'market',action:'op-add',method:'market.opportunity.record',result:'PASS',persisted:true});
   console.log('MARKET_RADAR_PERSISTENCE_EVIDENCE real UI, authenticated IPC, SQLite rows and scoped audit PASS');
+  // Batch 2: promote the ten passing isolated handler scenarios to actual UI.
+  // A disposable fixture only; never invoke sync.createAll or external SEO.
+  const localControls=[];
+  const checked=async(view,action,scenario,fn)=>{
+    try{await fn();localControls.push({view,action,scenario,result:'PASS'});}
+    catch(error){localControls.push({view,action,scenario,result:'FAIL',reason:String(error).slice(0,500)});throw error;}
+    finally{writeReportEvidence(join(output,'batch2-control-evidence.json'),JSON.stringify(localControls,null,2));}
+  };
+  const batchDb=new DatabaseSync(join(data,'marketplace-intelligence.db'));
+  try{
+    batchDb.exec('PRAGMA busy_timeout=5000');
+    const at=new Date().toISOString();
+    batchDb.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run('batch2-listing-a','premium-e2e','mercado_livre','MLB234567890','Capacete esportivo laranja','ACTIVE',at,at);
+    batchDb.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run('batch2-listing-b','finance-other-ci','mercado_livre','MLB234567891','Luva impermeavel azul','ACTIVE',at,at);
+    const batches=()=>batchDb.prepare('SELECT count(*) n FROM sync_batches').get().n;
+    const initialBatches=batches();
+    const clickIpc=async(action,method,selector='[data-act="'+action+'"]')=>{
+      const pending=ipcResponse(method);
+      await page.locator(selector).click();
+      return (await (await pending).json());
+    };
+    const accepted=async(action,method,selector)=>{
+      const body=await clickIpc(action,method,selector);
+      assert.equal(body.ok,true,method+': '+JSON.stringify(body.error??null));
+      assert.notEqual(body.result?.ok,false);
+      return body.result;
+    };
+    await page.reload();
+    await page.locator('#account').selectOption('premium-e2e');
+    await openModule('browserSync');
+    await checked('browserSync','browser-operation-save','profile saved without remote publishing',async()=>{
+      await page.locator('#browser-operation-mode').selectOption('AUTO_ASSISTED');
+      const result=await accepted('browser-operation-save','operation.mode.set');
+      assert.equal(result.remoteWritesEnabled,false);
+      await page.getByText('Perfil global salvo.',{exact:true}).waitFor();
+      const read=await reportIpc('operation.mode.get',{});
+      assert.equal(read.mode,'AUTO_ASSISTED');assert.equal(read.policy.publish,false);assert.equal(read.policy.changeCampaigns,false);assert.equal(read.policy.requireHumanApproval,true);
+      await page.locator('#view[data-render-view=browserSync][data-render-state=ready]').waitFor();
+      assert.equal(await page.locator('#browser-operation-mode').inputValue(),'AUTO_ASSISTED');
+    });
+    const initialSchedules=batchDb.prepare('SELECT count(*) n FROM sync_schedules').get().n;
+    await page.locator('#browser-sync-scope').selectOption('ACCOUNT');
+    await page.locator('#browser-sync-cadence').selectOption('custom');
+    await page.locator('#browser-sync-interval').fill('14');
+    await checked('browserSync','browser-sync-schedule','invalid interval no write',async()=>{
+      // An invalid number may be rejected by the UI or by the real IPC.
+      await page.locator('[data-act=browser-sync-schedule]').click();
+      await page.locator('#toasts .bad').last().waitFor();
+      assert.equal(batchDb.prepare('SELECT count(*) n FROM sync_schedules').get().n,initialSchedules);
+    });
+    let scheduleId;
+    await checked('browserSync','browser-sync-schedule','future selected-store schedule persisted',async()=>{
+      await page.locator('#browser-sync-interval').fill('60');
+      const result=await accepted('browser-sync-schedule','sync.schedule.create');
+      scheduleId=result.id;assert.ok(scheduleId);
+      const row=batchDb.prepare('SELECT * FROM sync_schedules WHERE id=?').get(scheduleId);
+      assert.equal(row.account_id,'premium-e2e');assert.equal(row.scope,'ACCOUNT');assert.equal(row.interval_minutes,60);assert.ok(Date.parse(row.next_run_at)>Date.now());assert.ok(row.created_by);assert.equal(batches(),initialBatches);
+      await page.locator('[data-act=browser-sync-toggle][data-id="'+scheduleId+'"]').waitFor();
+    });
+    const toggle='[data-act=browser-sync-toggle][data-id="'+scheduleId+'"]';
+    await checked('browserSync','browser-sync-toggle','pause reactivate and leave paused',async()=>{
+      for(const [before,after] of [[1,0],[0,1],[1,0]]){
+        await page.locator(toggle+'[data-enabled="'+before+'"]').waitFor();
+        await accepted('browser-sync-toggle','sync.schedule.setEnabled',toggle+'[data-enabled="'+before+'"]');
+        assert.equal(batchDb.prepare('SELECT enabled FROM sync_schedules WHERE id=?').get(scheduleId).enabled,after);
+      }
+      await page.locator(toggle+'[data-enabled="0"]').waitFor();
+    });
+    await checked('browserSync','browser-sync-runs','no fabricated history',async()=>{
+      const result=await accepted('browser-sync-runs','sync.schedule.runs','[data-act=browser-sync-runs][data-id="'+scheduleId+'"]');
+      assert.deepEqual(result,[]);await page.locator('#browser-sync-runs').getByRole('heading',{name:'Histórico do agendamento'}).waitFor();assert.equal(batches(),initialBatches);
+    });
+    await openModule('keywords');
+    await checked('keywords','kw-add','normalized term deduplicates in database',async()=>{
+      let first;
+      for(const term of ['Capacete Urbano','CAPACETE URBANO','Capacete Urbano Leve']){
+        await page.locator('#kw-term').fill(term);
+        const result=await accepted('kw-add','keyword.upsert');
+        if(!first)first=result.id;else if(term==='CAPACETE URBANO')assert.equal(result.id,first);
+        await page.locator('#view[data-render-view=keywords][data-render-state=ready]').waitFor();
+        await page.waitForFunction(()=>document.querySelector('#kw-term')?.value==='');
+      }
+      assert.equal(batchDb.prepare('SELECT count(*) n FROM keywords').get().n,2);
+    });
+    await checked('keywords','kw-cluster','cluster actually persisted',async()=>{
+      const result=await accepted('kw-cluster','keyword.cluster');assert.equal(result.clustersCreated,1);assert.equal(result.keywordsAssigned,2);
+      await page.locator('#kw-intelligence-out pre').waitFor();
+      const rows=batchDb.prepare('SELECT cluster_id FROM keywords').all();assert.ok(rows[0].cluster_id);assert.equal(rows[0].cluster_id,rows[1].cluster_id);
+    });
+    await checked('keywords','kw-suggest','selected store only, not external demand',async()=>{
+      const a=await accepted('kw-suggest','keyword.suggest');assert.ok(a.some(r=>r.term.includes('laranja')));assert.ok(a.every(r=>r.source==='LOCAL_CATALOG_TITLES'&&!r.term.includes('luva')));
+      await page.locator('#kw-intelligence-out').getByText('laranja',{exact:false}).first().waitFor();
+      await page.locator('#account').selectOption('finance-other-ci');await openModule('keywords');
+      const b=await accepted('kw-suggest','keyword.suggest');assert.ok(b.some(r=>r.term.includes('luva')));assert.ok(b.every(r=>!r.term.includes('capacete')));
+      await page.locator('#kw-intelligence-out').getByText('luva',{exact:false}).first().waitFor();
+      await page.locator('#account').selectOption('premium-e2e');await openModule('keywords');
+    });
+    await checked('keywords','kw-visibility','unknown visibility is not fabricated',async()=>{
+      const result=await accepted('kw-visibility','keyword.visibility');assert.deepEqual(result.terms,[]);await page.locator('#kw-intelligence-out').getByText('Nenhuma SERP com resultados utilizáveis no período.',{exact:true}).waitFor();
+    });
+    await checked('keywords','kw-cannibal','no invented conflict',async()=>{
+      const result=await accepted('kw-cannibal','keyword.cannibalization');assert.deepEqual(result,[]);await page.locator('#kw-intelligence-out pre').filter({hasText:'[]'}).waitFor();
+    });
+    assert.equal(batches(),initialBatches);
+  }finally{batchDb.close();}
+  console.log('BATCH2_CONTROL_EVIDENCE '+JSON.stringify({passed:localControls.filter(r=>r.result==='PASS').length,failed:localControls.filter(r=>r.result==='FAIL').length,commercialStoreTested:false}));
   writeReportEvidence(join(output,'targeted-module-actions.json'),JSON.stringify(targetedActions,null,2));
   console.log('TARGETED_MODULE_ACTION_EVIDENCE '+JSON.stringify({passed:targetedActions.filter(a=>a.result==='PASS').length,review:targetedActions.filter(a=>a.result!=='PASS').length,commercialStoreTested:false}));
   activeModule=null;
