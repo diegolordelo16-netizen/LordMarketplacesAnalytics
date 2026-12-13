@@ -1665,6 +1665,189 @@ try{
   persist9();
   console.log('BATCH9_CONTROL_EVIDENCE '+JSON.stringify({passed:batch9Evidence.filter(r=>r.result==='PASS').length,failed:batch9Evidence.filter(r=>r.result==='FAIL').length,blocked:batch9Evidence.filter(r=>r.result==='BLOCKED').length,uniqueControls:new Set(batch9Evidence.flatMap(r=>r.controlIds)).size,commercialStoreTested:false}));
   assert.deepEqual(batch9Evidence.filter(r=>r.result==='FAIL'),[],'Batch 9 actual assertion failures');
+  // Batch 10: local drafts, exact performance filters, competition and financial input parity.
+  // All writes use isolated CI fixtures; no extension claims, publication, remote search or real credentials.
+  const batch10Evidence=[];
+  const persist10=()=>writeReportEvidence(join(output,'batch10-control-evidence.json'),JSON.stringify({baselineCommit:'da9c0cb13d2b7ff2ddb98c450b9fc9f3ccbdad36',baselineCi:49050356141,inventoryControls:1284,commercialStoreTested:false,physicalMicrophoneTested:false,scenarios:batch10Evidence},null,2));
+  const ids10=(view,names)=>names.map(name=>id9(view,name));
+  const record10=(ids,kind,scenario,result,value)=>{batch10Evidence.push({controlIds:ids,kind,scenario,result,...(result==='PASS'?{evidence:value}:{reason:String(value).slice(0,1000)})});persist10();};
+  const case10=async(ids,kind,scenario,fn)=>{try{record10(ids,kind,scenario,'PASS',await fn());return true;}catch(error){record10(ids,kind,scenario,'FAIL',error);return false;}};
+  const own10='batch6-account-06',other10='batch6-account-07';
+  const fixture10=new DatabaseSync(join(data,'marketplace-intelligence.db'));
+  try{
+    fixture10.exec('PRAGMA busy_timeout=5000');
+    const at=new Date().toISOString();
+    const listing=fixture10.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)');
+    const snap=fixture10.prepare('INSERT INTO listing_snapshots(id,listing_id,account_id,captured_at,reference_at,metrics_json,source_class,quality_score) VALUES(?,?,?,?,?,?,?,?)');
+    for(const [id,account,market,external,title,metrics] of [
+      ['b10-match',own10,'mercado_livre','MLB61000001','Produto fictício elegível',{gmv:150,orders:4,visits:200,stockAvailable:5}],
+      ['b10-missing',own10,'mercado_livre','MLB61000002','Produto fictício incompleto',{gmv:150,orders:4,visits:200}],
+      ['b10-other',other10,'shopee','61000003','Produto fictício outra loja',{gmv:150,orders:4,visits:200,stockAvailable:5}]
+    ]){
+      listing.run(id,account,market,external,title,'ACTIVE',at,at);
+      snap.run('snapshot-'+id,id,account,at,at,JSON.stringify(metrics),'F_USER_INPUT',0.55);
+    }
+  }finally{fixture10.close();}
+  const db10=new DatabaseSync(join(data,'marketplace-intelligence.db'),{readOnly:true});
+  const fill10=async(values)=>{for(const [id,value] of Object.entries(values)){const field=page.locator('#'+id);if(await field.evaluate(n=>n.tagName==='SELECT'))await field.selectOption(String(value));else await field.fill(String(value));}};
+  const invoke10=async(action,method,match=()=>true)=>{
+    const [response]=await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/ipc')&&r.request().postDataJSON()?.method===method&&match(r.request().postDataJSON()?.payload),{timeout:10000}),page.locator('[data-act="'+action+'"]').click({timeout:5000})]);
+    return {body:await response.json(),payload:response.request().postDataJSON().payload};
+  };
+  const ok10=r=>{assert.equal(r.body.ok,true,JSON.stringify(r.body.error??null));assert.notEqual(r.body.result?.ok,false);return r.body.result;};
+  const taskRows10=()=>reportIpc('task.list',{accountId:own10});
+  const taskCount10=()=>db10.prepare('SELECT count(*) n FROM tasks').get().n;
+  const verifyDraft10=async(id,expectedListing)=>{
+    const task=(await taskRows10()).find(t=>t.id===id);assert.ok(task);
+    assert.equal(task.mode,'DRAFT');assert.equal(task.items.length,1);assert.equal(task.items[0].listing_id,expectedListing);assert.equal(task.items[0].account_id,own10);
+    assert.deepEqual(task.publish_approvals,[]);assert.equal(task.published_count,0);
+    assert.ok(!(await reportIpc('task.list',{accountId:other10})).some(t=>t.id===id));
+    const approve=page.locator('[data-act=task-approve-publish][data-id="'+id+'"]');
+    await approve.waitFor({state:'attached'});assert.equal(await approve.isEnabled(),false);
+    return task;
+  };
+  const pauseDraft10=async(id)=>{
+    const button=page.locator('[data-act=task-pause][data-id="'+id+'"]');
+    if(await button.isEnabled()){
+      const [response]=await Promise.all([ipcResponse('task.pause'),button.click({timeout:5000})]);assert.equal((await response.json()).ok,true);
+      await page.locator('[data-act=task-resume][data-id="'+id+'"]:enabled').waitFor({state:'attached'});
+      assert.equal((await taskRows10()).find(t=>t.id===id).status,'PAUSED');
+    }
+  };
+  try{
+    await page.locator('#account').selectOption(own10);await openModule('tasks');
+    await case10(ids10('tasks',['task-refresh']),'BUSINESS_READ','refresh reads selected queue without write',async()=>{
+      const count=taskCount10();const r=await invoke10('task-refresh','task.list');ok10(r);assert.equal(r.payload.accountId,own10);assert.equal(taskCount10(),count);return {scoped:true,noWrite:true};
+    });
+    const taskBase10={'tk-name':'Rascunho título fictício lote 10','tk-type':'edit_title','tk-mp':'mercado_livre','tk-listing':'MLB61000001','tk-mode':'DRAFT','tk-rec':'weekly','tk-when':'2030-01-02T12:00','tk-delay':'35','tk-title':'Título fictício revisado lote 10'};
+    const titleIds10=ids10('tasks',[...Object.keys(taskBase10),'task-add']);
+    let taskId10;
+    await case10(titleIds10,'BUSINESS_PERSISTENCE','future title draft exact request and scoped queue',async()=>{
+      await openModule('tasks');await fill10(taskBase10);const count=taskCount10();
+      const r=await invoke10('task-add','task.create'),result=ok10(r);taskId10=result.taskId;assert.ok(taskId10);
+      assert.deepEqual(r.payload,{name:taskBase10['tk-name'],kind:'edit_title',accountId:own10,mode:'DRAFT',scheduleAt:await page.evaluate(()=>new Date('2030-01-02T12:00').toISOString()),recurrence:'weekly',typing:{mode:'set_value',charDelayMs:35,settleDelayMs:400,verifyAfterTyping:true},items:[{listingId:'MLB61000001',marketplace:'mercado_livre',accountId:own10,copies:1,title:taskBase10['tk-title']}]});
+      assert.equal(taskCount10(),count+1);const row=await verifyDraft10(taskId10,'b10-match');assert.equal(row.name,taskBase10['tk-name']);assert.equal(row.schedule_at,r.payload.scheduleAt);assert.equal(row.recurrence,'weekly');
+      return {id:taskId10,mode:'DRAFT',scheduled:true,recurrence:'weekly',noApproval:true,otherStoreExcluded:true};
+    });
+    if(taskId10)await case10(['tasks:conditional:task-pause:batch10'],'BUSINESS_PERSISTENCE','pause confirmed synthetic scheduled draft',async()=>{await pauseDraft10(taskId10);return {id:taskId10,paused:true};});
+    await case10(ids10('tasks',['tk-listing','task-add']),'FIELD_VALIDATION','unknown listing rejected without creating draft',async()=>{
+      await openModule('tasks');await fill10({...taskBase10,'tk-listing':'MLB61009999'});const count=taskCount10();
+      const r=await invoke10('task-add','task.create');assert.equal(r.body.ok,false);assert.equal(taskCount10(),count);return {explicitRejection:true,noWrite:true};
+    });
+    let descTask10;
+    await case10(ids10('tasks',['tk-type','tk-desc','task-add']),'BUSINESS_PERSISTENCE','description-only draft preserves title',async()=>{
+      await openModule('tasks');await fill10({...taskBase10,'tk-name':'Descrição fictícia lote 10','tk-type':'edit_description','tk-rec':'','tk-desc':'Acréscimo fictício'});
+      const r=await invoke10('task-add','task.create'),result=ok10(r);descTask10=result.taskId;assert.ok(descTask10);
+      assert.equal(r.payload.items[0].descriptionAdditions,'Acréscimo fictício');assert.equal(Object.hasOwn(r.payload.items[0],'title'),false);
+      await verifyDraft10(descTask10,'b10-match');await pauseDraft10(descTask10);return {id:descTask10,descriptionOnly:true,paused:true};
+    });
+    const filter10={'tkf-name':'Filtro fictício lote 10','tkf-type':'edit_title','tkf-min-gmv':'100','tkf-max-gmv':'200','tkf-min-orders':'3','tkf-min-visits':'100','tkf-max-cvr':'3','tkf-max-stock':'10','tkf-delay':'45','tkf-title':'CI {title} {externalId}'};
+    const filterIds10=ids10('tasks',[...Object.keys(filter10),'task-create-filtered']);
+    let filteredTask10;
+    await case10(filterIds10,'BUSINESS_PERSISTENCE','all six filters require complete same-store snapshot',async()=>{
+      await openModule('tasks');await fill10(filter10);const count=taskCount10();const r=await invoke10('task-create-filtered','task.createByFilter'),result=ok10(r);
+      assert.deepEqual(r.payload.filters,{minGmv:100,maxGmv:200,minOrders:3,minVisits:100,maxCvrPct:3,maxStockAvailable:10});
+      assert.equal(r.payload.accountId,own10);assert.equal(r.payload.charDelayMs,45);assert.equal(r.payload.draftTitle,filter10['tkf-title']);
+      assert.equal(result.created,true);assert.equal(result.matched,1);filteredTask10=result.taskId;assert.ok(filteredTask10);assert.equal(taskCount10(),count+1);
+      await verifyDraft10(filteredTask10,'b10-match');await pauseDraft10(filteredTask10);return {id:filteredTask10,matched:1,excludedIncomplete:true,excludedOtherStore:true,paused:true};
+    });
+    await case10(ids10('tasks',['tkf-min-gmv','tkf-max-gmv','task-create-filtered']),'FIELD_VALIDATION','reversed GMV range rejected without write',async()=>{
+      await openModule('tasks');await fill10({...filter10,'tkf-min-gmv':'300'});const count=taskCount10();const r=await invoke10('task-create-filtered','task.createByFilter');assert.equal(r.body.ok,false);assert.equal(taskCount10(),count);return {explicitRejection:true,noWrite:true};
+    });
+    await case10(ids10('tasks',['tkf-type','tkf-desc','task-create-filtered']),'BUSINESS_PERSISTENCE','description-only filtered draft',async()=>{
+      await openModule('tasks');await fill10({...filter10,'tkf-name':'Filtro descrição fictício lote 10','tkf-type':'edit_description','tkf-desc':'Descrição filtrada fictícia'});
+      const r=await invoke10('task-create-filtered','task.createByFilter'),result=ok10(r);assert.equal(result.matched,1);assert.ok(result.taskId);
+      assert.equal(r.payload.descriptionAdditions,'Descrição filtrada fictícia');assert.equal(Object.hasOwn(r.payload,'draftTitle'),false);
+      await verifyDraft10(result.taskId,'b10-match');await pauseDraft10(result.taskId);return {id:result.taskId,descriptionOnly:true,paused:true};
+    });
+    await case10(ids10('tasks',['tkf-max-stock','task-create-filtered']),'BUSINESS_READ','no matching stock produces no draft',async()=>{
+      await openModule('tasks');await fill10({...filter10,'tkf-max-stock':'0'});const count=taskCount10();const result=ok10(await invoke10('task-create-filtered','task.createByFilter'));assert.equal(result.created,false);assert.equal(result.matched,0);assert.equal(taskCount10(),count);return {matched:0,noWrite:true};
+    });
+
+    await openModule('competition');
+    const product10={'op-title':'Capacete fictício lote 10','op-brand':'Marca CI','op-model':'B10','op-category':'Capacetes','op-price':'199.95','op-mp':'mercado_livre','op-url':'https://produto.mercadolivre.com.br/MLB-61000001','op-attrs':'material=ABS; cor=preto','op-vars':'Preto, Cinza'};
+    let ownProduct10;
+    await case10(ids10('competition',[...Object.keys(product10),'own-add']),'BUSINESS_PERSISTENCE','own product local fields exact SQLite record',async()=>{
+      await fill10(product10);const r=await invoke10('own-add','competitor.ownProduct.upsert'),result=ok10(r);ownProduct10=result.id;assert.ok(ownProduct10);
+      const row=db10.prepare('SELECT * FROM own_products WHERE id=?').get(ownProduct10);
+      assert.equal(row.account_id,own10);assert.equal(row.title,product10['op-title']);assert.equal(row.brand,'Marca CI');assert.equal(row.model,'B10');assert.equal(row.category,'Capacetes');assert.equal(row.price_cents,19995);assert.equal(row.marketplace,'mercado_livre');assert.equal(row.url,product10['op-url']);assert.deepEqual(JSON.parse(row.attributes_json),{material:'ABS',cor:'preto'});assert.deepEqual(JSON.parse(row.variations_json),['Preto','Cinza']);
+      assert.ok(!(await reportIpc('competitor.ownProduct.list',{accountId:other10})).some(p=>p.id===ownProduct10));
+      await page.locator('[data-act=own-select][data-id="'+ownProduct10+'"]').waitFor();return {id:ownProduct10,allFieldsMatched:true,otherStoreExcluded:true};
+    });
+    const checkboxes10=Array.from({length:3},(_,i)=>'competition:'+String(43+i).padStart(3,'0'));
+    const runCount10=()=>db10.prepare('SELECT count(*) n FROM competitor_search_runs').get().n;
+    if(ownProduct10){
+      await case10([...checkboxes10,...ids10('competition',['search-plan'])],'BUSINESS_READ','marketplace selection controls produce exact local search plan without requests',async()=>{
+        const count=runCount10(),links=[];
+        for(const markets of [['shopee','amazon'],['mercado_livre']]){
+          for(const market of ['mercado_livre','shopee','amazon'])await page.locator('.mp-chk[value="'+market+'"]').setChecked(markets.includes(market));
+          const r=await invoke10('search-plan','competitor.searchPlan'),result=ok10(r);
+          assert.deepEqual(r.payload.marketplaces,markets);assert.equal(r.payload.ownProductId,ownProduct10);assert.equal(r.payload.accountId,own10);
+          assert.ok(result.links.length>0);assert.deepEqual([...new Set(result.links.map(x=>x.marketplace))].sort(),[...markets].sort());
+          await page.locator('#search-plan-out a').first().waitFor();
+          assert.deepEqual(await page.locator('#search-plan-out a').evaluateAll(a=>a.map(x=>x.getAttribute('href'))),result.links.map(x=>x.url));
+          links.push(result.links.length);
+        }
+        assert.equal(runCount10(),count);return {links,noSearchRun:true,externalLinksNotOpened:true};
+      });
+      await case10(ids10('competition',['search-candidates','search']),'BUSINESS_PERSISTENCE','manual candidate stays manually sourced and deduplicated',async()=>{
+        const candidate={marketplace:'mercado_livre',externalId:'MLB61000999',title:'Capacete fictício concorrente B10',brand:'Marca CI',model:'B10',priceCents:18995};
+        await page.locator('.mp-chk[value=mercado_livre]').check();
+        await page.locator('#search-candidates').fill(JSON.stringify([candidate]));
+        const r=await invoke10('search','competitor.search'),result=ok10(r);assert.equal(r.payload.sourceClass,'F_USER_INPUT');assert.equal(r.payload.ownProductId,ownProduct10);assert.equal(result.candidatesFound,1);
+        const rows=db10.prepare('SELECT id,external_id,title,price_cents FROM competitor_candidates WHERE own_product_id=? AND external_id=?').all(ownProduct10,candidate.externalId);
+        assert.equal(rows.length,1);assert.equal(rows[0].title,candidate.title);assert.equal(rows[0].price_cents,candidate.priceCents);
+        await page.locator('#search-out').waitFor();return {candidateId:rows[0].id,sourceClass:r.payload.sourceClass,oneRow:true,noRemoteSearch:true};
+      });
+    }else record10([...checkboxes10,...ids10('competition',['search-plan','search-candidates','search'])],'BUSINESS_CONTROL','competition plan and manual input','BLOCKED','Own product not confirmed');
+    await case10(ids10('competition',['search-demo']),'BUSINESS_READ','demo shows fictitious example without persisting',async()=>{
+      const before=runCount10();await page.locator('[data-act=search-demo]').click();await page.locator('#search-out').getByText('Capacete demonstrativo',{exact:true}).waitFor();
+      assert.equal(runCount10(),before);return {demoOnly:true,noWrite:true};
+    });
+    await case10(ids10('competition',['autocomp-refresh']),'BUSINESS_READ','refresh reads queue, does not enqueue',async()=>{
+      const count=db10.prepare('SELECT count(*) n FROM competitor_autonomous_jobs').get().n;
+      const r=await invoke10('autocomp-refresh','competitor.autonomous',p=>p.action==='list');ok10(r);assert.equal(r.payload.accountId,own10);assert.equal(db10.prepare('SELECT count(*) n FROM competitor_autonomous_jobs').get().n,count);return {listOnly:true,noEnqueue:true};
+    });
+    await case10(ids10('competition',['lord-competitor-name','lord-competitor-handle','lord-competitor-marketplace','lord-competitor-kind','lord-competitor-add']),'BUSINESS_PERSISTENCE','competitor manual registry scoped to synthetic store',async()=>{
+      await openModule('competition');await fill10({'lord-competitor-name':'Concorrente fictício lote 10','lord-competitor-handle':'ci-b10','lord-competitor-marketplace':'shopee','lord-competitor-kind':'SELLER'});
+      const r=await invoke10('lord-competitor-add','competitor.upsert'),result=ok10(r);assert.ok(result.id);
+      const row=db10.prepare('SELECT account_id,name,handle,marketplace,group_kind FROM competitors WHERE id=?').get(result.id);
+      assert.deepEqual({...row},{account_id:own10,name:'Concorrente fictício lote 10',handle:'ci-b10',marketplace:'shopee',group_kind:'SELLER'});
+      assert.ok(!(await reportIpc('competitor.list',{accountId:other10})).some(x=>x.id===result.id));await page.locator('[data-act=lord-competitor-history][data-id="'+result.id+'"]').waitFor();return {id:result.id,allFieldsMatched:true,otherStoreExcluded:true};
+    });
+
+    await openModule('finance');
+    const margin10={'fs-price':'250','fs-cost':'75','fs-commission':'12','fs-fixed':'4','fs-shipping':'8','fs-tax':'5','fs-discount':'10','fs-ads':'15','fs-returns':'2','fs-packaging':'3'};
+    await case10(ids10('finance',Object.keys(margin10)),'CALCULATION_INPUT','distinct financial inputs and result arithmetic',async()=>{
+      await fill10(margin10);const r=await invoke10('finance-simulate','finance.simulate'),result=ok10(r);
+      assert.deepEqual(r.payload,{priceCents:25000,quantity:1,unitCostCents:7500,packagingCents:300,commissionPct:12,fixedFeeCents:400,shippingCents:800,taxPct:5,discountPct:10,adSpendCents:1500,returnRatePct:2,minMarginPct:20});
+      assert.equal(result.grossRevenueCents,25000);assert.equal(result.discountCents,2500);assert.equal(result.revenueAfterDiscountCents,22500);assert.equal(result.productCostCents,7500);assert.equal(result.packagingCents,300);assert.equal(result.shippingCents,800);assert.equal(result.adSpendCents,1500);
+      await page.locator('#finance-out tbody tr').first().waitFor();return {exactPayload:true,grossRevenueCents:25000,discountCents:2500,productCostCents:7500,adSpendCents:1500};
+    });
+    await case10(ids10('finance',['bundle-json','bundle-discount','bundle-ads']),'CALCULATION_INPUT','bundle components quantity and discount aggregate exactly',async()=>{
+      const components=[{name:'Componente fictício A',priceCents:10000,quantity:2,unitCostCents:3000,commissionPct:10},{name:'Componente fictício B',priceCents:5000,quantity:1,unitCostCents:1000,commissionPct:10}];
+      await fill10({'bundle-json':JSON.stringify(components),'bundle-discount':'10','bundle-ads':'12.34'});
+      const r=await invoke10('bundle-simulate','finance.bundle.simulate'),result=ok10(r);
+      assert.deepEqual(r.payload,{components,bundleDiscountPct:10,adSpendCents:1234});
+      assert.equal(result.total.grossRevenueCents,25000);assert.equal(result.total.discountCents,2500);assert.equal(result.total.totalUnits,3);assert.equal(result.total.adSpendCents,1234);assert.equal(result.total.operatingProfitCents,result.total.contributionCents-1234);assert.equal(result.total.realizedResultCents,null);
+      await page.locator('#bundle-out pre').waitFor();assert.deepEqual(JSON.parse(await page.locator('#bundle-out pre').innerText()),result.components);
+      return {exactPayload:true,totalUnits:3,grossRevenueCents:25000,discountCents:2500,adSpendCents:1234,realizedResultUnknown:true};
+    });
+
+    await openModule('systemHealth');
+    await case10(ids10('systemHealth',['health-refresh']),'BUSINESS_READ','refresh reads local diagnostic without integrity scan',async()=>{
+      const r=await invoke10('health-refresh','control.health.get');const result=ok10(r);assert.equal(r.payload.integrity,false);assert.ok(Array.isArray(result.checks));return {checks:result.checks.length,integrity:false};
+    });
+    await case10(ids10('systemHealth',['health-integrity']),'BUSINESS_READ','confirmed local integrity scan shows exact SQLite result',async()=>{
+      const [response]=await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/ipc')&&r.request().postDataJSON()?.method==='control.health.get'&&r.request().postDataJSON()?.payload?.integrity===true,{timeout:10000}),page.waitForEvent('dialog',{timeout:5000}).then(d=>d.accept()),page.locator('[data-act=health-integrity]').click({timeout:5000})]);
+      const body=await response.json();assert.equal(body.ok,true);const check=body.result.checks.find(x=>x.key==='sqlite_integrity');assert.ok(check);
+      await page.waitForFunction(expected=>document.querySelector('#health-integrity-result')?.textContent===expected,check.status+' — '+check.detail,{timeout:5000});
+      return {status:check.status,detail:check.detail,exactReadback:true};
+    });
+  }finally{db10.close();}
+  persist10();
+  console.log('BATCH10_CONTROL_EVIDENCE '+JSON.stringify({passed:batch10Evidence.filter(r=>r.result==='PASS').length,failed:batch10Evidence.filter(r=>r.result==='FAIL').length,blocked:batch10Evidence.filter(r=>r.result==='BLOCKED').length,uniqueControls:new Set(batch10Evidence.flatMap(r=>r.controlIds)).size,commercialStoreTested:false}));
+  assert.deepEqual(batch10Evidence.filter(r=>r.result==='FAIL'),[],'Batch 10 actual assertion failures');
   writeReportEvidence(join(output,'targeted-module-actions.json'),JSON.stringify(targetedActions,null,2));
   console.log('TARGETED_MODULE_ACTION_EVIDENCE '+JSON.stringify({passed:targetedActions.filter(a=>a.result==='PASS').length,review:targetedActions.filter(a=>a.result!=='PASS').length,commercialStoreTested:false}));
   activeModule=null;
