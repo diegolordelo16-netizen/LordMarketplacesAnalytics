@@ -1388,6 +1388,113 @@ try{
   persist7();
   console.log('BATCH7_CONTROL_EVIDENCE '+JSON.stringify({passed:batch7Evidence.filter(r=>r.result==='PASS').length,failed:batch7Evidence.filter(r=>r.result==='FAIL').length,blocked:batch7Evidence.filter(r=>r.result==='BLOCKED').length,uniqueControls:new Set(batch7Evidence.flatMap(r=>r.controlIds)).size,modules:specs7.length,commercialStoreTested:false}));
   assert.deepEqual(batch7Evidence.filter(r=>r.result==='FAIL'),[],'Batch 7 actual policy assertion failures');
+  // Batch 8: strengthen numeric validation to actual distinct-value persistence.
+  // Separate synthetic account from Batch 7. Policies stay disabled; no report/run/connectors.
+  // Explicit schema rejection with unchanged state is a blocked candidate, not a pass.
+  const batch8Evidence=[];
+  const persist8=()=>writeReportEvidence(join(output,'batch8-control-evidence.json'),JSON.stringify({baselineCommit:'b702df098b1e21ad30cab1b3cd9b83c2422d0e90',baselineCi:49039666835,inventoryControls:1284,commercialStoreTested:false,physicalMicrophoneTested:false,scenarios:batch8Evidence},null,2));
+  const rec8=(id,result,detail)=>{batch8Evidence.push({controlIds:[id],kind:'DISTINCT_POLICY_VALUE',scenario:'individual changed value and scoped persistence',result,...(result==='PASS'?{evidence:detail}:{reason:String(detail).slice(0,1000)})});persist8();};
+  const own8='batch6-account-02',other8='batch6-account-03';
+  await page.locator('#account').selectOption(own8);
+  const special8={'stock-capital-age':['maxAgeHours'],'stock-capital-max':['maxSkus'],'stock-capital-review':['reviewThresholdCents'],'rep-days':['maxDays'],'portfolio-group':['groupBy'],'sku-forecast-baseline':['requireBeatBaseline'],'supplier-registry':['suppliers'],'content-attribute-keys':['attributeKeys'],'content-intent-purchase':['intentWords','purchase'],'content-intent-comparison':['intentWords','comparison'],'content-intent-information':['intentWords','information']};
+  const path8=(prefix,id)=>{
+    if(special8[id])return special8[id];
+    if(prefix==='strength'){const m=id.match(/^strength-(conversion|margin|orderGrowth|returnBurden|buyBox)-(weightBps|poor|good)$/);if(m)return ['rules',m[1],m[2]];}
+    if(prefix==='hr'&&id.startsWith('hr-weight-'))return ['weights',id.slice('hr-weight-'.length)];
+    if(prefix==='rep'){const m=id.match(/^rep-(complaints|sellerCancellations|lateDispatch|responseWithinSla|rating)-(enabled|minSample|critical|minDeterioration)$/);if(m)return ['rules',m[1],m[2]];}
+    return [id.startsWith(prefix+'-limit-')?id.slice((prefix+'-limit-').length):id.slice(prefix.length+1)];
+  };
+  const get8=(obj,path)=>path.reduce((v,k)=>v?.[k],obj);
+  const set8=(obj,path,value)=>{const parent=get8(obj,path.slice(0,-1));assert.ok(parent&&Object.hasOwn(parent,path.at(-1)));parent[path.at(-1)]=value;};
+  const arraySelectors8={'pricing':'data-pricing-feature','ads-intelligence':'data-ads-feature','market':'data-market-feature','content-intelligence':'data-content-feature','learning':'data-learning-source'};
+  for(const [view,prefix,action,method] of specs7){
+    const inventory=results.find(r=>r.view===view).variants[0].controlInventory;
+    const cfgId=prefix+(prefix==='learning'?'-editor':'-config'),config=page.locator('#'+cfgId),save=config.locator('[data-act="'+action+'"]');
+    const targets=inventory.filter(r=>(r.type==='number'&&r.id?.startsWith(prefix+'-'))||
+      (r.type==='checkbox'&&r.id&&r.id!==prefix+'-enabled'&&(r.id==='sku-forecast-baseline'||/^rep-.*-enabled$/.test(r.id)))||
+      (r.type==='checkbox'&&!r.id&&arraySelectors8[prefix])||
+      (r.id&&Object.hasOwn(special8,r.id)&&r.type!=='number'));
+    let other;
+    try{await openModule(view);await config.waitFor({state:'visible',timeout:5000});assert.equal(await config.getAttribute('data-account'),own8);other=await state7(method,other8);assert.equal((await state7(method,own8)).policy.enabled,false);}
+    catch(error){for(const row of targets)rec8(controlId6(view,row),'BLOCKED','Fixture not established: '+error);continue;}
+    let uncertain=false;
+    for(const row of targets){
+      const id=controlId6(view,row);
+      if(uncertain){rec8(id,'BLOCKED','Prior mutation or UI state uncertain; no further writes in this module');continue;}
+      let baseline,expected,field,path,value,actualOriginal,submitted=false;
+      try{
+        baseline=await state7(method,own8);expected=structuredClone(baseline.policy);
+        assert.equal(baseline.policy.enabled,false);
+        if(row.id){
+          field=config.locator('#'+row.id);path=path8(prefix,row.id);
+        }else{
+          const attr=arraySelectors8[prefix];
+          field=config.locator('input['+attr+']').filter({visible:true});
+          const matches=await field.evaluateAll((nodes,name)=>nodes.filter(n=>[...(n.labels||[])].map(l=>l.textContent).join(' ').trim()===name).map(n=>n.getAttribute([...n.attributes].find(a=>/^data-.*-(feature|source)$/.test(a.name))?.name)),row.name);
+          if(matches.length!==1){rec8(id,'BLOCKED','Feature identity ambiguous');continue;}
+          field=config.locator('input['+attr+'="'+matches[0]+'"]');path=[prefix==='learning'?'sources':'features'];
+        }
+        if(await field.count()!==1||!await field.isVisible()||!await field.isEnabled()){rec8(id,'BLOCKED','Original control not uniquely available');continue;}
+        const old=get8(baseline.policy,path);
+        if(old===undefined){rec8(id,'BLOCKED','No exact policy property mapping');continue;}
+        if(row.type==='number'){
+          // Weight totals are coupled; changing a single weight is not a valid independent test.
+          if(path.includes('weightBps')||path[0]==='weights'){rec8(id,'BLOCKED','Coupled weights require a dedicated balanced multi-field scenario');continue;}
+          actualOriginal=await field.inputValue();assert.equal(Number(actualOriginal),old);
+          const min=await field.getAttribute('min'),max=await field.getAttribute('max'),step=await field.getAttribute('step');
+          const delta=step&&step!=='any'&&Number(step)>0?Number(step):Number.isInteger(old)?1:0.01;
+          value=Number((old+delta).toFixed(8));if(max!==null&&value>Number(max))value=Number((old-delta).toFixed(8));
+          if((min!==null&&value<Number(min))||value===old){rec8(id,'BLOCKED','No distinct candidate within displayed numeric bounds');continue;}
+          await field.fill(String(value));assert.equal(Number(await field.inputValue()),value);set8(expected,path,value);
+        }else if(row.type==='checkbox'){
+          actualOriginal=await field.isChecked();await field.setChecked(!actualOriginal);
+          if(Array.isArray(old)){
+            const attr=arraySelectors8[prefix];
+            value=await config.locator('input['+attr+']:checked').evaluateAll((nodes,a)=>nodes.map(n=>n.getAttribute(a)),attr);
+          }else{assert.equal(actualOriginal,old);value=!old;}
+          set8(expected,path,value);
+        }else if(row.id==='portfolio-group'){
+          actualOriginal=await field.inputValue();assert.equal(actualOriginal,old);value=old==='listing'?'sku':'listing';await field.selectOption(value);set8(expected,path,value);
+        }else if(row.id==='supplier-registry'){
+          actualOriginal=await field.inputValue();assert.deepEqual(JSON.parse(actualOriginal),old);value=[...old,{id:'B8F01',name:'Fornecedor fictício lote 8',active:true}];await field.fill(JSON.stringify(value));set8(expected,path,value);
+        }else if(row.tag==='textarea'){
+          actualOriginal=await field.inputValue();assert.deepEqual(actualOriginal.split('\n').map(v=>v.trim()).filter(Boolean),old);
+          value=[...old,'fixture-lote8'];await field.fill(value.join('\n'));set8(expected,path,value);
+        }else{rec8(id,'BLOCKED','No explicit candidate for this control');continue;}
+        assert.notDeepEqual(expected,baseline.policy);
+        // One confirmed local write only. No retry if response is missing.
+        submitted=true;
+        const [response]=await Promise.all([
+          page.waitForResponse(res=>res.url().endsWith('/api/ipc')&&res.request().postDataJSON()?.method===method+'.set',{timeout:10000}),
+          page.waitForEvent('dialog',{timeout:5000}).then(d=>d.accept()),save.click({timeout:5000})
+        ]);
+        const body=await response.json(),payload=response.request().postDataJSON().payload;
+        assert.equal(payload.accountId,own8);assert.equal(payload.expectedRevision,baseline.revision);assert.equal(payload.confirmed,true);assert.deepEqual(payload.policy,expected,'UI payload differs from exact candidate');
+        if(body.ok!==true){
+          assert.deepEqual(await state7(method,own8),baseline,'Rejected candidate modified state');
+          assert.deepEqual(await state7(method,other8),other);
+          // Only an explicit rejection, not a timeout or ambiguous mutation, is recorded as blocked.
+          rec8(id,'BLOCKED','Candidate explicitly rejected without write: '+JSON.stringify(body.error??body.result??null));
+          await openModule(view);continue;
+        }
+        assert.ok(body.result.revision);assert.notEqual(body.result.revision,baseline.revision);
+        const stored=await state7(method,own8);assert.deepEqual(stored,{revision:body.result.revision,policy:expected});
+        assert.deepEqual(await state7(method,other8),other);
+        await page.waitForFunction(([id,revision])=>document.getElementById(id)?.dataset.revision===revision,[cfgId,stored.revision],{timeout:5000});
+        await openModule(view);
+        assert.deepEqual(await state7(method,own8),stored);
+        rec8(id,'PASS',{property:path,before:old,after:value,revision:stored.revision,exactPayload:true,scopedReadback:true,reopened:true,otherStoreUnchanged:true});
+      }catch(error){
+        rec8(id,'FAIL',error);
+        // Don't repeat or issue additional writes in this module after uncertain state.
+        if(submitted)uncertain=true;
+        else {try{await openModule(view);}catch{uncertain=true;}}
+      }
+    }
+  }
+  persist8();
+  console.log('BATCH8_CONTROL_EVIDENCE '+JSON.stringify({passed:batch8Evidence.filter(r=>r.result==='PASS').length,failed:batch8Evidence.filter(r=>r.result==='FAIL').length,blocked:batch8Evidence.filter(r=>r.result==='BLOCKED').length,uniqueControls:new Set(batch8Evidence.flatMap(r=>r.controlIds)).size,modules:specs7.length,commercialStoreTested:false}));
+  assert.deepEqual(batch8Evidence.filter(r=>r.result==='FAIL'),[],'Batch 8 actual assertion failures');
   writeReportEvidence(join(output,'targeted-module-actions.json'),JSON.stringify(targetedActions,null,2));
   console.log('TARGETED_MODULE_ACTION_EVIDENCE '+JSON.stringify({passed:targetedActions.filter(a=>a.result==='PASS').length,review:targetedActions.filter(a=>a.result!=='PASS').length,commercialStoreTested:false}));
   activeModule=null;
