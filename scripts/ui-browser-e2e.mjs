@@ -1495,6 +1495,176 @@ try{
   persist8();
   console.log('BATCH8_CONTROL_EVIDENCE '+JSON.stringify({passed:batch8Evidence.filter(r=>r.result==='PASS').length,failed:batch8Evidence.filter(r=>r.result==='FAIL').length,blocked:batch8Evidence.filter(r=>r.result==='BLOCKED').length,uniqueControls:new Set(batch8Evidence.flatMap(r=>r.controlIds)).size,modules:specs7.length,commercialStoreTested:false}));
   assert.deepEqual(batch8Evidence.filter(r=>r.result==='FAIL'),[],'Batch 8 actual assertion failures');
+  // Batch 9: resolve specific, previously documented blocked policy candidates.
+  // Different synthetic account; no commercial jobs, remote writes, or repeated uncertain submissions.
+  const batch9Evidence=[];
+  const persist9=()=>writeReportEvidence(join(output,'batch9-control-evidence.json'),JSON.stringify({baselineCommit:'c35ffba6f6cdea709ba854559cc9217686a56f0e',baselineCi:49043352760,inventoryControls:1284,commercialStoreTested:false,physicalMicrophoneTested:false,scenarios:batch9Evidence},null,2));
+  const record9=(ids,kind,scenario,result,value)=>{
+    batch9Evidence.push({controlIds:ids,kind,scenario,result,...(result==='PASS'?{evidence:value}:{reason:String(value).slice(0,1200)})});persist9();
+  };
+  const own9='batch6-account-04',other9='batch6-account-05';
+  await page.locator('#account').selectOption(own9);
+  const id9=(view,identity)=>{
+    const items=results.find(r=>r.view===view).variants[0].controlInventory.filter(r=>r.id===identity||r.action===identity);
+    assert.equal(items.length,1,view+': '+identity);
+    return controlId6(view,items[0]);
+  };
+  const save9=async(view,prefix,action,method,baseline,expected,other)=>{
+    const cfgId=prefix+(prefix==='learning'?'-editor':'-config');
+    const cfg=page.locator('#'+cfgId);
+    assert.equal(await cfg.getAttribute('data-account'),own9);
+    const [response]=await Promise.all([
+      page.waitForResponse(res=>res.url().endsWith('/api/ipc')&&res.request().postDataJSON()?.method===method+'.set',{timeout:10000}),
+      page.waitForEvent('dialog',{timeout:5000}).then(d=>d.accept()),
+      cfg.locator('[data-act="'+action+'"]').click({timeout:5000})
+    ]);
+    const body=await response.json(),payload=response.request().postDataJSON().payload;
+    assert.equal(payload.accountId,own9);assert.equal(payload.confirmed,true);assert.equal(payload.expectedRevision,baseline.revision);
+    assert.deepEqual(payload.policy,expected);
+    if(!body.ok){
+      assert.deepEqual(await state7(method,own9),baseline);
+      assert.deepEqual(await state7(method,other9),other);
+      return {blocked:true,reason:JSON.stringify(body.error??null)};
+    }
+    assert.ok(body.result.revision);assert.notEqual(body.result.revision,baseline.revision);
+    const stored=await state7(method,own9);
+    assert.deepEqual(stored,{revision:body.result.revision,policy:expected});
+    assert.deepEqual(await state7(method,other9),other);
+    await page.waitForFunction(([id,revision])=>document.getElementById(id)?.dataset.revision===revision,[cfgId,stored.revision],{timeout:5000});
+    await openModule(view);assert.deepEqual(await state7(method,own9),stored);
+    return {revision:stored.revision,scopedReadback:true,otherStoreUnchanged:true};
+  };
+  const max9=['commercialStrength:005','freightIntelligence:003','seasonality:001','commercialGoals:002','cohorts:005','repeatPurchase:006'];
+  for(const id of max9){
+    const view=id.split(':')[0],spec=specs7.find(r=>r[0]===view),[,prefix,action,method]=spec;
+    const row=results.find(r=>r.view===view).variants[0].controlInventory.find(r=>controlId6(view,r)===id);
+    try{
+      await openModule(view);const baseline=await state7(method,own9),other=await state7(method,other9);assert.equal(baseline.policy.enabled,false);
+      const property=path8(prefix,row.id),old=get8(baseline.policy,property),value=old-1,expected=structuredClone(baseline.policy);
+      assert.ok(Number.isFinite(old)&&value>=0);const field=page.locator('#'+row.id);assert.equal(Number(await field.inputValue()),old);
+      await field.fill(String(value));set8(expected,property,value);
+      const result=await save9(view,prefix,action,method,baseline,expected,other);
+      if(result.blocked)record9([id],'DISTINCT_POLICY_VALUE','lower value after prior upper-bound rejection','BLOCKED',result.reason);
+      else {assert.equal(Number(await page.locator('#'+row.id).inputValue()),value);record9([id],'DISTINCT_POLICY_VALUE','lower value after prior upper-bound rejection','PASS',{property,before:old,after:value,...result});}
+    }catch(error){record9([id],'DISTINCT_POLICY_VALUE','lower value after prior upper-bound rejection','FAIL',error);}
+  }
+  const weightGroups9=[
+    ['commercialStrength','strength','strength-save','growth.strength','rules',['conversion','margin','orderGrowth','returnBurden','buyBox']],
+    ['predictiveHealth','hr','hr-save','growth.predictiveHealth','weights',['orders','conversion','returns']]
+  ];
+  for(const [view,prefix,action,method,group,keys] of weightGroups9){
+    const fields=keys.map(k=>prefix==='strength'?'strength-'+k+'-weightBps':'hr-weight-'+k);
+    const ids=fields.map(id=>id9(view,id));
+    try{
+      await openModule(view);const baseline=await state7(method,own9),other=await state7(method,other9);assert.equal(baseline.policy.enabled,false);
+      const expected=structuredClone(baseline.policy),paths=keys.map(k=>group==='rules'?['rules',k,'weightBps']:['weights',k]);
+      const old=paths.map(p=>get8(baseline.policy,p));assert.ok(old.every(Number.isFinite));
+      // Preserve the exact sum while changing every component, including the last.
+      const donor=old.indexOf(Math.max(...old));assert.ok(old[donor]>=keys.length);
+      const next=old.map((v,i)=>i===donor?v-(keys.length-1):v+1);
+      assert.equal(next.reduce((a,b)=>a+b,0),old.reduce((a,b)=>a+b,0));
+      for(const [i,id] of fields.entries()){
+        const field=page.locator('#'+id);assert.equal(Number(await field.inputValue()),old[i]);await field.fill(String(next[i]));set8(expected,paths[i],next[i]);
+      }
+      const result=await save9(view,prefix,action,method,baseline,expected,other);
+      if(result.blocked)record9(ids,'COUPLED_POLICY_VALUES','balanced weight vector persistence','BLOCKED',result.reason);
+      else{
+        for(const [i,id] of fields.entries())assert.equal(Number(await page.locator('#'+id).inputValue()),next[i]);
+        record9(ids,'COUPLED_POLICY_VALUES','balanced weight vector persistence','PASS',{fields,before:old,after:next,sumPreserved:true,...result});
+      }
+    }catch(error){record9(ids,'COUPLED_POLICY_VALUES','balanced weight vector persistence','FAIL',error);}
+  }
+  // Switch between nonempty source sets rather than removing the last source.
+  const learningId='observedLearning:007';
+  try{
+    await openModule('observedLearning');
+    const baseline=await state7('control.learning',own9),other=await state7('control.learning',other9),expected=structuredClone(baseline.policy);
+    assert.equal(baseline.policy.enabled,false);
+    const row=results.find(r=>r.view==='observedLearning').variants[0].controlInventory.find(r=>controlId6('observedLearning',r)===learningId);
+    const controls=page.locator('#learning-editor input[data-learning-source]');
+    const matching=await controls.evaluateAll((nodes,name)=>nodes.filter(n=>[...(n.labels||[])].map(l=>l.textContent).join(' ').trim()===name).map(n=>n.dataset.learningSource),row.name);
+    assert.equal(matching.length,1);const target=page.locator('#learning-editor input[data-learning-source="'+matching[0]+'"]'),before=await target.isChecked();
+    if(before&&baseline.policy.sources.length===1){
+      const alternative=await controls.evaluateAll(nodes=>nodes.filter(n=>!n.checked).map(n=>n.dataset.learningSource));
+      assert.ok(alternative.length);await page.locator('#learning-editor input[data-learning-source="'+alternative[0]+'"]').check();
+    }
+    await target.setChecked(!before);
+    expected.sources=await page.locator('#learning-editor input[data-learning-source]:checked').evaluateAll(nodes=>nodes.map(n=>n.dataset.learningSource));
+    assert.ok(expected.sources.length>0);
+    const result=await save9('observedLearning','learning','learning-save','control.learning',baseline,expected,other);
+    if(result.blocked)record9([learningId],'DISTINCT_POLICY_VALUE','nonempty learning source selection','BLOCKED',result.reason);
+    else{assert.equal(await target.isChecked(),!before);record9([learningId],'DISTINCT_POLICY_VALUE','nonempty learning source selection','PASS',{before:baseline.policy.sources,after:expected.sources,...result});}
+  }catch(error){record9([learningId],'DISTINCT_POLICY_VALUE','nonempty learning source selection','FAIL',error);}
+  // New growth controls: actual local initiatives and experiment records, no execution.
+  const growthIds=identities=>identities.map(id=>id9('growth',id));
+  const scenario9=async(ids,kind,name,fn)=>{try{record9(ids,kind,name,'PASS',await fn());}catch(error){record9(ids,kind,name,'FAIL',error);}};
+  const invoke9=async(selector,method)=>{
+    const [response]=await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/ipc')&&r.request().postDataJSON()?.method===method,{timeout:10000}),page.locator(selector).click({timeout:5000})]);
+    return {body:await response.json(),payload:response.request().postDataJSON().payload};
+  };
+  const db9=new DatabaseSync(join(data,'marketplace-intelligence.db'),{readOnly:true});
+  try{
+    await openModule('growth');
+    await scenario9(growthIds(['metric-tree']),'BUSINESS_READ','metric tree readback equals rendered JSON',async()=>{
+      const r=await invoke9('[data-act=metric-tree]','growth.metricTree');assert.equal(r.body.ok,true);
+      const content=await page.locator('#tree-out pre').innerText();assert.deepEqual(JSON.parse(content),r.body.result);
+      return {nodes:r.body.result.length,exactReadback:true};
+    });
+    const initiativeIds=growthIds(['gi-title','gi-reach','gi-impact','gi-conf','gi-effort','gi-hyp','gi-add']);
+    let initiative;
+    await scenario9(initiativeIds,'BUSINESS_PERSISTENCE','initiative RICE inputs and stored score',async()=>{
+      const values={'gi-title':'Iniciativa fictícia lote 9','gi-reach':'240','gi-impact':'2','gi-conf':'0.75','gi-effort':'3','gi-hyp':'Hipótese sintética de revisão de conteúdo'};
+      for(const [id,value] of Object.entries(values))await page.locator('#'+id).fill(value);
+      const r=await invoke9('[data-act=gi-add]','growth.initiative.upsert');assert.equal(r.body.ok,true);assert.ok(r.body.result.id);initiative=r.body.result.id;
+      assert.equal(r.payload.accountId,own9);assert.equal(r.payload.reach,240);assert.equal(r.payload.impact,2);assert.equal(r.payload.confidence,0.75);assert.equal(r.payload.effort,3);
+      const row=db9.prepare('SELECT account_id,title,hypothesis,rice_reach,rice_impact,rice_confidence,rice_effort,status FROM growth_initiatives WHERE id=?').get(initiative);
+      assert.deepEqual({...row},{account_id:own9,title:values['gi-title'],hypothesis:values['gi-hyp'],rice_reach:240,rice_impact:2,rice_confidence:0.75,rice_effort:3,status:'BACKLOG'});
+      const read=(await reportIpc('growth.initiatives',{accountId:own9})).find(x=>x.id===initiative);assert.equal(read.rice_score,120);
+      await page.locator('#view').getByText(values['gi-title'],{exact:true}).waitFor();
+      return {id:initiative,rice:120,stored:true,accountMatched:true};
+    });
+    // Only exercise new draft controls if the prior operation is not uncertain.
+    if(initiative){
+      await scenario9(['growth:conditional:initiative-status:batch9'],'BUSINESS_PERSISTENCE','initiative state transitions preserve identity',async()=>{
+        const field=page.locator('[data-act=initiative-status][data-id="'+initiative+'"]');
+        for(const status of ['PLANNED','IN_PROGRESS','DONE']){
+          const [response]=await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/ipc')&&r.request().postDataJSON()?.method==='growth.initiative.setStatus',{timeout:10000}),field.selectOption(status)]);
+          assert.equal((await response.json()).ok,true);
+          assert.equal(db9.prepare('SELECT status FROM growth_initiatives WHERE id=?').get(initiative).status,status);
+          await page.waitForFunction(([id,status])=>document.querySelector('[data-act=initiative-status][data-id="'+id+'"]')?.value===status,[initiative,status],{timeout:5000});
+        }
+        return {id:initiative,finalStatus:'DONE'};
+      });
+    }else record9(['growth:conditional:initiative-status:batch9'],'BUSINESS_PERSISTENCE','initiative status','BLOCKED','Initiative creation not confirmed');
+    await openModule('growth');
+    const expIds=growthIds(['ex-hyp','ex-var','ex-design','ex-metric','ex-baseline','ex-days','ex-add']);
+    let experiment;
+    await scenario9(expIds,'BUSINESS_PERSISTENCE','planned experiment exact baseline and design',async()=>{
+      await page.locator('#ex-hyp').fill('Experimento fictício lote 9');await page.locator('#ex-var').selectOption('TITULO');await page.locator('#ex-design').selectOption('ANTES_DEPOIS');
+      await page.locator('#ex-metric').fill('CVR');await page.locator('#ex-baseline').fill('3.5');await page.locator('#ex-days').fill('21');
+      const r=await invoke9('[data-act=ex-add]','experiment.create');assert.equal(r.body.ok,true);experiment=r.body.result.id;assert.ok(experiment);
+      const row=db9.prepare('SELECT account_id,title,design,variable,primary_metric,baseline_rate,planned_days,status FROM experiments WHERE id=?').get(experiment);
+      assert.deepEqual({...row},{account_id:own9,title:'Experimento fictício lote 9',design:'ANTES_DEPOIS',variable:'TITULO',primary_metric:'CVR',baseline_rate:0.035,planned_days:21,status:'PLANEJADO'});
+      assert.equal(r.payload.baselineRate,0.035);assert.equal(r.payload.accountId,own9);
+      await page.locator('[data-act=ex-result][data-id="'+experiment+'"]').waitFor();
+      return {id:experiment,baselineRate:0.035,plannedDays:21,stored:true,executed:false};
+    });
+    if(experiment){
+      await scenario9(['growth:conditional:ex-result:batch9'],'BUSINESS_READ','unexecuted experiment shows no fabricated results',async()=>{
+        let message;
+        const [response]=await Promise.all([
+          page.waitForResponse(r=>r.url().endsWith('/api/ipc')&&r.request().postDataJSON()?.method==='experiment.result',{timeout:10000}),
+          page.waitForEvent('dialog',{timeout:5000}).then(async d=>{message=d.message();await d.accept();}),
+          page.locator('[data-act=ex-result][data-id="'+experiment+'"]').click({timeout:5000})
+        ]);
+        const body=await response.json();assert.equal(body.ok,true);assert.deepEqual(body.result,[]);assert.deepEqual(JSON.parse(message),[]);
+        return {id:experiment,emptyResults:true};
+      });
+    }else record9(['growth:conditional:ex-result:batch9'],'BUSINESS_READ','experiment result','BLOCKED','Experiment creation not confirmed');
+  }finally{db9.close();}
+  persist9();
+  console.log('BATCH9_CONTROL_EVIDENCE '+JSON.stringify({passed:batch9Evidence.filter(r=>r.result==='PASS').length,failed:batch9Evidence.filter(r=>r.result==='FAIL').length,blocked:batch9Evidence.filter(r=>r.result==='BLOCKED').length,uniqueControls:new Set(batch9Evidence.flatMap(r=>r.controlIds)).size,commercialStoreTested:false}));
+  assert.deepEqual(batch9Evidence.filter(r=>r.result==='FAIL'),[],'Batch 9 actual assertion failures');
   writeReportEvidence(join(output,'targeted-module-actions.json'),JSON.stringify(targetedActions,null,2));
   console.log('TARGETED_MODULE_ACTION_EVIDENCE '+JSON.stringify({passed:targetedActions.filter(a=>a.result==='PASS').length,review:targetedActions.filter(a=>a.result!=='PASS').length,commercialStoreTested:false}));
   activeModule=null;
