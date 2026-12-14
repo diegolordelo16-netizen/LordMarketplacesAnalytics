@@ -1859,11 +1859,14 @@ try{
 
   // Batch 11A: retry the 81 specific table controls blocked in batch 6.
   // Fixtures are exclusively temporary local CI rows and simulated public captures.
-  const target11A=new Set(batch6Evidence.filter(r=>r.result==='BLOCKED').flatMap(r=>r.controlIds));
-  assert.equal(target11A.size,81,'Expected batch 6 blocked inventory');
+  const target11A=new Set(["accounts:010","admin:061","admin:062","agents:025","agents:026","agents:027","agents:028","agents:029","agents:030","agents:079","agents:080","agents:085","agents:086","agents:087","agents:089","agents:090","agents:091","agents:092","agents:093","agents:094","agents:095","commercialStrength:007","commercialStrength:008","commercialStrength:010","commercialStrength:011","commercialStrength:012","compare:006","compare:007","compare:008","compare:009","compare:010","compare:011","compare:012","compare:013","competition:013","competition:014","competition:017","competition:018","competition:019","competition:020","competition:022","competition:023","competition:024","competition:036","competition:037","competition:038","competition:039","competition:040","competition:041","connectors:001","connectors:002","connectors:005","connectors:008","inventory:006","inventory:007","inventory:008","inventory:009","inventory:010","inventory:011","inventory:012","inventory:013","profitability:008","profitability:009","profitability:010","profitability:011","profitability:012","profitability:017","profitability:018","profitability:019","profitability:020","reputationIntelligence:003","reputationIntelligence:004","reputationIntelligence:006","reputationIntelligence:007","reputationIntelligence:008","reputationIntelligence:009","systemHealth:010","systemHealth:011","users:006","users:007","users:012"]);
+  // The planned identities are stable even if an earlier run unlocks a control.
+  const observed6=new Set(batch6Evidence.flatMap(r=>r.controlIds));
+  assert.equal(target11A.size,81,'Planned table inventory');
+  assert.ok([...target11A].every(id=>observed6.has(id)),'Every planned identity must exist in batch 6');
   const batch11AEvidence=[];
   const batch11BEvidence=[];
-  const write11=(suffix,records)=>writeReportEvidence(join(output,'batch11'+suffix+'-control-evidence.json'),JSON.stringify({baselineCommit:'03a71ac5375fe27a205def47814dd7cd876c2c77',baselineCi:49272447023,inventoryControls:1284,commercialStoreTested:false,physicalMicrophoneTested:false,scenarios:records},null,2));
+  const write11=(suffix,records)=>writeReportEvidence(join(output,'batch11'+suffix+'-control-evidence.json'),JSON.stringify({baselineCommit:'3260f0a4dfb06fc177dbe18344ff627939680956',baselineCi:49295465001,inventoryControls:1284,commercialStoreTested:false,physicalMicrophoneTested:false,scenarios:records},null,2));
   const record11A=(id,kind,scenario,result,value)=>{
     if(!target11A.has(id))return;
     batch11AEvidence.push({controlIds:[id],kind,scenario,result,...(result==='PASS'?{evidence:value}:{reason:String(value).slice(0,1000)})});write11('a',batch11AEvidence);
@@ -2014,12 +2017,90 @@ try{
   });
   // Restore the original policy values; synthetic history remains as evidence.
   await reportIpc('growth.regional.set',{accountId:store11,expectedRevision:regionalConfig11.revision||null,policy:regionalBefore11.policy,confirmed:true});
+
+  // Additional 24 blocked history controls: real policy revisions on an isolated account.
+  const histories11=[["competitiveBenchmark","growth.benchmark","bench","009","010"],["expansionIntelligence","growth.expansion","expansion","006","007"],["supplierIntelligence","growth.suppliers","supplier","013","014"],["immobilizedCapital","growth.immobilized","imm","008","009"],["freightIntelligence","growth.freight","freight","007","008"],["seasonality","growth.seasonality","season","009","010"],["strategyMemory","growth.strategy","strategy-history","008","009"],["commercialGoals","growth.goals","goals-history","005","006"],["cohorts","growth.cohorts","cohort","007","008"],["repeatPurchase","growth.repeatPurchase","repeat","008","009"],["predictiveHealth","growth.predictiveHealth","hr","019","020"],["reputationIntelligence","growth.reputation","rep","031","032"]];
+  for(const [view,method,action,prevIndex,nextIndex] of histories11){
+    const ids=[view+':'+prevIndex,view+':'+nextIndex];
+    assert.deepEqual([id9(view,action+'-prev'),id9(view,action+'-next')],ids,'Original control identities');
+    let original,config;
+    try{
+      original=await reportIpc(method+'.get',{accountId:store11});config=original;
+      for(let i=0;i<22;i++){
+        await reportIpc(method+'.set',{accountId:store11,expectedRevision:config.revision||null,policy:{...config.policy,enabled:!config.policy.enabled},confirmed:true});
+        config=await reportIpc(method+'.get',{accountId:store11});
+      }
+      const first=await reportIpc(method+'.history',{accountId:store11,offset:0,limit:20});
+      const second=await reportIpc(method+'.history',{accountId:store11,offset:20,limit:20});
+      if(first.rows.length!==20||second.rows.length===0){
+        record11B(ids,'real history pagination','BLOCKED','Insufficient real history rows after isolated policy revisions');
+        continue;
+      }
+      await case11B(ids,'real history pagination changes offset and restores first page',async()=>{
+        await openModule(view);
+        const prev=page.locator('[data-act="'+action+'-prev"]'),next=page.locator('[data-act="'+action+'-next"]');
+        assert.equal(await prev.isEnabled(),false);assert.equal(await next.isEnabled(),true);
+        const clickPage=async(control,offset)=>{
+          const [response]=await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/ipc')&&r.request().postDataJSON()?.method===method+'.history'&&r.request().postDataJSON()?.payload?.offset===offset,{timeout:10000}),control.click()]);
+          assert.deepEqual(response.request().postDataJSON().payload,{accountId:store11,offset,limit:20});
+          const body=await response.json();assert.equal(body.ok,true);
+          await page.locator('#view[data-render-view="'+view+'"][data-render-state=ready]').waitFor();
+          return body.result.rows;
+        };
+        const secondRows=await clickPage(next,20);assert.deepEqual(secondRows,second.rows);assert.equal(await prev.isEnabled(),true);
+        const firstRows=await clickPage(prev,0);assert.deepEqual(firstRows,first.rows);assert.equal(await prev.isEnabled(),false);
+        return {offsets:[0,20,0],firstRows:firstRows.length,secondRows:secondRows.length,exactScopedReadback:true,accountId:store11};
+      });
+    }catch(error){record11B(ids,'isolated history fixture or identity','BLOCKED',error);}
+    finally{
+      if(original&&config)await reportIpc(method+'.set',{accountId:store11,expectedRevision:config.revision||null,policy:original.policy,confirmed:true});
+    }
+  }
+  // Separate new individual evidence for previously untested executive inputs and KPI readouts.
+  const batch12Evidence=[];
+  const case12=async(ids,scenario,fn)=>{
+    try{batch12Evidence.push({controlIds:ids,kind:'BUSINESS_READ',scenario,result:'PASS',evidence:await fn()});}
+    catch(error){batch12Evidence.push({controlIds:ids,kind:'BUSINESS_READ',scenario,result:'FAIL',reason:String(error).slice(0,1000)});}
+    writeReportEvidence(join(output,'batch12-control-evidence.json'),JSON.stringify({baselineCommit:'3260f0a4dfb06fc177dbe18344ff627939680956',baselineCi:49295465001,inventoryControls:1284,commercialStoreTested:false,physicalMicrophoneTested:false,scenarios:batch12Evidence},null,2));
+  };
+  await case12(['exec:007','exec:008','exec:010','exec:011'],'exact executive filter scope and rendered values',async()=>{
+    await openModule('exec');
+    await fill10({'exec-market':'mercado_livre','exec-days':'7','exec-listing':'b11-listing-06-00','exec-sku':'b11-sku-06-00'});
+    const r=await invoke10('exec-filter','kpi.dashboard',p=>p.listingId==='b11-listing-06-00');
+    const result=ok10(r);assert.deepEqual(r.payload,{accountId:store11,marketplace:'mercado_livre',listingId:'b11-listing-06-00',skuId:'b11-sku-06-00',days:7});
+    await page.locator('#view[data-render-view=exec][data-render-state=ready]').waitFor();
+    for(const [id,value] of Object.entries({'exec-market':'mercado_livre','exec-days':'7','exec-listing':'b11-listing-06-00','exec-sku':'b11-sku-06-00'}))assert.equal(await page.locator('#'+id).inputValue(),value);
+    assert.ok(result.listings.some(row=>row.id==='b11-listing-06-00'));
+    assert.ok(result.listings.every(row=>row.id==='b11-listing-06-00'));
+    return {exactPayload:true,listingId:'b11-listing-06-00',skuId:'b11-sku-06-00',scopedRows:result.listings.length};
+  });
+  // Drilldown must render the selected indicator and preserve the account scope.
+  const drill12=[['exec:014','gmv','Faturamento bruto'],['exec:015','netRevenue','Receita líquida'],['exec:016','orders','Pedidos'],['exec:017','cvr','Conversão'],['exec:062','visits','Visitas'],['exec:063','aov','Ticket médio'],['exec:067','acos','ACoS'],['exec:068','roas','ROAS'],['exec:069','returnRate','Taxa de devolução']];
+  for(const [id,metric,label] of drill12)await case12([id],'actual scoped KPI drilldown '+metric,async()=>{
+    const control=page.locator('#view [data-act=kpi-drilldown][data-metric="'+metric+'"]');assert.equal(await control.count(),1);
+    const [response]=await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/ipc')&&r.request().postDataJSON()?.method==='kpi.compare.detail',{timeout:10000}),control.click()]);
+    const body=await response.json();assert.equal(body.ok,true);const payload=response.request().postDataJSON().payload;
+    assert.equal(payload.accountId,store11);assert.equal(payload.groupBy,'listing');
+    const host=page.locator('#kpi-drilldown-out');await host.getByRole('heading',{name:'Detalhamento: '+label,exact:true}).waitFor();
+    const expected=(body.result.rows||[]).filter(row=>row.current?.metrics?.[metric]!=null||row.previous?.metrics?.[metric]!=null).slice(0,100);
+    assert.equal(await host.locator('tbody tr').count(),expected.length);
+    if(expected.length===0)await host.getByText('Sem snapshots suficientes para detalhar este KPI.',{exact:true}).waitFor();
+    else assert.deepEqual(await host.locator('tbody tr td:first-child').allTextContents(),expected.map(row=>String(row.label||row.id)));
+    return {metric,accountId:store11,rows:expected.length,emptyState:expected.length===0,exactRenderedLabels:true};
+  });
+  await page.locator('[data-act=exec-reset]').click();await page.locator('#view[data-render-view=exec][data-render-state=ready]').waitFor();
+  // Explicitly log remaining prerequisites, not simulated approvals.
+  const stillBlocked11=['buyBox:008','buyBox:009','connectors:009','connectors:011','connectors:013','connectors:015','connectors:017','connectors:021','connectors:023','productOperations:022','finance:003','agents:022','agents:036','agents:051','agents:053','agents:064','controlCenter:028'];
+  for(const id of stillBlocked11)record11B([id],'remaining dedicated prerequisite','BLOCKED','Dedicated safe fixture or authorized provider/device required; not exercised by this batch');
+  writeReportEvidence(join(output,'batch12-control-evidence.json'),JSON.stringify({baselineCommit:'3260f0a4dfb06fc177dbe18344ff627939680956',baselineCi:49295465001,inventoryControls:1284,commercialStoreTested:false,physicalMicrophoneTested:false,scenarios:batch12Evidence},null,2));
+  console.log('BATCH12_CONTROL_EVIDENCE '+JSON.stringify({passed:batch12Evidence.filter(r=>r.result==='PASS').length,failed:batch12Evidence.filter(r=>r.result==='FAIL').length,uniqueControls:new Set(batch12Evidence.flatMap(r=>r.controlIds)).size,commercialStoreTested:false}));
   for(const [suffix,records] of [['a',batch11AEvidence],['b',batch11BEvidence]]){
     write11(suffix,records);
     console.log('BATCH11'+suffix.toUpperCase()+'_CONTROL_EVIDENCE '+JSON.stringify({passed:records.filter(r=>r.result==='PASS').length,failed:records.filter(r=>r.result==='FAIL').length,blocked:records.filter(r=>r.result==='BLOCKED').length,uniqueControls:new Set(records.flatMap(r=>r.controlIds)).size,commercialStoreTested:false}));
     assert.deepEqual(records.filter(r=>r.result==='FAIL'),[],'Batch 11'+suffix+' actual assertion failures');
   }
 
+  assert.deepEqual(batch12Evidence.filter(r=>r.result==='FAIL'),[],'Batch 12 actual assertion failures');
   writeReportEvidence(join(output,'targeted-module-actions.json'),JSON.stringify(targetedActions,null,2));
   console.log('TARGETED_MODULE_ACTION_EVIDENCE '+JSON.stringify({passed:targetedActions.filter(a=>a.result==='PASS').length,review:targetedActions.filter(a=>a.result!=='PASS').length,commercialStoreTested:false}));
   activeModule=null;
