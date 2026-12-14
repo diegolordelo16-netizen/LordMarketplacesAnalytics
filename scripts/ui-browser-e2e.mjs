@@ -1706,13 +1706,18 @@ try{
     await approve.waitFor({state:'attached'});assert.equal(await approve.isEnabled(),false);
     return task;
   };
-  const pauseDraft10=async(id)=>{
+  const pauseDraft10=async(id,requireTransition=false)=>{
+    const initial=(await taskRows10()).find(t=>t.id===id);assert.ok(initial,'Draft must exist before pause');
+    let transitioned=false;
     const button=page.locator('[data-act=task-pause][data-id="'+id+'"]');
+    if(requireTransition){assert.notEqual(initial.status,'PAUSED','Must observe actual transition');assert.equal(await button.isEnabled(),true,'Pause action must be enabled');}
     if(await button.isEnabled()){
-      const [response]=await Promise.all([ipcResponse('task.pause'),button.click({timeout:5000})]);assert.equal((await response.json()).ok,true);
+      const [response]=await Promise.all([ipcResponse('task.pause'),button.click({timeout:5000})]);assert.equal((await response.json()).ok,true);transitioned=true;
       await page.locator('[data-act=task-resume][data-id="'+id+'"]:enabled').waitFor({state:'attached'});
-      assert.equal((await taskRows10()).find(t=>t.id===id).status,'PAUSED');
     }
+    const final=(await taskRows10()).find(t=>t.id===id);assert.equal(final?.status,'PAUSED');
+    if(requireTransition)assert.equal(transitioned,true);
+    return {initialStatus:initial.status,finalStatus:final.status,transitioned,paused:final.status==='PAUSED'};
   };
   try{
     await page.locator('#account').selectOption(own10);await openModule('tasks');
@@ -1729,7 +1734,7 @@ try{
       assert.equal(taskCount10(),count+1);const row=await verifyDraft10(taskId10,'b10-match');assert.equal(row.name,taskBase10['tk-name']);assert.equal(row.schedule_at,r.payload.scheduleAt);assert.equal(row.recurrence,'weekly');
       return {id:taskId10,mode:'DRAFT',scheduled:true,recurrence:'weekly',noApproval:true,otherStoreExcluded:true};
     });
-    if(taskId10)await case10(['tasks:conditional:task-pause:batch10'],'BUSINESS_PERSISTENCE','pause confirmed synthetic scheduled draft',async()=>{await pauseDraft10(taskId10);return {id:taskId10,paused:true};});
+    if(taskId10)await case10(['tasks:conditional:task-pause:batch10'],'BUSINESS_PERSISTENCE','pause confirmed synthetic scheduled draft',async()=>{return {id:taskId10,...await pauseDraft10(taskId10,true)};});
     await case10(ids10('tasks',['tk-listing','task-add']),'FIELD_VALIDATION','unknown listing rejected without creating draft',async()=>{
       await openModule('tasks');await fill10({...taskBase10,'tk-listing':'MLB61009999'});const count=taskCount10();
       const r=await invoke10('task-add','task.create');assert.equal(r.body.ok,false);assert.equal(taskCount10(),count);return {explicitRejection:true,noWrite:true};
@@ -1851,6 +1856,170 @@ try{
   persist10();
   console.log('BATCH10_CONTROL_EVIDENCE '+JSON.stringify({passed:batch10Evidence.filter(r=>r.result==='PASS').length,failed:batch10Evidence.filter(r=>r.result==='FAIL').length,blocked:batch10Evidence.filter(r=>r.result==='BLOCKED').length,uniqueControls:new Set(batch10Evidence.flatMap(r=>r.controlIds)).size,commercialStoreTested:false}));
   assert.deepEqual(batch10Evidence.filter(r=>r.result==='FAIL'),[],'Batch 10 actual assertion failures');
+
+  // Batch 11A: retry the 81 specific table controls blocked in batch 6.
+  // Fixtures are exclusively temporary local CI rows and simulated public captures.
+  const target11A=new Set(batch6Evidence.filter(r=>r.result==='BLOCKED').flatMap(r=>r.controlIds));
+  assert.equal(target11A.size,81,'Expected batch 6 blocked inventory');
+  const batch11AEvidence=[];
+  const batch11BEvidence=[];
+  const write11=(suffix,records)=>writeReportEvidence(join(output,'batch11'+suffix+'-control-evidence.json'),JSON.stringify({baselineCommit:'03a71ac5375fe27a205def47814dd7cd876c2c77',baselineCi:49272447023,inventoryControls:1284,commercialStoreTested:false,physicalMicrophoneTested:false,scenarios:records},null,2));
+  const record11A=(id,kind,scenario,result,value)=>{
+    if(!target11A.has(id))return;
+    batch11AEvidence.push({controlIds:[id],kind,scenario,result,...(result==='PASS'?{evidence:value}:{reason:String(value).slice(0,1000)})});write11('a',batch11AEvidence);
+  };
+  const check11A=async(id,kind,scenario,fn)=>{try{record11A(id,kind,scenario,'PASS',await fn());}catch(error){record11A(id,kind,scenario,'FAIL',error);}};
+  const record11B=(ids,scenario,result,value)=>{batch11BEvidence.push({controlIds:ids,kind:'CONDITIONAL_BUSINESS_CONTROL',scenario,result,...(result==='PASS'?{evidence:value}:{reason:String(value).slice(0,1000)})});write11('b',batch11BEvidence);};
+  const case11B=async(ids,scenario,fn)=>{try{record11B(ids,scenario,'PASS',await fn());}catch(error){record11B(ids,scenario,'FAIL',error);}};
+  const store11=own10;
+  const fixture11=new DatabaseSync(join(data,'marketplace-intelligence.db'));
+  try{
+    fixture11.exec('PRAGMA busy_timeout=5000');
+    const sku=fixture11.prepare('INSERT INTO skus(id,account_id,sku_code,created_at) VALUES(?,?,?,?)');
+    const listing=fixture11.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,sku_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)');
+    const snap=fixture11.prepare('INSERT INTO listing_snapshots(id,listing_id,account_id,captured_at,reference_at,metrics_json,source_class,quality_score) VALUES(?,?,?,?,?,?,?,?)');
+    const groups=[[store11,28],['batch6-account-08',2],['batch6-account-09',3]];
+    for(const [account,count] of groups){
+      const marketplace=account.endsWith('09')?'shopee':'mercado_livre';
+      for(let i=0;i<count;i++){
+        const n=account.slice(-2)+'-'+String(i).padStart(2,'0'),id='b11-listing-'+n,skuId='b11-sku-'+n;
+        const at=new Date(Date.now()-(i+1)*120000).toISOString(),external=marketplace==='shopee'?'71100'+n.replace('-',''):'MLB71100'+n.replace('-','');
+        sku.run(skuId,account,'B11-'+n,at);
+        listing.run(id,account,marketplace,external,'Produto fictício '+n,'ACTIVE',skuId,at,at);
+        const factor=i+Number(account.slice(-2));
+        const metrics={gmv:100+factor*17,netRevenue:75+factor*12,commission:10+factor,fixedFee:2+factor,orders:factor+1,visits:100+factor*5,units:factor+2,stockAvailable:i%3===0?0:20+factor,adSpend:5+factor,questionsPending:i%4};
+        snap.run('b11-snapshot-'+n,id,account,at,at,JSON.stringify(metrics),'F_USER_INPUT',0.55);
+      }
+    }
+  }finally{fixture11.close();}
+  await page.locator('#account').selectOption(store11);await openModule('competition');
+  // Create many distinct own products via authenticated local IPC; no provider request.
+  for(let i=0;i<28;i++){
+    const market=i%2?'shopee':'mercado_livre';
+    await reportIpc('competitor.ownProduct.upsert',{accountId:store11,marketplace:market,title:'Produto fictício B11 '+String(i).padStart(2,'0'),brand:'Marca CI',model:'B11-'+i,priceCents:10000+i*125});
+  }
+  // The same actual table assertions used in batch 6, now with extra distinct fixtures.
+  for(const spec of tables6){
+    const view=spec.view,signature=spec.sorts.map(r=>r.name),controls=[spec.search,spec.prev,spec.next,...spec.sorts];
+    if(!controls.some(row=>target11A.has(controlId6(view,row))))continue;
+    await openModule(view);
+    const wrappers=page.locator('#view [data-table-id]');
+    const candidates=await wrappers.evaluateAll((nodes,expected)=>nodes.map((n,i)=>({i,headers:Array.from(n.querySelectorAll('[data-table-sort]'),x=>x.getAttribute('aria-label'))})).filter(t=>JSON.stringify(t.headers)===JSON.stringify(expected)).map(t=>t.i),signature);
+    if(candidates.length!==1){
+      for(const row of controls)record11A(controlId6(view,row),'TABLE_CONTROL','match exact original table','BLOCKED','Original header signature not unique or not present in current fixture');
+      continue;
+    }
+    const table=wrappers.nth(candidates[0]),search=table.locator('[data-table-search]'),prev=table.locator('[data-table-action=prev]'),next=table.locator('[data-table-action=next]');
+    const rows=await readRows6(table);
+    if(!rows.length){
+      for(const row of controls)record11A(controlId6(view,row),'TABLE_CONTROL','exercise table','BLOCKED','No fixture rows');
+      continue;
+    }
+    await check11A(controlId6(view,spec.search),'TABLE_CONTROL','search filters actual rows and resets',async()=>{
+      const token=rows[0].cells.find(v=>v&&v!=='—')||rows[0].text.trim();
+      assert.ok(token);
+      await search.fill(token);
+      const actual=await readRows6(table),expected=actual.filter(r=>r.text.toLocaleLowerCase('pt-BR').includes(token.trim().toLocaleLowerCase('pt-BR'))).slice(0,25).map(r=>r.text);
+      assert.deepEqual(actual.filter(r=>!r.hidden).map(r=>r.text),expected);
+      await search.fill('zz_batch6_no_matching_row_zz');assert.equal((await readRows6(table)).filter(r=>!r.hidden).length,0);
+      await search.fill('');assert.equal((await readRows6(table)).filter(r=>!r.hidden).length,Math.min(rows.length,25));
+      return {positiveMatches:expected.length,negativeMatches:0,restoredRows:rows.length,tableHeaders:signature};
+    });
+    await search.fill('');
+    if(rows.length>25){
+      await check11A(controlId6(view,spec.next),'TABLE_CONTROL','next page changes visible rows',async()=>{
+        const before=await readRows6(table);assert.equal(await next.isEnabled(),true);await next.click();
+        assert.equal(await table.getAttribute('data-page'),'1');const after=await readRows6(table);
+        assert.deepEqual(after.filter(r=>!r.hidden).map(r=>r.text),before.slice(25,50).map(r=>r.text));
+        assert.equal(await prev.isEnabled(),true);return {page:1,visibleRows:after.filter(r=>!r.hidden).length,total:rows.length};
+      });
+      await check11A(controlId6(view,spec.prev),'TABLE_CONTROL','previous page restores first rows',async()=>{
+        assert.equal(await prev.isEnabled(),true);await prev.click();assert.equal(await table.getAttribute('data-page'),'0');
+        const after=await readRows6(table);assert.deepEqual(after.filter(r=>!r.hidden).map(r=>r.text),after.slice(0,25).map(r=>r.text));assert.equal(await prev.isEnabled(),false);return {page:0,total:rows.length};
+      });
+    }else for(const row of [spec.prev,spec.next])record11A(controlId6(view,row),'TABLE_CONTROL','pagination prerequisite','BLOCKED','Requires more than 25 actual fixture rows; current rows='+rows.length);
+    for(const [column,row] of spec.sorts.entries()){
+      const id=controlId6(view,row);
+      const current=await readRows6(table),values=current.map(r=>r.cells[column]||'');
+      const nonMissing=values.filter(v=>v&&!/^(?:—|–|não informado|não comprovada|indisponível)$/i.test(v));
+      if(!nonMissing.some(v=>compare6(v,nonMissing[0],1)!==0)){
+        record11A(id,'TABLE_CONTROL','sort ascending and descending','BLOCKED','No two distinct comparable non-missing values in this fixture column');continue;
+      }
+      await check11A(id,'TABLE_CONTROL','sort actual rows both directions',async()=>{
+        const button=table.getByRole('button',{name:row.name,exact:true});assert.equal(await button.count(),1);
+        const original=await readRows6(table);
+        // Current column may already be active; force the ascending direction by real clicks.
+        await button.click();if(await table.getAttribute('data-sort-direction')!=='asc')await button.click();
+        assert.equal(await table.getAttribute('data-sort-column'),String(column));
+        for(const dir of [1,-1]){
+          if(dir===-1)await button.click();
+          assert.equal(await table.getAttribute('data-sort-direction'),dir===1?'asc':'desc');
+          const sorted=await readRows6(table);
+          assert.deepEqual(sorted.map(r=>r.text).sort(),original.map(r=>r.text).sort(),'Sorting lost or duplicated rows');
+          const ordered=sorted.map(r=>r.cells[column]||'');
+          assert.ok(ordered.slice(1).every((v,i)=>compare6(ordered[i],v,dir)<=0),'Rows not monotonic in requested direction');
+          assert.deepEqual(sorted.filter(r=>!r.hidden).map(r=>r.text),sorted.slice(0,25).map(r=>r.text));
+        }
+        return {rows:original.length,column,ascending:true,descending:true,noRowLoss:true,tableHeaders:signature};
+      });
+    }
+  }
+
+  assert.equal(new Set(batch11AEvidence.flatMap(r=>r.controlIds)).size,target11A.size,'All targeted table controls must have a result');
+  // Batch 11B: real disabled-state transitions, no mock response or forced DOM enablement.
+  await page.locator('#account').selectOption(store11);
+  await case11B(['exec:013'],'non-default dashboard filter resets to defaults',async()=>{
+    await openModule('exec');await page.locator('#exec-days').selectOption('7');
+    const [filtered]=await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/ipc')&&r.request().postDataJSON()?.method==='kpi.dashboard',{timeout:10000}),page.locator('[data-act=exec-filter]').click()]);
+    assert.equal((await filtered.json()).ok,true);
+    await page.locator('#view[data-render-view=exec][data-render-state=ready]').waitFor();
+    const reset=page.locator('[data-act=exec-reset]');assert.equal(await reset.isEnabled(),true);
+    assert.equal(await page.locator('#exec-days').inputValue(),'7');
+    const [restored]=await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/ipc')&&r.request().postDataJSON()?.method==='kpi.dashboard',{timeout:10000}),reset.click()]);
+    assert.equal((await restored.json()).ok,true);
+    await page.locator('#view[data-render-view=exec][data-render-state=ready]').waitFor();
+    assert.equal(await page.locator('#exec-days').inputValue(),'30');assert.equal(await reset.isEnabled(),false);
+    assert.equal(await page.locator('#exec-market').inputValue(),'');assert.equal(await page.locator('#exec-listing').inputValue(),'');assert.equal(await page.locator('#exec-sku').inputValue(),'');
+    return {beforeDays:7,afterDays:30,resetDisabledAtDefault:true,realDashboardResponse:true};
+  });
+  await case11B(['listings:002'],'selected synthetic listing KPI renders actual scoped response',async()=>{
+    await openModule('listings');const listingId='b11-listing-06-00';
+    await page.locator('#kpi-listing-id').selectOption(listingId);
+    const control=page.locator('[data-act=kpi-listing]');assert.equal(await control.isEnabled(),true);
+    const r=await invoke10('kpi-listing','kpi.listing');const result=ok10(r);
+    assert.deepEqual(r.payload,{listingId,accountId:store11});
+    assert.ok(result.pillars);assert.equal(result.pillars.conversion_cro.orders,7);
+    const orderRow=page.locator('#kpi-listing-out tbody tr').filter({has:page.getByRole('cell',{name:'Pedidos',exact:true})});
+    await orderRow.waitFor({state:'visible'});assert.equal(await orderRow.locator('td').last().innerText(),'7');
+    return {listingId,accountId:store11,orders:7,exactVisibleReadback:true};
+  });
+  // Generate real local policy revisions to exercise history pagination.
+  const regionalBefore11=await reportIpc('growth.regional.get',{accountId:store11});
+  let regionalConfig11=regionalBefore11;
+  for(let i=0;i<22;i++){
+    await reportIpc('growth.regional.set',{accountId:store11,expectedRevision:regionalConfig11.revision||null,policy:{...regionalConfig11.policy,enabled:!regionalConfig11.policy.enabled},confirmed:true});
+    regionalConfig11=await reportIpc('growth.regional.get',{accountId:store11});
+  }
+  await case11B(['regionalIntelligence:008','regionalIntelligence:009'],'real local history pagination changes offset and restores first page',async()=>{
+    await openModule('regionalIntelligence');
+    const prev=page.locator('[data-act=regional-prev]'),next=page.locator('[data-act=regional-next]');
+    assert.equal(await prev.isEnabled(),false);assert.equal(await next.isEnabled(),true);
+    const [forward]=await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/ipc')&&r.request().postDataJSON()?.method==='growth.regional.history'&&r.request().postDataJSON()?.payload?.offset===20,{timeout:10000}),next.click()]);
+    const second=await forward.json();assert.equal(second.ok,true);assert.ok(second.result.rows.length>0);assert.equal(forward.request().postDataJSON().payload.accountId,store11);
+    await page.locator('#view[data-render-view=regionalIntelligence][data-render-state=ready]').waitFor();assert.equal(await prev.isEnabled(),true);
+    const [back]=await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/ipc')&&r.request().postDataJSON()?.method==='growth.regional.history'&&r.request().postDataJSON()?.payload?.offset===0,{timeout:10000}),prev.click()]);
+    const first=await back.json();assert.equal(first.ok,true);assert.equal(first.result.rows.length,20);
+    await page.locator('#view[data-render-view=regionalIntelligence][data-render-state=ready]').waitFor();assert.equal(await prev.isEnabled(),false);
+    return {offsets:[0,20,0],firstRows:first.result.rows.length,secondRows:second.result.rows.length,accountId:store11};
+  });
+  // Restore the original policy values; synthetic history remains as evidence.
+  await reportIpc('growth.regional.set',{accountId:store11,expectedRevision:regionalConfig11.revision||null,policy:regionalBefore11.policy,confirmed:true});
+  for(const [suffix,records] of [['a',batch11AEvidence],['b',batch11BEvidence]]){
+    write11(suffix,records);
+    console.log('BATCH11'+suffix.toUpperCase()+'_CONTROL_EVIDENCE '+JSON.stringify({passed:records.filter(r=>r.result==='PASS').length,failed:records.filter(r=>r.result==='FAIL').length,blocked:records.filter(r=>r.result==='BLOCKED').length,uniqueControls:new Set(records.flatMap(r=>r.controlIds)).size,commercialStoreTested:false}));
+    assert.deepEqual(records.filter(r=>r.result==='FAIL'),[],'Batch 11'+suffix+' actual assertion failures');
+  }
+
   writeReportEvidence(join(output,'targeted-module-actions.json'),JSON.stringify(targetedActions,null,2));
   console.log('TARGETED_MODULE_ACTION_EVIDENCE '+JSON.stringify({passed:targetedActions.filter(a=>a.result==='PASS').length,review:targetedActions.filter(a=>a.result!=='PASS').length,commercialStoreTested:false}));
   activeModule=null;
