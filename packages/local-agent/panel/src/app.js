@@ -4347,7 +4347,8 @@ const ACTIONS = {
     initializeTables(host);
   },
   search: async () => {
-    if (!state.ownProductId) { toast('Cadastre e selecione um produto próprio primeiro.', 'bad'); return; }
+    const accountId = state.accountId, ownProductId = state.ownProductId, generation = viewRenderSequence;
+    if (!ownProductId) { toast('Cadastre e selecione um produto próprio primeiro.', 'bad'); return; }
     let candidates = [];
     const raw = $('#search-candidates').value.trim();
     if (raw) {
@@ -4369,16 +4370,20 @@ const ACTIONS = {
       seller: c.seller ?? null,
     })).filter((c) => c.title);
     const r = await run(() => api('competitor.search', {
-      ownProductId: state.ownProductId,
+      ownProductId,
       marketplaces: mps,
       candidates: normalized,
       discoveryMethod: 'BUSCA_ASSISTIDA',
       sourceClass: 'F_USER_INPUT',
     }), 'Busca concluída.');
-    if (r) {
-      $('#search-out').innerHTML = `<pre class="json">${esc(JSON.stringify(r, null, 2))}</pre>`;
+    const sameScope = () => state.view === 'competition' && state.accountId === accountId && state.ownProductId === ownProductId;
+    if (r && generation === viewRenderSequence && sameScope()) {
+      // Refresh the persisted candidates first; rendering replaces the old output node.
+      if (!(await renderView()) || !sameScope()) return;
+      const host = $('#search-out');
+      if (!host) return;
+      host.innerHTML = `<pre class="json">${esc(JSON.stringify(r, null, 2))}</pre>`;
       if (!candidates.length) toast('Sem candidatos capturados: abra a página de busca no navegador e capture pela extensão.', 'bad');
-      await renderView();
     }
   },
 

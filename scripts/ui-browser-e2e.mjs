@@ -1797,7 +1797,10 @@ try{
         const r=await invoke10('search','competitor.search'),result=ok10(r);assert.equal(r.payload.sourceClass,'F_USER_INPUT');assert.equal(r.payload.ownProductId,ownProduct10);assert.equal(result.candidatesFound,1);
         const rows=db10.prepare('SELECT id,external_id,title,price_cents FROM competitor_candidates WHERE own_product_id=? AND external_id=?').all(ownProduct10,candidate.externalId);
         assert.equal(rows.length,1);assert.equal(rows[0].title,candidate.title);assert.equal(rows[0].price_cents,candidate.priceCents);
-        await page.locator('#search-out').waitFor();return {candidateId:rows[0].id,sourceClass:r.payload.sourceClass,oneRow:true,noRemoteSearch:true};
+        await page.locator('#search-out pre').waitFor({state:'visible'});
+        assert.deepEqual(JSON.parse(await page.locator('#search-out pre').innerText()),result);
+        assert.equal(await page.locator('#view').getAttribute('data-render-state'),'ready');
+        return {candidateId:rows[0].id,sourceClass:r.payload.sourceClass,oneRow:true,noRemoteSearch:true,exactVisibleReadback:true};
       });
     }else record10([...checkboxes10,...ids10('competition',['search-plan','search-candidates','search'])],'BUSINESS_CONTROL','competition plan and manual input','BLOCKED','Own product not confirmed');
     await case10(ids10('competition',['search-demo']),'BUSINESS_READ','demo shows fictitious example without persisting',async()=>{
