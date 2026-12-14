@@ -1866,7 +1866,7 @@ try{
   assert.ok([...target11A].every(id=>observed6.has(id)),'Every planned identity must exist in batch 6');
   const batch11AEvidence=[];
   const batch11BEvidence=[];
-  const write11=(suffix,records)=>writeReportEvidence(join(output,'batch11'+suffix+'-control-evidence.json'),JSON.stringify({baselineCommit:'3260f0a4dfb06fc177dbe18344ff627939680956',baselineCi:49295465001,inventoryControls:1284,commercialStoreTested:false,physicalMicrophoneTested:false,scenarios:records},null,2));
+  const write11=(suffix,records)=>writeReportEvidence(join(output,'batch11'+suffix+'-control-evidence.json'),JSON.stringify({baselineCommit:'e1531d572c143a4bd8d895819746b252ccefb05b',baselineCi:49300113072,inventoryControls:1284,commercialStoreTested:false,physicalMicrophoneTested:false,scenarios:records},null,2));
   const record11A=(id,kind,scenario,result,value)=>{
     if(!target11A.has(id))return;
     batch11AEvidence.push({controlIds:[id],kind,scenario,result,...(result==='PASS'?{evidence:value}:{reason:String(value).slice(0,1000)})});write11('a',batch11AEvidence);
@@ -1878,6 +1878,11 @@ try{
   const fixture11=new DatabaseSync(join(data,'marketplace-intelligence.db'));
   try{
     fixture11.exec('PRAGMA busy_timeout=5000');
+    // Establish the verified-account prerequisite exclusively for the isolated CI fixture.
+    const before=fixture11.prepare('SELECT id,external_ref,is_active,verified_by_user FROM accounts WHERE id=?').get(store11);
+    assert.equal(before?.id,'batch6-account-06');assert.equal(before.external_ref,'batch6-seller-06');assert.equal(before.is_active,1);
+    fixture11.prepare('UPDATE accounts SET verified_by_user=1 WHERE id=? AND external_ref=?').run(store11,'batch6-seller-06');
+    assert.equal(fixture11.prepare('SELECT verified_by_user FROM accounts WHERE id=?').get(store11).verified_by_user,1);
     const sku=fixture11.prepare('INSERT INTO skus(id,account_id,sku_code,created_at) VALUES(?,?,?,?)');
     const listing=fixture11.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,sku_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)');
     const snap=fixture11.prepare('INSERT INTO listing_snapshots(id,listing_id,account_id,captured_at,reference_at,metrics_json,source_class,quality_score) VALUES(?,?,?,?,?,?,?,?)');
@@ -1890,12 +1895,14 @@ try{
         sku.run(skuId,account,'B11-'+n,at);
         listing.run(id,account,marketplace,external,'Produto fictício '+n,'ACTIVE',skuId,at,at);
         const factor=i+Number(account.slice(-2));
-        const metrics={gmv:100+factor*17,netRevenue:75+factor*12,commission:10+factor,fixedFee:2+factor,orders:factor+1,visits:100+factor*5,units:factor+2,stockAvailable:i%3===0?0:20+factor,adSpend:5+factor,questionsPending:i%4};
+        const metrics={gmv:100+factor*17,netRevenue:75+factor*12,commission:10+factor,fixedFee:2+factor,orders:factor+1,visits:100+factor*5,units:factor+2,stockAvailable:i%3===0?0:20+factor,adSpend:5+factor,adAttributedRevenue:40+factor*factor,questionsPending:i%4};
         snap.run('b11-snapshot-'+n,id,account,at,at,JSON.stringify(metrics),'F_USER_INPUT',0.55);
       }
     }
   }finally{fixture11.close();}
+  await page.reload();await page.locator('#account option[value="'+store11+'"]').waitFor({state:'attached'});
   await page.locator('#account').selectOption(store11);await openModule('competition');
+  const stockProbe11=await reportIpc('inventory.dashboard',{accountId:store11,days:30});assert.ok(stockProbe11.items.some(row=>row.id==='b11-listing-06-00'));
   // Create many distinct own products via authenticated local IPC; no provider request.
   for(let i=0;i<28;i++){
     const market=i%2?'shopee':'mercado_livre';
@@ -1905,7 +1912,16 @@ try{
   for(const spec of tables6){
     const view=spec.view,signature=spec.sorts.map(r=>r.name),controls=[spec.search,spec.prev,spec.next,...spec.sorts];
     if(!controls.some(row=>target11A.has(controlId6(view,row))))continue;
-    await openModule(view);
+    try{
+      await page.locator('#nav-groups [data-view="'+view+'"]').evaluate(el=>{el.closest('details')?.setAttribute('open','');el.click();});
+      const host=page.locator('#view[data-render-view="'+view+'"]');
+      await page.waitForFunction(key=>{const node=document.querySelector('#view');return node?.dataset.renderView===key&&['ready','error'].includes(node.dataset.renderState);},view,{timeout:10000});
+      assert.equal(await host.getAttribute('data-render-state'),'ready',await host.innerText());
+    }catch(error){
+      const detail=await page.locator('#view').innerText().catch(()=>'No rendered view');
+      for(const row of controls)record11A(controlId6(view,row),'TABLE_CONTROL','render actual module','FAIL',String(error)+'; UI: '+detail.slice(0,500));
+      continue;
+    }
     const wrappers=page.locator('#view [data-table-id]');
     const candidates=await wrappers.evaluateAll((nodes,expected)=>nodes.map((n,i)=>({i,headers:Array.from(n.querySelectorAll('[data-table-sort]'),x=>x.getAttribute('aria-label'))})).filter(t=>JSON.stringify(t.headers)===JSON.stringify(expected)).map(t=>t.i),signature);
     if(candidates.length!==1){
@@ -1969,6 +1985,7 @@ try{
   }
 
   assert.equal(new Set(batch11AEvidence.flatMap(r=>r.controlIds)).size,target11A.size,'All targeted table controls must have a result');
+  console.log('BATCH11A_CONTROL_EVIDENCE '+JSON.stringify({passed:batch11AEvidence.filter(r=>r.result==='PASS').length,failed:batch11AEvidence.filter(r=>r.result==='FAIL').length,blocked:batch11AEvidence.filter(r=>r.result==='BLOCKED').length,uniqueControls:target11A.size,commercialStoreTested:false}));
   // Batch 11B: real disabled-state transitions, no mock response or forced DOM enablement.
   await page.locator('#account').selectOption(store11);
   await case11B(['exec:013'],'non-default dashboard filter resets to defaults',async()=>{
@@ -2022,9 +2039,9 @@ try{
   const histories11=[["competitiveBenchmark","growth.benchmark","bench","009","010"],["expansionIntelligence","growth.expansion","expansion","006","007"],["supplierIntelligence","growth.suppliers","supplier","013","014"],["immobilizedCapital","growth.immobilized","imm","008","009"],["freightIntelligence","growth.freight","freight","007","008"],["seasonality","growth.seasonality","season","009","010"],["strategyMemory","growth.strategy","strategy-history","008","009"],["commercialGoals","growth.goals","goals-history","005","006"],["cohorts","growth.cohorts","cohort","007","008"],["repeatPurchase","growth.repeatPurchase","repeat","008","009"],["predictiveHealth","growth.predictiveHealth","hr","019","020"],["reputationIntelligence","growth.reputation","rep","031","032"]];
   for(const [view,method,action,prevIndex,nextIndex] of histories11){
     const ids=[view+':'+prevIndex,view+':'+nextIndex];
-    assert.deepEqual([id9(view,action+'-prev'),id9(view,action+'-next')],ids,'Original control identities');
-    let original,config;
+    let original,config,uncertain=false;
     try{
+      assert.deepEqual([id9(view,action+'-prev'),id9(view,action+'-next')],ids,'Original control identities');
       original=await reportIpc(method+'.get',{accountId:store11});config=original;
       for(let i=0;i<22;i++){
         await reportIpc(method+'.set',{accountId:store11,expectedRevision:config.revision||null,policy:{...config.policy,enabled:!config.policy.enabled},confirmed:true});
@@ -2051,17 +2068,71 @@ try{
         const firstRows=await clickPage(prev,0);assert.deepEqual(firstRows,first.rows);assert.equal(await prev.isEnabled(),false);
         return {offsets:[0,20,0],firstRows:firstRows.length,secondRows:secondRows.length,exactScopedReadback:true,accountId:store11};
       });
-    }catch(error){record11B(ids,'isolated history fixture or identity','BLOCKED',error);}
+    }catch(error){uncertain=true;record11B(ids,'isolated history fixture or identity','BLOCKED',error);}
     finally{
-      if(original&&config)await reportIpc(method+'.set',{accountId:store11,expectedRevision:config.revision||null,policy:original.policy,confirmed:true});
+      // Never resend a write after an ambiguous response; this CI database is disposable.
+      if(original&&config&&!uncertain){
+        try{await reportIpc(method+'.set',{accountId:store11,expectedRevision:config.revision||null,policy:original.policy,confirmed:true});}
+        catch(error){record11B(ids,'restore isolated policy','FAIL',error);}
+      }
     }
   }
+  // Additional conditional controls: local synthetic records only, no external service calls.
+  await case11B([id9('buyBox','buy-box-history-prev'),id9('buyBox','buy-box-history-next')],'local Buy Box history changes and restores exact page',async()=>{
+    const accountId=store11,otherBefore=await reportIpc('growth.buyBox.get',{accountId:other10});
+    let cfg=await reportIpc('growth.buyBox.get',{accountId});const baseline=cfg.policy;
+    await reportIpc('growth.buyBox.set',{accountId,expectedRevision:cfg.revision,policy:{...baseline,enabled:true},confirmed:true});
+    cfg=await reportIpc('growth.buyBox.get',{accountId});
+    for(let i=0;i<22;i++){
+      const observation={listingId:'b11-listing-06-00',scope:'Fixture CI lote onze',method:'Observação fictícia isolada',capturedAt:new Date(Date.now()-(i+1)*60000).toISOString(),reference:'Registro sintético '+i,winnerId:null,own:{priceCents:10000+i*100,shippingCents:500,stock:'AVAILABLE',deliveryDays:2},winner:null,featuredConfirmed:true,sameContextConfirmed:true};
+      const saved=await reportIpc('growth.buyBox.record',{accountId,expectedRevision:cfg.revision,observation,confirmed:true});
+      cfg=await reportIpc('growth.buyBox.get',{accountId});assert.equal(cfg.revision,saved.revision);
+    }
+    assert.equal(cfg.records.length,22);assert.deepEqual(await reportIpc('growth.buyBox.get',{accountId:other10}),otherBefore);
+    await openModule('buyBox');const prev=page.locator('[data-act=buy-box-history-prev]'),next=page.locator('[data-act=buy-box-history-next]');
+    const historyCard=prev.locator('xpath=ancestor::section[1]');
+    const readIds=()=>historyCard.locator('tbody [data-act=buy-box-revoke]').evaluateAll(nodes=>nodes.map(n=>n.dataset.id));
+    const expected=[...cfg.records].sort((a,b)=>b.observation.capturedAt.localeCompare(a.observation.capturedAt)).map(x=>x.id);
+    assert.deepEqual(await readIds(),expected.slice(0,20));assert.equal(await prev.isEnabled(),false);assert.equal(await next.isEnabled(),true);
+    await next.click();await page.locator('#view[data-render-view=buyBox][data-render-state=ready]').waitFor();
+    assert.deepEqual(await readIds(),expected.slice(20));assert.equal(await next.isEnabled(),false);
+    await prev.click();await page.locator('#view[data-render-view=buyBox][data-render-state=ready]').waitFor();
+    assert.deepEqual(await readIds(),expected.slice(0,20));assert.equal(await prev.isEnabled(),false);
+    await reportIpc('growth.buyBox.set',{accountId,expectedRevision:cfg.revision,policy:baseline,confirmed:true});
+    return {firstPage:20,secondPage:2,exactIds:true,restoredFirstPage:true,otherStoreUnchanged:true,remoteWrite:false};
+  });
+  await case11B(['finance:003'],'historical Shopee CPF surcharge changes calculated fee by exactly R$3',async()=>{
+    await openModule('finance');const form=page.locator('#lord-profit-form'),cpf=form.locator('[name=shopeeCpf]');
+    await form.locator('[name=platform]').selectOption('shopee');await form.locator('[name=mode]').selectOption('v15');
+    assert.equal(await cpf.isEnabled(),true);await cpf.setChecked(false);
+    const button=form.locator('[type=submit]'),fee=form.locator('[data-profit-results] tr').filter({has:page.getByText('Tarifas da plataforma e extras',{exact:true})});
+    const cents=async()=>{await fee.waitFor({state:'visible'});const value=await fee.locator('td').last().innerText();return Math.round(Number(value.replace(/[^\d,.]/g,'').replace(/\./g,'').replace(',','.'))*100);};
+    await button.click();const before=await cents();assert.ok(Number.isFinite(before));
+    await cpf.setChecked(true);await button.click();const after=await cents();assert.equal(after-before,300);
+    await form.locator('[name=mode]').selectOption('manual');assert.equal(await cpf.isEnabled(),false);
+    return {beforeCents:before,afterCents:after,deltaCents:300,disabledInManual:true,historicalSimulation:true};
+  });
+  await case11B([id9('agents','autonomous-reset')],'saved synthetic profile resets to default with isolated scope',async()=>{
+    const before=await reportIpc('autonomous.status',{accountId:store11}),other=await reportIpc('autonomous.status',{accountId:other10});
+    assert.equal(before.profile.revision,null);
+    await openModule('agents');await fill10({'autonomous-name':'Jarvis CI 11','autonomous-tone':'DETAILED','autonomous-focus':'STOCK'});
+    const r=await invoke10('autonomous-profile','autonomous.update',p=>p.action==='PROFILE');ok10(r);
+    await page.locator('#view[data-render-view=agents][data-render-state=ready]').waitFor();
+    const saved=await reportIpc('autonomous.status',{accountId:store11});
+    assert.deepEqual(saved.profile.preferences,{name:'Jarvis CI 11',tone:'DETAILED',focus:'STOCK'});assert.ok(saved.profile.revision);
+    const reset=page.locator('[data-act=autonomous-reset]');assert.equal(await reset.isEnabled(),true);
+    const [response]=await Promise.all([page.waitForResponse(res=>res.url().endsWith('/api/ipc')&&res.request().postDataJSON()?.method==='autonomous.update'&&res.request().postDataJSON()?.payload?.action==='RESET_PROFILE',{timeout:10000}),page.waitForEvent('dialog',{timeout:5000}).then(d=>d.accept()),reset.click()]);
+    assert.equal((await response.json()).ok,true);await page.locator('#view[data-render-view=agents][data-render-state=ready]').waitFor();
+    const after=await reportIpc('autonomous.status',{accountId:store11});assert.deepEqual(after.profile,before.profile);assert.equal(await reset.isEnabled(),false);
+    assert.deepEqual((await reportIpc('autonomous.status',{accountId:other10})).profile,other.profile);
+    return {revisionBefore:saved.profile.revision,revisionAfter:null,defaultsRestored:true,otherStoreUnchanged:true};
+  });
   // Separate new individual evidence for previously untested executive inputs and KPI readouts.
   const batch12Evidence=[];
   const case12=async(ids,scenario,fn)=>{
     try{batch12Evidence.push({controlIds:ids,kind:'BUSINESS_READ',scenario,result:'PASS',evidence:await fn()});}
     catch(error){batch12Evidence.push({controlIds:ids,kind:'BUSINESS_READ',scenario,result:'FAIL',reason:String(error).slice(0,1000)});}
-    writeReportEvidence(join(output,'batch12-control-evidence.json'),JSON.stringify({baselineCommit:'3260f0a4dfb06fc177dbe18344ff627939680956',baselineCi:49295465001,inventoryControls:1284,commercialStoreTested:false,physicalMicrophoneTested:false,scenarios:batch12Evidence},null,2));
+    writeReportEvidence(join(output,'batch12-control-evidence.json'),JSON.stringify({baselineCommit:'e1531d572c143a4bd8d895819746b252ccefb05b',baselineCi:49300113072,inventoryControls:1284,commercialStoreTested:false,physicalMicrophoneTested:false,scenarios:batch12Evidence},null,2));
   };
   await case12(['exec:007','exec:008','exec:010','exec:011'],'exact executive filter scope and rendered values',async()=>{
     await openModule('exec');
@@ -2090,9 +2161,9 @@ try{
   });
   await page.locator('[data-act=exec-reset]').click();await page.locator('#view[data-render-view=exec][data-render-state=ready]').waitFor();
   // Explicitly log remaining prerequisites, not simulated approvals.
-  const stillBlocked11=['buyBox:008','buyBox:009','connectors:009','connectors:011','connectors:013','connectors:015','connectors:017','connectors:021','connectors:023','productOperations:022','finance:003','agents:022','agents:036','agents:051','agents:053','agents:064','controlCenter:028'];
+  const stillBlocked11=['connectors:009','connectors:011','connectors:013','connectors:015','connectors:017','connectors:021','connectors:023','productOperations:022','agents:022','agents:051','agents:053','agents:064','controlCenter:028'];
   for(const id of stillBlocked11)record11B([id],'remaining dedicated prerequisite','BLOCKED','Dedicated safe fixture or authorized provider/device required; not exercised by this batch');
-  writeReportEvidence(join(output,'batch12-control-evidence.json'),JSON.stringify({baselineCommit:'3260f0a4dfb06fc177dbe18344ff627939680956',baselineCi:49295465001,inventoryControls:1284,commercialStoreTested:false,physicalMicrophoneTested:false,scenarios:batch12Evidence},null,2));
+  writeReportEvidence(join(output,'batch12-control-evidence.json'),JSON.stringify({baselineCommit:'e1531d572c143a4bd8d895819746b252ccefb05b',baselineCi:49300113072,inventoryControls:1284,commercialStoreTested:false,physicalMicrophoneTested:false,scenarios:batch12Evidence},null,2));
   console.log('BATCH12_CONTROL_EVIDENCE '+JSON.stringify({passed:batch12Evidence.filter(r=>r.result==='PASS').length,failed:batch12Evidence.filter(r=>r.result==='FAIL').length,uniqueControls:new Set(batch12Evidence.flatMap(r=>r.controlIds)).size,commercialStoreTested:false}));
   for(const [suffix,records] of [['a',batch11AEvidence],['b',batch11BEvidence]]){
     write11(suffix,records);
