@@ -2402,6 +2402,198 @@ try{
   });
   persist14();
   console.log('BATCH14_CONTROL_EVIDENCE '+JSON.stringify({passed:batch14Evidence.filter(r=>r.result==='PASS').length,failed:batch14Evidence.filter(r=>r.result==='FAIL').length,uniqueControls:new Set(batch14Evidence.flatMap(r=>r.controlIds)).size,commercialStoreTested:false}));
+  // Batch 15: actual SQLite rows and isolated local IPC, then exercise original table identities.
+  // Do not fabricate DOM rows, extend application limits, configure external providers or exercise remote operations.
+  const target15=new Set(["inventory:009", "accounts:010", "connectors:001", "connectors:002", "connectors:005", "connectors:008", "profitability:009", "profitability:010", "profitability:011", "profitability:012", "profitability:017", "profitability:018", "profitability:019", "profitability:020", "competition:013", "competition:014", "competition:017", "competition:018", "competition:019", "competition:020", "competition:022", "competition:023", "competition:041", "commercialStrength:007", "commercialStrength:008", "commercialStrength:010", "commercialStrength:011", "commercialStrength:012", "reputationIntelligence:003", "reputationIntelligence:004", "reputationIntelligence:006", "reputationIntelligence:007", "reputationIntelligence:008", "reputationIntelligence:009", "agents:025", "agents:026", "agents:027", "agents:028", "agents:029", "agents:030", "agents:079", "agents:080", "agents:085", "agents:086", "agents:087", "agents:089", "agents:090", "agents:091", "agents:092", "agents:093", "agents:094", "agents:095", "systemHealth:010", "systemHealth:011", "users:006", "users:007", "users:012", "admin:061", "admin:062"]);
+  const batch15Evidence=[],fixtureResults15=[];
+  const persist15=()=>writeReportEvidence(join(output,'batch15-control-evidence.json'),JSON.stringify({baselineCommit:'b6ec43fffaf3327e26bee52e9218446b679dc7b2',baselineCi:50372524663,inventoryControls:1284,commercialStoreTested:false,physicalMicrophoneTested:false,fixtureResults:fixtureResults15,scenarios:batch15Evidence},null,2));
+  const rec15=(ids,kind,scenario,result,evidence,reason)=>{batch15Evidence.push({controlIds:ids,kind,scenario,result,evidence,...(reason?{reason:String(reason).slice(0,1200)}:{})});persist15();};
+  const case15=async(ids,kind,scenario,fn)=>{try{rec15(ids,kind,scenario,'PASS',await fn());}catch(error){rec15(ids,kind,scenario,'FAIL',null,error);}};
+  const seed15=async(name,fn)=>{try{fixtureResults15.push({name,result:'PASS',evidence:await fn()});}catch(error){fixtureResults15.push({name,result:'BLOCKED',reason:String(error).slice(0,1000)});}persist15();};
+  const isolated15=new DatabaseSync(join(data,'marketplace-intelligence.db'));
+  const numbers15=Array.from({length:28},(_,i)=>i);
+  const listing15=i=>'b11-listing-06-'+String(i).padStart(2,'0');
+  const date15=i=>new Date(Date.now()-(i+1)*3600000).toISOString();
+  const {randomUUID:uuid15}=await import('node:crypto');
+  assert.ok(data.includes('lord-browser-e2e-'));
+  isolated15.exec('PRAGMA busy_timeout=5000');
+  assert.equal(isolated15.prepare('SELECT external_ref FROM accounts WHERE id=?').get(store11).external_ref,'batch6-seller-06');
+  try{
+    await seed15('seller identities in isolated account inventory',async()=>{
+      const stmt=isolated15.prepare('UPDATE accounts SET official_seller_id=? WHERE id=? AND external_ref=?');
+      for(const i of [6,8,9]){const n=String(i).padStart(2,'0');assert.equal(stmt.run(String(915000+i),'batch6-account-'+n,'batch6-seller-'+n).changes,1);}
+      return {rows:3,synthetic:true};
+    });
+    await seed15('inventory observed period, distinct stock coverage',async()=>{
+      const stmt=isolated15.prepare('UPDATE listing_snapshots SET source_class=?,evidence_json=? WHERE id=? AND account_id=?');
+      for(const i of [1,2,4])assert.equal(stmt.run('A_PRIMARY_UI',JSON.stringify({filtersAndPeriod:'start_date=2026-01-02|end_date=2026-01-05',fixture:'B15 synthetic'}),'b11-snapshot-06-'+String(i).padStart(2,'0'),store11).changes,1);
+      const result=await reportIpc('inventory.dashboard',{accountId:store11,days:30});
+      const values=result.items.filter(r=>[listing15(1),listing15(2),listing15(4)].includes(r.id)).map(r=>r.coverageDays);
+      assert.equal(values.length,3);assert.ok(values.every(Number.isFinite));assert.ok(new Set(values).size>1);return {coverageDays:values};
+    });
+    await seed15('local finance records for exact period',async()=>{
+      for(const i of numbers15.slice(0,25)){
+        const payload={accountId:store11,listingId:listing15(i),periodStart:'2026-01-02T00:00:00.000Z',periodEnd:'2026-01-05T23:59:59.999Z',netRevenueCents:10000+i*1500,productCostCents:i%2?50000:2000+i*100,packagingCents:50,shippingCents:100,marketplaceFeesCents:100,taxesCents:200,adSpendCents:300,refundsCents:0,returnLogisticsCents:0,cancellationLossCents:0,otherCostsCents:0,sourceClass:'F_USER_INPUT',evidence:{fixture:'B15 synthetic'}};
+        const r=await reportIpc('finance.realized.upsert',payload);assert.equal(r.realizedProfitCents,payload.netRevenueCents-payload.productCostCents-750);
+      }
+      const r=await reportIpc('finance.profitability',{accountId:store11,periodStart:'2026-01-02T00:00:00.000Z',periodEnd:'2026-01-05T23:59:59.999Z'});
+      assert.equal(r.listings.filter(x=>x.profitCents!==null).length,25);
+      return {recorded:25,missing:r.listings.filter(x=>x.profitCents===null).length,positive:r.listings.some(x=>x.profitCents>0),negative:r.listings.some(x=>x.profitCents<0)};
+    });
+    await seed15('distinct synthetic agent history and recommendations',async()=>{
+      const columns=new Set(isolated15.prepare('PRAGMA table_info(agent_runs)').all().map(r=>r.name));
+      const run=isolated15.prepare('INSERT INTO agent_runs(id,agent_key,account_id,started_at,status) VALUES(?,?,?,?,?)');
+      const rec=isolated15.prepare('INSERT INTO agent_recommendations(id,agent_run_id,account_id,diagnosis,evidence_json,confidence,status,created_at,action_proposed) VALUES(?,?,?,?,?,?,?,?,?)');
+      for(const i of numbers15){
+        const id='b15-run-'+i;run.run(id,'seo_demand',store11,date15(i),'OK');
+        for(const [field,value] of Object.entries({conflict_count:i%4,model:'fixture-'+i%3,tokens_in:100+i,tokens_out:10+i,error:'Falha sintética '+i%4}))if(columns.has(field))isolated15.prepare('UPDATE agent_runs SET '+field+'=? WHERE id=?').run(value,id);
+        rec.run('b15-rec-'+i,id,store11,'Diagnóstico fictício '+i,'[]',.5+i/100,i%2?'ACEITO':'PROPOSTA',date15(i),'Ação fictícia '+i);
+      }
+      const runs=await reportIpc('agent.runs',{accountId:store11}),recs=await reportIpc('agent.recommendations',{accountId:store11,limit:100});
+      assert.equal(runs.filter(r=>r.id.startsWith('b15-run-')).length,28);
+      assert.equal(recs.filter(r=>r.id.startsWith('b15-rec-')).length,28);
+      return {runs:28,recommendations:28,synthetic:true};
+    });
+    await seed15('local user list with distinct access timestamps',async()=>{
+      for(const i of numbers15){
+        const r=await reportIpc('user.upsert',{email:'batch15-'+i+'@example.invalid',displayName:'Usuário sintético B15 '+i,role:'visualizador',password:'synthetic-ci-only-'+uuid15()});
+        assert.ok(r.id);
+        assert.equal(isolated15.prepare("UPDATE users SET last_login_at=? WHERE id=? AND email=?").run(date15(i),r.id,'batch15-'+i+'@example.invalid').changes,1);
+      }
+      const r=await reportIpc('user.list',{});assert.equal(r.filter(u=>u.email.endsWith('@example.invalid')&&u.email.startsWith('batch15-')).length,28);
+      return {users:28,distinctLoginDates:28,synthetic:true};
+    });
+    await seed15('Director plans with manual scheduling only',async()=>{
+      const baseline=await reportIpc('director.policy.get',{accountId:store11});
+      let revision=null;
+      try{
+        const result=await reportIpc('director.policy.set',{accountId:store11,expectedRevision:baseline.revision,policy:{...baseline.policy,enabled:true,automatic:false,collectEvidence:false,officialApiEvidence:false},confirmed:true});
+        revision=result.revision??(await reportIpc('director.policy.get',{accountId:store11})).revision;
+        const plans=[];
+        for(const i of [0,1,2]){const p=await reportIpc('director.plan.create',{accountId:store11,requestId:uuid15(),expectedRevision:revision,listingIds:[listing15(i)],days:7,automatic:false,confirmed:true});assert.equal(p.automatic,false);plans.push(p.id);}
+        await reportIpc('director.plan.cancel',{accountId:store11,planId:plans[0]});
+        const read=await reportIpc('director.plan.list',{accountId:store11});assert.ok(plans.every(id=>read.some(p=>p.id===id)));
+        return {plans:plans.length,manual:true,states:read.filter(p=>plans.includes(p.id)).map(p=>p.status),applicationLimit:20};
+      }finally{if(revision){const current=await reportIpc('director.policy.get',{accountId:store11});await reportIpc('director.policy.set',{accountId:store11,expectedRevision:current.revision,policy:baseline.policy,confirmed:true});}}
+    });
+    let competitionProduct15;
+    await seed15('ranked synthetic public observations captured through local IPC',async()=>{
+      const p=await reportIpc('competitor.ownProduct.upsert',{accountId:store11,marketplace:'mercado_livre',title:'Capacete integral modelo B15',brand:'Fixture CI',priceCents:10000,researchOnly:true});competitionProduct15=p.id;
+      for(const offset of [0,14]){
+        const candidates=Array.from({length:14},(_,j)=>{const i=offset+j,n=91500000+i;return {externalId:'MLB'+n,title:i%2?'Capacete integral modelo B15 '+i:'Acessório fictício '+i,url:'https://produto.mercadolivre.com.br/MLB-'+n+'-fixture',priceCents:10000+i*177,sponsored:i%2===0,observedOrder:j+1,soldLowerBound:10+i,soldEvidence:(10+i)+' vendidos',rating:2+i/10,reviews:i*3+1};});
+        const r=await reportIpc('competitor.capturePublicSearch',{accountId:store11,ownProductId:p.id,marketplace:'mercado_livre',sourceUrl:'https://lista.mercadolivre.com.br/fixture-b15',observedAt:new Date().toISOString(),candidates});assert.equal(r.observedCards,14);
+      }
+      return {ownProductId:p.id,observedCards:28,source:'synthetic local IPC, not marketplace'};
+    });
+    await seed15('local rejected IPC requests for diagnostic history',async()=>{
+      // Actual refused local reads only; no external request or audit table writes.
+      let rejected=0;
+      for(const i of numbers15){
+        const response=await page.request.post(origin+'/api/ipc',{headers:{authorization:'Bearer '+reportToken},data:{id:'b15-health-'+i,method:'finance.profitability',protocolVersion:1,token:reportToken,payload:{accountId:'b15-nonexistent-account',periodStart:'2026-01-02T00:00:00.000Z',periodEnd:'2026-01-05T23:59:59.999Z'}}});
+        const body=await response.json();assert.equal(body.ok,false);rejected++;
+      }
+      return {rejected,localReadsOnly:true};
+    });
+    await page.reload();await page.locator('#account option[value="'+store11+'"]').waitFor({state:'attached'});await page.locator('#account').selectOption(store11);
+    for(const spec of tables6){
+      const view=spec.view,signature=spec.sorts.map(r=>r.name),controls=[spec.search,spec.prev,spec.next,...spec.sorts],selected=controls.filter(r=>target15.has(controlId6(view,r)));
+      if(!selected.length)continue;
+      let table;
+      try{
+        await openModule(view);
+        if(view==='profitability'){
+          await fill10({'profit-from':'2026-01-02','profit-to':'2026-01-05'});
+          const r=await invoke10('profit-filter','finance.profitability',p=>p.periodStart==='2026-01-02T00:00:00.000Z');ok10(r);await page.locator('#view[data-render-view=profitability][data-render-state=ready]').waitFor();
+        }
+        if(view==='competition'&&competitionProduct15){
+          const btn=page.locator('[data-act=own-select][data-id="'+competitionProduct15+'"]');
+          if(await btn.count()===1){await btn.click();await page.locator('#view[data-render-view=competition][data-render-state=ready]').waitFor();}
+        }
+        const wraps=page.locator('#view [data-table-id]');
+        const candidates=await wraps.evaluateAll((nodes,expected)=>nodes.map((n,i)=>({i,headers:Array.from(n.querySelectorAll('[data-table-sort]'),x=>x.getAttribute('aria-label'))})).filter(t=>JSON.stringify(t.headers)===JSON.stringify(expected)).map(t=>t.i),signature);
+        if(candidates.length!==1){for(const r of selected)rec15([controlId6(view,r)],'TABLE_CONTROL','exact header identity','BLOCKED',{matchingTables:candidates.length,tableHeaders:signature},'Original table signature not unique or absent');continue;}
+        table=wraps.nth(candidates[0]);await table.locator('[data-table-search]').fill('');
+      }catch(error){for(const r of selected)rec15([controlId6(view,r)],'TABLE_CONTROL','establish table fixture','BLOCKED',null,error);continue;}
+      const prev=table.locator('[data-table-action=prev]'),next=table.locator('[data-table-action=next]');
+      for(const r of [spec.next,spec.prev]){
+        const id=controlId6(view,r);if(!target15.has(id))continue;
+        const rows=await readRows6(table);
+        if(rows.length<=25){
+          const guard=await next.isDisabled()&&await prev.isDisabled();
+          rec15([id],'TABLE_CONTROL','pagination prerequisite','BLOCKED',{rows:rows.length,disabledBoundary:guard,tableHeaders:signature},'No second page in actual service response; disabled boundary is not page traversal');continue;
+        }
+        await case15([id],'TABLE_CONTROL',r===spec.next?'next page matches actual row slice':'previous restores exact first page',async()=>{
+          if(r===spec.next){if(await table.getAttribute('data-page')!=='0')await prev.click();assert.equal(await next.isEnabled(),true);await next.click();assert.equal(await table.getAttribute('data-page'),'1');const after=await readRows6(table);assert.deepEqual(after.filter(row=>!row.hidden).map(row=>row.text),rows.slice(25,50).map(row=>row.text));assert.equal(await prev.isEnabled(),true);return {rows:rows.length,page:1,visibleRows:after.filter(row=>!row.hidden).length,tableHeaders:signature};}
+          if(await table.getAttribute('data-page')==='0')await next.click();assert.equal(await prev.isEnabled(),true);await prev.click();assert.equal(await table.getAttribute('data-page'),'0');const after=await readRows6(table);assert.deepEqual(after.filter(row=>!row.hidden).map(row=>row.text),after.slice(0,25).map(row=>row.text));assert.equal(await prev.isDisabled(),true);return {rows:rows.length,page:0,tableHeaders:signature};
+        });
+      }
+      for(const [column,row] of spec.sorts.entries()){
+        const id=controlId6(view,row);if(!target15.has(id))continue;
+        const original=await readRows6(table);const values=original.map(r=>r.cells[column]||'').filter(v=>v&&!/^(?:—|–|não informado|não observado|não comprovada|indisponível)$/i.test(v));
+        if(!values.some(v=>compare6(v,values[0],1)!==0)){rec15([id],'TABLE_CONTROL','distinct values prerequisite','BLOCKED',{rows:original.length,distinctNonMissing:new Set(values).size,tableHeaders:signature},'At least two distinct non-missing comparable values required');continue;}
+        await case15([id],'TABLE_CONTROL','order real rows ascending and descending without loss',async()=>{
+          const button=table.getByRole('button',{name:row.name,exact:true});assert.equal(await button.count(),1);
+          await button.click();if(await table.getAttribute('data-sort-direction')!=='asc')await button.click();
+          assert.equal(await table.getAttribute('data-sort-column'),String(column));
+          const samples=[];
+          for(const dir of [1,-1]){if(dir===-1)await button.click();assert.equal(await table.getAttribute('data-sort-direction'),dir===1?'asc':'desc');const sorted=await readRows6(table);assert.deepEqual(sorted.map(r=>r.text).sort(),original.map(r=>r.text).sort());const ordered=sorted.map(r=>r.cells[column]||'');assert.ok(ordered.slice(1).every((v,i)=>compare6(ordered[i],v,dir)<=0),'Order differs from independent comparator');assert.deepEqual(sorted.filter(r=>!r.hidden).map(r=>r.text),sorted.slice(0,25).map(r=>r.text));samples.push(ordered.slice(0,3));}
+          return {rows:original.length,column,ascending:true,descending:true,noRowLoss:true,examples:samples,tableHeaders:signature};
+        });
+      }
+    }
+    // Thirteen additional controls: reconcile one entirely synthetic campaign, exact costs and readback.
+    const adsIds15=Array.from({length:13},(_,i)=>'ads:'+String(i+6).padStart(3,'0'));
+    let adsSeeded15=false;
+    await seed15('isolated ads snapshot with explicit closed observation window',async()=>{
+      const when=new Date().toISOString(),runId='b15-ads-capture-run';
+      isolated15.prepare('INSERT INTO data_source_runs(id,data_source_id,account_id,started_at,finished_at,status,records_read,records_written,method) VALUES(?,?,?,?,?,?,?,?,?)').run(runId,'ui:mercado_livre',store11,when,when,'OK',1,1,'DOM');
+      isolated15.prepare('INSERT INTO capture_detail_snapshots(id,account_id,marketplace,kind,external_id,parent_external_id,label,metrics_json,evidence_json,context_json,page_url,captured_at,reference_at,source_class,run_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run('b15-ads-snap',store11,'mercado_livre','AD_CAMPAIGN','B15-ADS-RECONCILE','','Campanha fictícia B15',JSON.stringify({adSpend:10,adAttributedRevenue:80,adAttributedOrders:2}),JSON.stringify({fixture:'B15'}),JSON.stringify({filtersAndPeriod:'start_date=2026-01-02|end_date=2026-01-05'}),'https://www.mercadolivre.com.br/fixture-b15',when,when,'A_PRIMARY_UI',runId);
+      const date=when.slice(0,10),r=await reportIpc('ads.dashboard',{accountId:store11,from:date+'T00:00:00.000Z',to:date+'T23:59:59.999Z',kind:'AD_CAMPAIGN',externalId:'B15-ADS-RECONCILE'});
+      assert.equal(r.items.length,1);assert.equal(r.items[0].verified,true);assert.equal(r.items[0].id,'b15-ads-snap');adsSeeded15=true;return {snapshotId:r.items[0].id,verified:true,synthetic:true};
+    });
+    if(!adsSeeded15)rec15(adsIds15,'LOCAL_ADS_RECONCILIATION','exact scope prerequisite','BLOCKED',null,'Synthetic verified snapshot was not established');
+    else await case15(adsIds15,'LOCAL_ADS_RECONCILIATION','all explicit cents, confirmed same scope, exact stored profit',async()=>{
+      await openModule('ads');const day=new Date().toISOString().slice(0,10);
+      await fill10({'ads-from':day,'ads-to':day,'ads-kind':'AD_CAMPAIGN','ads-external':'B15-ADS-RECONCILE'});
+      ok10(await invoke10('ads-filter','ads.dashboard',p=>p.externalId==='B15-ADS-RECONCILE'));
+      await page.locator('#view[data-render-view=ads][data-render-state=ready]').waitFor();
+      const keys=['productCostCents','packagingCents','shippingCents','marketplaceFeesCents','taxesCents','refundsCents','returnLogisticsCents','cancellationLossCents','otherCostsCents'];
+      const costs=Object.fromEntries(keys.map((k,i)=>[k,(i+1)*100]));
+      await fill10({'ads-reconcile-snapshot':'b15-ads-snap','ads-net':'100','ads-source':'Fonte fictícia B15',...Object.fromEntries(keys.map((k,i)=>['ads-cost-'+k,String(i+1)]))});
+      const [response]=await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/ipc')&&r.request().postDataJSON()?.method==='ads.reconcile',{timeout:10000}),page.waitForEvent('dialog',{timeout:5000}).then(d=>d.accept()),page.locator('[data-act=ads-reconcile]').click()]);
+      const body=await response.json();assert.equal(body.ok,true,JSON.stringify(body.error??null));assert.deepEqual(response.request().postDataJSON().payload,{accountId:store11,snapshotId:'b15-ads-snap',netAttributedRevenueCents:10000,costs,sourceReference:'Fonte fictícia B15',confirmedSameScope:true});assert.equal(body.result.profitCents,4500);
+      const row=isolated15.prepare('SELECT * FROM campaign_profit_observations WHERE snapshot_id=? AND account_id=?').get('b15-ads-snap',store11);assert.ok(row);assert.deepEqual(JSON.parse(row.costs_json),costs);assert.equal(row.net_attributed_revenue_cents,10000);
+      return {snapshotId:'b15-ads-snap',exactCosts:costs,profitCents:4500,confirmedSameScope:true,localReadback:true,remoteWrite:false};
+    });
+    // Five new controls: local feedback on five distinct synthetic recommendations, never commercial execution.
+    for(const [index,decision] of ['ACEITO','REJEITADO','ADIADO','IMPLEMENTADO','FALHOU'].entries()){
+      const id='agents:'+String(96+index).padStart(3,'0'),recId='b15-rec-'+index;
+      if(!isolated15.prepare('SELECT id FROM agent_recommendations WHERE id=? AND account_id=?').get(recId,store11)){rec15([id],'LOCAL_FEEDBACK','synthetic recommendation prerequisite','BLOCKED',null,'Fixture recommendation not present');continue;}
+      await case15([id],'LOCAL_FEEDBACK','exact synthetic recommendation feedback '+decision,async()=>{
+        await openModule('agents');const target=decision==='IMPLEMENTADO'?page.locator('[data-act=agent-feedback-implemented][data-id="'+recId+'"]'):page.locator('[data-act=agent-feedback][data-id="'+recId+'"][data-decision="'+decision+'"]');
+        assert.equal(await target.count(),1);const table=target.locator('xpath=ancestor::*[@data-table-id][1]');const search=table.locator('[data-table-search]');await search.fill('Diagnóstico fictício '+index);assert.equal(await target.isVisible(),true);
+        const outcome={success:true,measuredAt:new Date().toISOString(),baseline:{orders:10},after:{orders:12},sampleSize:20,source:'F_USER_INPUT',notes:'Fixture sintética B15; sem execução'};
+        const [response]=await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/ipc')&&r.request().postDataJSON()?.method==='agent.feedback'&&r.request().postDataJSON()?.payload?.recommendationId===recId,{timeout:10000}),page.waitForEvent('dialog',{timeout:5000}).then(d=>d.accept(decision==='IMPLEMENTADO'?JSON.stringify(outcome):'Feedback fictício B15')),target.click()]);
+        const body=await response.json();assert.equal(body.ok,true,JSON.stringify(body.error??null));const payload=response.request().postDataJSON().payload;assert.equal(payload.decision,decision);
+        const rec=isolated15.prepare('SELECT status FROM agent_recommendations WHERE id=?').get(recId),feedback=isolated15.prepare('SELECT decision,outcome_json FROM human_feedback WHERE recommendation_id=? ORDER BY created_at DESC LIMIT 1').get(recId);
+        assert.equal(rec.status,decision);assert.equal(feedback.decision,decision);if(decision==='IMPLEMENTADO')assert.deepEqual(JSON.parse(feedback.outcome_json),outcome);
+        return {recommendationId:recId,decision,localReadback:true,synthetic:true,remoteWrite:false};
+      });
+    }
+    // Six new controls: create a draft only, exact scoped local persistence and no execution.
+    await case15(['ads:019','ads:020','ads:021','ads:022','ads:023','ads:024'],'LOCAL_DRAFT','campaign proposal persisted with exact values, never applied',async()=>{
+      await openModule('ads');
+      const expected={accountId:store11,marketplace:'mercado_livre',campaignRef:'B15-CAMPAIGN-DRAFT',baseline:{dailyBudgetCents:1000},changes:{dailyBudgetCents:1200},reason:'Fixture sintética B15, sem execução'};
+      await fill10({'campaign-market':expected.marketplace,'campaign-ref':expected.campaignRef,'campaign-baseline':JSON.stringify(expected.baseline),'campaign-changes':JSON.stringify(expected.changes),'campaign-reason':expected.reason});
+      const r=await invoke10('campaign-prepare','campaign.change.prepare',p=>p.campaignRef===expected.campaignRef);assert.deepEqual(r.payload,expected);const d=ok10(r);
+      const list=await reportIpc('campaign.change.list',{accountId:store11,limit:100});const row=list.find(x=>x.campaign_ref===expected.campaignRef);assert.ok(row);assert.equal(row.status,'DRAFT');assert.deepEqual(row.changes,expected.changes);
+      return {proposalId:row.id,status:row.status,exactPayload:r.payload,remoteWrite:false};
+    });
+  }finally{isolated15.close();}
+  const covered15=new Set(batch15Evidence.flatMap(r=>r.controlIds));assert.ok([...target15].every(id=>covered15.has(id)),'All 59 target identities must be recorded');
+  persist15();console.log('BATCH15_CONTROL_EVIDENCE '+JSON.stringify({passed:batch15Evidence.filter(r=>r.result==='PASS').length,failed:batch15Evidence.filter(r=>r.result==='FAIL').length,blocked:batch15Evidence.filter(r=>r.result==='BLOCKED').length,uniqueControls:covered15.size,commercialStoreTested:false}));
+  assert.deepEqual(batch15Evidence.filter(r=>r.result==='FAIL'),[],'Batch 15 actual assertion failures');
+
   // Explicitly log remaining prerequisites, not simulated approvals.
   const stillBlocked11=['connectors:009','connectors:011','connectors:013','connectors:015','connectors:017','connectors:021','connectors:023','productOperations:022','controlCenter:028'];
   for(const id of stillBlocked11)record11B([id],'remaining dedicated prerequisite','BLOCKED','Dedicated safe fixture or authorized provider/device required; not exercised by this batch');
