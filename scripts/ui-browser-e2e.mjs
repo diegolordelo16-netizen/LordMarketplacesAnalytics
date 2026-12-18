@@ -2295,6 +2295,113 @@ try{
   });
   persist13();
   console.log('BATCH13_CONTROL_EVIDENCE '+JSON.stringify({passed:batch13Evidence.filter(r=>r.result==='PASS').length,failed:batch13Evidence.filter(r=>r.result==='FAIL').length,uniqueControls:new Set(batch13Evidence.flatMap(r=>r.controlIds)).size,commercialStoreTested:false}));
+  // Batch 14: individually varied local finance simulator controls and exact scoped reads.
+  const batch14Evidence=[];
+  const persist14=()=>writeReportEvidence(join(output,'batch14-control-evidence.json'),JSON.stringify({baselineCommit:'5ec6db573e0d733245ee48c2b5803bbb75a77427',baselineCi:50367898255,correctiveParent:'1d14fdd8f9e1a46feced28b99c695e1a733eb403',inventoryControls:1284,commercialStoreTested:false,physicalMicrophoneTested:false,scenarios:batch14Evidence},null,2));
+  const case14=async(ids,kind,scenario,fn)=>{
+    try{batch14Evidence.push({controlIds:ids,kind,scenario,result:'PASS',evidence:await fn()});}
+    catch(error){batch14Evidence.push({controlIds:ids,kind,scenario,result:'FAIL',reason:String(error).slice(0,1000)});}
+    persist14();
+  };
+  const financeBase14={listPrice:'200',cost:'80',offer:'0',coupon:'0',shippingCost:'0',shippingReceived:'0',packaging:'2',tax:'5',commission:'10',fixedFee:'5',extraFee:'0',affiliate:'0',pix:'0',targetMargin:'15',units:'10',monthlyFixed:'100',adBudget:'50',roas:'4'};
+  const base14Form=async()=>{
+    await openModule('finance');
+    const form=page.locator('#lord-profit-form');
+    await form.locator('[name=platform]').selectOption('shopee');
+    await form.locator('[name=mode]').selectOption('manual');
+    for(const [key,value] of Object.entries(financeBase14))await form.locator('[name="'+key+'"]').fill(value);
+    return form;
+  };
+  const calculate14=async(form,label,expected)=>{
+    await form.getByRole('button',{name:'Simular Lord Profit',exact:true}).click();
+    const row=form.locator('[data-profit-results] tr').filter({has:page.getByText(label,{exact:true})});
+    assert.equal(await row.count(),1,'One exact metric: '+label);
+    const value=(await row.locator('td').last().innerText()).trim().replace(/\s/g,'');
+    assert.equal(value,expected.replace(/\s/g,''),label);
+    return value;
+  };
+  const contribution14='Contribuição por venda direta';
+  const variations14=[
+    ['finance:004','listPrice','220',contribution14,'R$100,00'],
+    ['finance:005','cost','90',contribution14,'R$73,00'],
+    ['finance:006','offer','10','Preço após oferta e cupom','R$180,00'],
+    ['finance:007','coupon','10','Preço após oferta e cupom','R$180,00'],
+    ['finance:008','shippingCost','7',contribution14,'R$76,00'],
+    ['finance:009','shippingReceived','10','Receita unitária, com frete recebido','R$210,00'],
+    ['finance:010','packaging','5',contribution14,'R$80,00'],
+    ['finance:011','tax','10','Imposto estimado','R$20,00'],
+    ['finance:012','commission','15','Tarifas da plataforma e extras','R$35,00'],
+    ['finance:013','fixedFee','8','Tarifas da plataforma e extras','R$28,00'],
+    ['finance:014','extraFee','3','Tarifas da plataforma e extras','R$31,00'],
+    ['finance:015','affiliate','5','Comissão do afiliado','R$10,00'],
+    ['finance:016','pix','5','Total para o cliente no Pix, com frete','R$190,00'],
+    ['finance:017','targetMargin','20','Preço final para margem alvo (direto)','R$133,85'],
+    ['finance:018','units','12','Resultado mensal antes de Ads','R$896,00'],
+    ['finance:019','monthlyFixed','120','Resultado mensal antes de Ads','R$710,00'],
+    ['finance:020','adBudget','60','Receita em Ads simulada','R$240,00'],
+    ['finance:021','roas','5','Receita em Ads simulada','R$250,00']
+  ];
+  for(const [id,field,value,label,expected] of variations14)await case14([id],'LOCAL_NUMERIC_SIMULATION','independent input perturbation '+field,async()=>{
+    const form=await base14Form();
+    await calculate14(form,contribution14,'R$83,00');
+    await form.locator('[name="'+field+'"]').fill(value);
+    const observed=await calculate14(form,label,expected);
+    return {field,baseline:financeBase14[field],changed:value,metric:label,expected,observed,remoteWrite:false};
+  });
+  await case14(['finance:001'],'LOCAL_NUMERIC_SIMULATION','manual vs historical rates, independent expected fees',async()=>{
+    const form=await base14Form();await calculate14(form,'Tarifas da plataforma e extras','R$25,00');
+    await form.locator('[name=mode]').selectOption('v15');
+    assert.equal(await form.locator('[name=fixedFee]').isEnabled(),false);
+    const observed=await calculate14(form,'Tarifas da plataforma e extras','R$54,00');
+    return {manual:'R$25,00',historical:observed,manualFeeDisabled:true,historicalOnly:true};
+  });
+  await case14(['finance:000'],'LOCAL_NUMERIC_SIMULATION','historical channel switch affects rate band',async()=>{
+    const form=await base14Form();await form.locator('[name=mode]').selectOption('v15');
+    await calculate14(form,'Tarifas da plataforma e extras','R$54,00');
+    await form.locator('[name=platform]').selectOption('tiktok');
+    const observed=await calculate14(form,'Tarifas da plataforma e extras','R$18,00');
+    return {from:'shopee',to:'tiktok',expected:'R$18,00',observed,historicalOnly:true};
+  });
+  await case14(['finance:002'],'LOCAL_CSV_EXPORT','SKU included in current scenario CSV',async()=>{
+    const form=await base14Form();await form.locator('[name=sku]').fill('SKU-L14-TESTE');
+    await calculate14(form,contribution14,'R$83,00');
+    const [dl]=await Promise.all([page.waitForEvent('download'),form.getByRole('button',{name:'Exportar CSV',exact:true}).click()]);
+    assert.ok(readFileSync(await dl.path(),'utf8').includes('"SKU";"SKU-L14-TESTE"'));
+    return {sku:'SKU-L14-TESTE',csvExact:true,remoteWrite:false};
+  });
+  await case14(['profitability:000','profitability:001','profitability:002'],'EXACT_SCOPED_READ','exact UTC period and synthetic account passed to profitability read',async()=>{
+    await openModule('profitability');
+    await fill10({'profit-from':'2026-01-02','profit-to':'2026-01-05'});
+    const expected={accountId:store11,periodStart:'2026-01-02T00:00:00.000Z',periodEnd:'2026-01-05T23:59:59.999Z'};
+    const r=await invoke10('profit-filter','finance.profitability',p=>p.periodStart===expected.periodStart&&p.periodEnd===expected.periodEnd);
+    assert.deepEqual(r.payload,expected);ok10(r);
+    await page.locator('#view[data-render-view=profitability][data-render-state=ready]').waitFor();
+    assert.equal(await page.locator('#profit-from').inputValue(),'2026-01-02');
+    assert.equal(await page.locator('#profit-to').inputValue(),'2026-01-05');
+    return {exactPayload:r.payload,persistedInView:true,readOnly:true};
+  });
+  await case14(['ads:000','ads:001','ads:002','ads:003','ads:004'],'EXACT_SCOPED_READ','exact dates, type, identifier and account, explicit empty result',async()=>{
+    await openModule('ads');
+    await fill10({'ads-from':'2026-01-02','ads-to':'2026-01-05','ads-kind':'AD_CAMPAIGN','ads-external':'L14-NONEXISTENT-CAMPAIGN'});
+    const expected={accountId:store11,from:'2026-01-02T00:00:00.000Z',to:'2026-01-05T23:59:59.999Z',kind:'AD_CAMPAIGN',externalId:'L14-NONEXISTENT-CAMPAIGN'};
+    const r=await invoke10('ads-filter','ads.dashboard',p=>p.externalId===expected.externalId);
+    assert.deepEqual(r.payload,expected);const result=ok10(r);assert.deepEqual(result.items,[]);
+    await page.locator('#view[data-render-view=ads][data-render-state=ready]').waitFor();
+    assert.equal(await page.locator('#ads-kind').inputValue(),'AD_CAMPAIGN');assert.equal(await page.locator('#ads-external').inputValue(),expected.externalId);
+    return {exactPayload:r.payload,rows:0,readOnly:true,explicitEmptyResult:true};
+  });
+  await case14(['voc:000','voc:001','voc:002','voc:003'],'LOCAL_PERSISTENCE','synthetic customer voice only, exact scoped local record',async()=>{
+    await openModule('voc');
+    const message='Fixture sintética L14 avaliação de embalagem';
+    await fill10({'voc-type':'REVIEW','voc-rating':'4','voc-text':message});
+    const r=await invoke10('voc-add','voc.ingest',p=>p.text===message);
+    assert.deepEqual(r.payload,{accountId:store11,listingId:null,kind:'REVIEW',rating:4,text:message});const result=ok10(r);
+    const records=await reportIpc('voc.items',{accountId:store11,limit:100});
+    const found=records.find(x=>x.id===result.id);assert.ok(found);assert.equal(found.text_redacted,message);assert.equal(found.kind,'REVIEW');assert.equal(found.rating,4);
+    return {id:result.id,accountId:store11,kind:'REVIEW',rating:4,exactReadback:true,synthetic:true,remoteWrite:false};
+  });
+  persist14();
+  console.log('BATCH14_CONTROL_EVIDENCE '+JSON.stringify({passed:batch14Evidence.filter(r=>r.result==='PASS').length,failed:batch14Evidence.filter(r=>r.result==='FAIL').length,uniqueControls:new Set(batch14Evidence.flatMap(r=>r.controlIds)).size,commercialStoreTested:false}));
   // Explicitly log remaining prerequisites, not simulated approvals.
   const stillBlocked11=['connectors:009','connectors:011','connectors:013','connectors:015','connectors:017','connectors:021','connectors:023','productOperations:022','controlCenter:028'];
   for(const id of stillBlocked11)record11B([id],'remaining dedicated prerequisite','BLOCKED','Dedicated safe fixture or authorized provider/device required; not exercised by this batch');
@@ -2308,6 +2415,7 @@ try{
 
   assert.deepEqual(batch12Evidence.filter(r=>r.result==='FAIL'),[],'Batch 12 actual assertion failures');
   assert.deepEqual(batch13Evidence.filter(r=>r.result==='FAIL'),[],'Batch 13 actual assertion failures');
+  assert.deepEqual(batch14Evidence.filter(r=>r.result==='FAIL'),[],'Batch 14 actual assertion failures');
   writeReportEvidence(join(output,'targeted-module-actions.json'),JSON.stringify(targetedActions,null,2));
   console.log('TARGETED_MODULE_ACTION_EVIDENCE '+JSON.stringify({passed:targetedActions.filter(a=>a.result==='PASS').length,review:targetedActions.filter(a=>a.result!=='PASS').length,commercialStoreTested:false}));
   activeModule=null;
