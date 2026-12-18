@@ -2145,23 +2145,150 @@ try{
     assert.ok(result.listings.every(row=>row.id==='b11-listing-06-00'));
     return {exactPayload:true,listingId:'b11-listing-06-00',skuId:'b11-sku-06-00',scopedRows:result.listings.length};
   });
+  // Add two completed UTC windows after earlier batches, preserving their fixtures.
+  // Both snapshots are synthetic and remain in the disposable SQLite database.
+  const drillFixture12=new DatabaseSync(join(data,'marketplace-intelligence.db'));
+  const current12={gmv:180,netRevenue:135,orders:12,visits:240,adSpend:20,adAttributedRevenue:100,returnsCount:3};
+  const previous12={gmv:120,netRevenue:90,orders:8,visits:200,adSpend:15,adAttributedRevenue:60,returnsCount:1};
+  try{
+    drillFixture12.exec('PRAGMA busy_timeout=5000');
+    const insert=drillFixture12.prepare('INSERT INTO listing_snapshots(id,listing_id,account_id,captured_at,reference_at,metrics_json,source_class,quality_score) VALUES(?,?,?,?,?,?,?,?)');
+    for(const [days,metrics] of [[2,current12],[9,previous12]]){
+      const at=new Date(Date.now()-days*86400000).toISOString();
+      insert.run('b12-closed-window-'+days,'b11-listing-06-00',store11,at,at,JSON.stringify(metrics),'F_USER_INPUT',0.55);
+    }
+  }finally{drillFixture12.close();}
+  const metric12=(v,key)=>({cvr:v.orders/v.visits*100,aov:v.gmv/v.orders,acos:v.adSpend/v.adAttributedRevenue*100,roas:v.adAttributedRevenue/v.adSpend,returnRate:v.returnsCount/v.orders*100}[key]??v[key]);
+  const format12=(value,key)=>['gmv','netRevenue','aov'].includes(key)?(Math.round(value*100)/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'}):value.toLocaleString('pt-BR',{minimumFractionDigits:['cvr','acos','returnRate'].includes(key)?1:key==='roas'?2:0,maximumFractionDigits:['cvr','acos','returnRate'].includes(key)?1:key==='roas'?2:0})+(['cvr','acos','returnRate'].includes(key)?'%':'');
   // Drilldown must render the selected indicator and preserve the account scope.
   const drill12=[['exec:014','gmv','Faturamento bruto'],['exec:015','netRevenue','Receita líquida'],['exec:016','orders','Pedidos'],['exec:017','cvr','Conversão'],['exec:062','visits','Visitas'],['exec:063','aov','Ticket médio'],['exec:067','acos','ACoS'],['exec:068','roas','ROAS'],['exec:069','returnRate','Taxa de devolução']];
   for(const [id,metric,label] of drill12)await case12([id],'actual scoped KPI drilldown '+metric,async()=>{
     const control=page.locator('#view [data-act=kpi-drilldown][data-metric="'+metric+'"]');assert.equal(await control.count(),1);
+    // The five secondary KPI buttons live in a collapsed native details element.
+    const disclosure=page.locator('details.exec-details');
+    if(await control.evaluate(el=>!!el.closest('details.exec-details'))&&!(await disclosure.evaluate(el=>el.open)))await disclosure.locator('summary').click();
+    assert.equal(await control.isVisible(),true);
     const [response]=await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/ipc')&&r.request().postDataJSON()?.method==='kpi.compare.detail',{timeout:10000}),control.click()]);
     const body=await response.json();assert.equal(body.ok,true);const payload=response.request().postDataJSON().payload;
     assert.equal(payload.accountId,store11);assert.equal(payload.groupBy,'listing');
+    assert.equal(payload.listingId,'b11-listing-06-00');assert.equal(payload.skuId,'b11-sku-06-00');assert.equal(payload.marketplace,'mercado_livre');
     const host=page.locator('#kpi-drilldown-out');await host.getByRole('heading',{name:'Detalhamento: '+label,exact:true}).waitFor();
     const expected=(body.result.rows||[]).filter(row=>row.current?.metrics?.[metric]!=null||row.previous?.metrics?.[metric]!=null).slice(0,100);
-    assert.equal(await host.locator('tbody tr').count(),expected.length);
-    if(expected.length===0)await host.getByText('Sem snapshots suficientes para detalhar este KPI.',{exact:true}).waitFor();
-    else assert.deepEqual(await host.locator('tbody tr td:first-child').allTextContents(),expected.map(row=>String(row.label||row.id)));
-    return {metric,accountId:store11,rows:expected.length,emptyState:expected.length===0,exactRenderedLabels:true};
+    assert.equal(expected.length,1);assert.equal(expected[0].id,'b11-listing-06-00');
+    assert.equal(expected[0].current.metrics[metric],metric12(current12,metric));assert.equal(expected[0].previous.metrics[metric],metric12(previous12,metric));
+    assert.equal(await host.locator('tbody tr').count(),1);
+    assert.deepEqual(await host.locator('tbody tr td:first-child').allTextContents(),expected.map(row=>String(row.label||row.id)));
+    const cells=await host.locator('tbody tr td').allTextContents();
+    assert.equal(cells[1],format12(metric12(current12,metric),metric));assert.equal(cells[2],format12(metric12(previous12,metric),metric));
+    // Synthetic observations must not be promoted to verified commercial deltas.
+    assert.equal(expected[0].verifiedDeltaPct?.[metric]??null,null);
+    return {metric,accountId:store11,listingId:payload.listingId,rows:1,emptyState:false,exactRenderedLabels:true,current:metric12(current12,metric),previous:metric12(previous12,metric),verifiedDelta:false};
   });
   await page.locator('[data-act=exec-reset]').click();await page.locator('#view[data-render-view=exec][data-render-state=ready]').waitFor();
+  // Dedicated safe conditional checks. Never forge a connected provider or submit a remote write.
+  const batch13Evidence=[];
+  const persist13=()=>writeReportEvidence(join(output,'batch13-control-evidence.json'),JSON.stringify({baselineCommit:'51c1af15e6d40f8bce84c60fc3a2619fa6ece5d1',baselineCi:49376570875,inventoryControls:1284,commercialStoreTested:false,physicalMicrophoneTested:false,scenarios:batch13Evidence},null,2));
+  const case13=async(ids,kind,scenario,fn)=>{
+    try{batch13Evidence.push({controlIds:ids,kind,scenario,result:'PASS',evidence:await fn()});}
+    catch(error){batch13Evidence.push({controlIds:ids,kind,scenario,result:'FAIL',reason:String(error).slice(0,1000)});}
+    persist13();
+  };
+  await openModule('connectors');
+  const registry13=await reportIpc('connector.registry',{});
+  const toggles13=page.locator('#view [data-act=connector-toggle]');
+  assert.equal(await toggles13.count(),registry13.length);
+  assert.deepEqual(await toggles13.evaluateAll(nodes=>nodes.map(n=>n.dataset.id)),registry13.map(x=>x.id));
+  for(const [index,id] of [[0,'connectors:009'],[1,'connectors:011'],[2,'connectors:013'],[3,'connectors:015'],[4,'connectors:017'],[6,'connectors:021'],[7,'connectors:023']]){
+    await case13([id],'SAFETY_GATE','unconfigured provider remains disabled; no state write',async()=>{
+      const connector=registry13[index],control=toggles13.nth(index);
+      assert.ok(connector.requires_credentials);assert.notEqual(connector.status,'CONECTADO');assert.equal(await control.isEnabled(),false);
+      const response=await page.request.post(origin+'/api/ipc',{headers:{authorization:'Bearer '+reportToken},data:{id:'batch13-guard-'+index,method:'connector.setEnabled',protocolVersion:1,token:reportToken,payload:{connectorId:connector.id,enabled:true}}});
+      const body=await response.json();assert.equal(body.ok,false);assert.match(JSON.stringify(body.error),/credenciais|conexão/i);
+      const after=(await reportIpc('connector.registry',{})).find(x=>x.id===connector.id);
+      assert.equal(after.enabled,connector.enabled);assert.equal(after.status,connector.status);assert.equal(after.requests_24h,connector.requests_24h);
+      return {connectorId:connector.id,disabled:true,serverRejected:true,unchanged:true,providerActivationTested:false};
+    });
+  }
+  await case13(['productOperations:022'],'SAFETY_GATE','variation API cannot execute without an approved proposal',async()=>{
+    await openModule('productOperations');assert.equal(await page.locator('[data-act=variation-api-create]').isEnabled(),false);
+    assert.deepEqual(await page.locator('#variation-api-proposal option').evaluateAll(nodes=>nodes.map(n=>n.value)),['']);
+    return {disabled:true,approvedProposalAbsent:true,remoteWrite:false,executionTested:false};
+  });
+  // The disabled scope input is intentionally not a selector: actual agent requests use the top account.
+  await case11B(['agents:064'],'fixed agent scope uses the selected synthetic account in a real local analysis',async()=>{
+    await openModule('agents');
+    const scope=page.locator('input[value="Loja selecionada no topo"]');
+    assert.equal(await scope.count(),1);assert.equal(await scope.isEnabled(),false);
+    await fill10({'ag-key':'inventory','ag-listing':'b11-listing-06-00','ag-days':'7'});
+    const r=await invoke10('agent-run','analysis.run',p=>p.accountId===store11);
+    ok10(r);assert.equal(r.payload.listingId,'b11-listing-06-00');assert.equal(r.payload.days,7);assert.deepEqual(r.payload.agents,['inventory']);
+    await page.locator('#agent-out pre').waitFor();
+    return {readOnlyScope:true,actualAccount:r.payload.accountId,listingId:r.payload.listingId,days:r.payload.days,localAnalysis:true};
+  });
+  // Authorize a synthetic local schedule only in the disposable database. No official API.
+  // The browser-read checkbox permits future collection; it is not evidence of actual collection.
+  let preparedPolicy13=null,baselinePolicy13=null;
+  await case11B(['agents:022'],'automatic local Director plan is created and read back',async()=>{
+    baselinePolicy13=await reportIpc('director.policy.get',{accountId:store11});
+    await openModule('agents');
+    await page.locator('#director-enabled').check();await page.locator('#director-automatic').check();
+    await page.locator('#director-collect').check();await page.locator('#director-official-api').uncheck();
+    await page.locator('[data-director-goal=PROFIT]').check();await page.locator('#director-max').fill('1');
+    const policyResponse=await invoke10('director-save','director.policy.set',p=>p.accountId===store11);
+    ok10(policyResponse);
+    await page.locator('#view[data-render-view=agents][data-render-state=ready]').waitFor();
+    const actual=await reportIpc('director.policy.get',{accountId:store11});assert.ok(actual.revision);
+    assert.equal(actual.policy.automatic,true);assert.equal(actual.policy.collectEvidence,true);assert.equal(actual.policy.officialApiEvidence,false);
+    await fill10({'director-listings':'b11-listing-06-00','director-days':'7'});
+    const automatic=page.locator('#director-plan-automatic');assert.equal(await automatic.isEnabled(),true);await automatic.check();
+    const response=await invoke10('director-create','director.plan.create',p=>p.accountId===store11);
+    const plan=ok10(response);assert.equal(plan.automatic,true);assert.equal(response.payload.automatic,true);
+    assert.deepEqual(response.payload.listingIds,['b11-listing-06-00']);assert.equal(response.payload.expectedRevision,actual.revision);
+    const readback=await reportIpc('director.plan.get',{accountId:store11,planId:plan.id});assert.equal(readback.id,plan.id);assert.equal(readback.automatic,true);
+    preparedPolicy13=actual;
+    return {planId:plan.id,automatic:true,policyRevision:actual.revision,accountId:store11,exactReadback:true,officialApi:false};
+  });
+  if(preparedPolicy13){
+    await case11B(['agents:051','agents:053'],'Jarvis creates and persists explicit browser-read permission for an isolated mission',async()=>{
+      await openModule('agents');
+      const permission=page.locator('#autonomous-browser-read'),create=page.locator('[data-act=autonomous-create]');
+      assert.equal(await permission.isEnabled(),true);assert.equal(await create.isEnabled(),true);
+      await fill10({'autonomous-title':'Missão fictícia CI 13','autonomous-listings':'b11-listing-06-00','autonomous-days':'7','autonomous-cadence':'1440'});
+      await permission.check();
+      const [response]=await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/ipc')&&r.request().postDataJSON()?.method==='autonomous.update'&&r.request().postDataJSON()?.payload?.action==='CREATE',{timeout:10000}),page.waitForEvent('dialog',{timeout:5000}).then(d=>d.accept()),create.click({timeout:5000})]);
+      const body=await response.json();assert.equal(body.ok,true,JSON.stringify(body.error??null));
+      const request=response.request().postDataJSON().payload;assert.equal(request.accountId,store11);
+      assert.equal(request.mission.browserRead,true);assert.equal(request.mission.expectedRevision,preparedPolicy13.revision);
+      const status=await reportIpc('autonomous.status',{accountId:store11});
+      const mission=status.missions.find(x=>x.id===request.mission.missionId);
+      assert.ok(mission);assert.equal(mission.title,'Missão fictícia CI 13');assert.equal(mission.browserRead,true);
+      // Only after acknowledged creation and exact read-back: stop the isolated test mission.
+      await reportIpc('autonomous.update',{accountId:store11,action:'STOP',missionId:mission.id,confirmed:true});
+      const stopped=(await reportIpc('autonomous.status',{accountId:store11})).missions.find(x=>x.id===mission.id);
+      assert.equal(stopped.enabled,false);
+      await reportIpc('director.policy.set',{accountId:store11,expectedRevision:preparedPolicy13.revision,policy:baselinePolicy13.policy,confirmed:true});
+      return {missionId:mission.id,accountId:store11,browserRead:true,exactReadback:true,isolatedMissionStopped:true,policyRestored:true,commercialCollectionTested:false};
+    });
+  }else{
+    record11B(['agents:051','agents:053'],'dedicated local mission prerequisite','BLOCKED','Automatic Director plan/policy not acknowledged; no mission was submitted');
+  }
+  // Independently exercise 42 remaining in-view navigation controls by actual click.
+  const nav13=[["exec:000","exec","browserSync","^Abrir coletas\\s*→$"],["exec:003","exec","finance","Financeiro\\s*Margem"],["exec:004","exec","inventory","Estoque\\s*Disponibilidade"],["exec:005","exec","ads","Publicidade\\s*Campanhas"],["exec:006","exec","agents","IA operacional"],["exec:019","exec","systemHealth","Saúde do sistema"],["exec:020","exec","browserSync","^Extensão"],["exec:021","exec","agents","Chamadas Gemini"],["exec:022","exec","agents","Execuções de IA"],["exec:023","exec","agents","Recomendações"],["exec:024","exec","tasks","Tarefas em execução"],["exec:025","exec","browserSync","Rotas aprendidas"],["exec:026","exec","agents","^Revisar recomendações$"],["exec:027","exec","growthOpportunities","^Análise de crescimento$"],["exec:044","exec","controlCenter","^Lord Control Center$"],["exec:045","exec","admin","^Administração$"],["exec:046","exec","agents","^Agentes de IA$"],["exec:055","exec","browserSync","^Abrir coletas$"],["exec:056","exec","regionalIntelligence","Inteligência regional.*(nesta loja|uma loja|indisponível)"],["exec:057","exec","compare","Comparativo.*Cruze lojas"],["exec:058","exec","finance","Financeiro.*Consulte registros"],["exec:059","exec","inventory","Estoque.*Acompanhe disponibilidade"],["exec:060","exec","ads","Publicidade.*Analise campanhas"],["exec:061","exec","connectors","Conectores.*Gerencie fontes"],["exec:065","exec","profitability","Lucro de contribuição"],["exec:066","exec","profitability","Margem de contribuição"],["exec:070","exec","inventory","Cobertura estimada de estoque"],["exec:071","exec","compare","^Abrir comparações detalhadas$"],["listings:000","listings","browserSync","^Abrir\\ Extensão\\ \\&\\ Coletas$"],["productOperations:012","productOperations","media","^Biblioteca\\ de\\ imagens$"],["profitability:003","profitability","finance","^Registrar\\ conciliação$"],["ads:005","ads","browserSync","^Abrir\\ coletas$"],["growthOpportunities:000","growthOpportunities","controlCenter","^Abrir\\ configurações$"],["revenueRadar:000","revenueRadar","controlCenter","^Abrir\\ configurações$"],["agents:054","agents","tasks","^Pausar,\\ retomar\\ ou\\ cancelar\\ na\\ fila$"],["agents:055","agents","browserSync","^Rotas\\ e\\ recuperação$"],["agents:057","agents","browserSync","^Coletas\\ e\\ memória\\ de\\ navegação$"],["agents:058","agents","controlCenter","^Configurar\\ limites$"],["agents:059","agents","admin","^APIs\\ e\\ limites$"],["agents:060","agents","observedLearning","^Aprendizado$"],["agents:061","agents","browserSync","^Navegação\\ e\\ recuperação$"],["agents:062","agents","tasks","^Fila\\ de\\ tarefas$"]];
+  for(const [id,source,destination,label] of nav13)await case13([id],'FUNCTIONAL_NAVIGATION','in-view navigation '+source+' -> '+destination,async()=>{
+    await openModule(source);
+    const control=page.locator('#view [data-act=nav][data-view="'+destination+'"]').filter({hasText:new RegExp(label,'i')});
+    assert.equal(await control.count(),1,'Unique semantic control '+id);
+    if(await control.evaluate(el=>!!el.closest('details:not([open])')))await control.locator('xpath=ancestor::details[1]/summary').click();
+    assert.equal(await control.isVisible(),true);assert.equal(await control.isEnabled(),true);
+    await control.click({timeout:5000});
+    await page.locator('#view[data-render-view="'+destination+'"][data-render-state=ready]').waitFor({timeout:15000});
+    assert.equal(await page.locator('#account').inputValue(),store11);
+    return {source,destination,clicked:true,ready:true,accountId:store11,navigationOnly:true};
+  });
+  persist13();
+  console.log('BATCH13_CONTROL_EVIDENCE '+JSON.stringify({passed:batch13Evidence.filter(r=>r.result==='PASS').length,failed:batch13Evidence.filter(r=>r.result==='FAIL').length,uniqueControls:new Set(batch13Evidence.flatMap(r=>r.controlIds)).size,commercialStoreTested:false}));
   // Explicitly log remaining prerequisites, not simulated approvals.
-  const stillBlocked11=['connectors:009','connectors:011','connectors:013','connectors:015','connectors:017','connectors:021','connectors:023','productOperations:022','agents:022','agents:051','agents:053','agents:064','controlCenter:028'];
+  const stillBlocked11=['connectors:009','connectors:011','connectors:013','connectors:015','connectors:017','connectors:021','connectors:023','productOperations:022','controlCenter:028'];
   for(const id of stillBlocked11)record11B([id],'remaining dedicated prerequisite','BLOCKED','Dedicated safe fixture or authorized provider/device required; not exercised by this batch');
   writeReportEvidence(join(output,'batch12-control-evidence.json'),JSON.stringify({baselineCommit:'e1531d572c143a4bd8d895819746b252ccefb05b',baselineCi:49300113072,inventoryControls:1284,commercialStoreTested:false,physicalMicrophoneTested:false,scenarios:batch12Evidence},null,2));
   console.log('BATCH12_CONTROL_EVIDENCE '+JSON.stringify({passed:batch12Evidence.filter(r=>r.result==='PASS').length,failed:batch12Evidence.filter(r=>r.result==='FAIL').length,uniqueControls:new Set(batch12Evidence.flatMap(r=>r.controlIds)).size,commercialStoreTested:false}));
@@ -2172,6 +2299,7 @@ try{
   }
 
   assert.deepEqual(batch12Evidence.filter(r=>r.result==='FAIL'),[],'Batch 12 actual assertion failures');
+  assert.deepEqual(batch13Evidence.filter(r=>r.result==='FAIL'),[],'Batch 13 actual assertion failures');
   writeReportEvidence(join(output,'targeted-module-actions.json'),JSON.stringify(targetedActions,null,2));
   console.log('TARGETED_MODULE_ACTION_EVIDENCE '+JSON.stringify({passed:targetedActions.filter(a=>a.result==='PASS').length,review:targetedActions.filter(a=>a.result!=='PASS').length,commercialStoreTested:false}));
   activeModule=null;
