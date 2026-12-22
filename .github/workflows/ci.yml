@@ -235,7 +235,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: ${{ !startsWith(github.head_ref, 'pilot/') && !startsWith(github.ref_name, 'pilot/') }}
         with:
-          name: MarketplaceIntelligence-validated-update
+          name: MarketplaceIntelligence-validated-update-attempt-${{ github.run_attempt }}
           path: update-payload/
           # The signed-off inventory includes dotfiles from the bundled OCR runtime.
           include-hidden-files: true
@@ -246,7 +246,7 @@ jobs:
         if: ${{ !startsWith(github.head_ref, 'pilot/') && !startsWith(github.ref_name, 'pilot/') }}
         continue-on-error: true
         with:
-          name: MarketplaceIntelligence-validated-update
+          name: MarketplaceIntelligence-validated-update-attempt-${{ github.run_attempt }}
           path: update-payload-roundtrip/
       - name: Allow artifact indexing and clean partial download
         if: ${{ steps.update_download_first.outcome == 'failure' }}
@@ -260,7 +260,7 @@ jobs:
         uses: actions/download-artifact@v4
         continue-on-error: true
         with:
-          name: MarketplaceIntelligence-validated-update
+          name: MarketplaceIntelligence-validated-update-attempt-${{ github.run_attempt }}
           path: update-payload-roundtrip/
       - name: Allow final artifact indexing and clean partial download
         if: ${{ steps.update_download_second.outcome == 'failure' }}
@@ -272,7 +272,7 @@ jobs:
         if: ${{ steps.update_download_second.outcome == 'failure' }}
         uses: actions/download-artifact@v4
         with:
-          name: MarketplaceIntelligence-validated-update
+          name: MarketplaceIntelligence-validated-update-attempt-${{ github.run_attempt }}
           path: update-payload-roundtrip/
       - name: Verify actual uploaded update artifact against original manifest
         if: ${{ !startsWith(github.head_ref, 'pilot/') && !startsWith(github.ref_name, 'pilot/') }}
