@@ -444,6 +444,14 @@ try{
     await view.waitFor({state:'attached'});
     await page.waitForFunction(k=>{const el=document.querySelector('#view');return el?.dataset.renderView===k&&['ready','error'].includes(el.dataset.renderState);},key);
     const status=await view.getAttribute('data-render-state');
+    // renderView marks exec ready before its independent pulse IPCs finish.
+    // Capture the original inventory only after the same synthetic recommendation
+    // and all seven pulse navigation controls have actually been rendered.
+    if(key==='exec'&&status==='ready'){
+      await view.locator('.lord-pulse-grid[aria-busy=false]').waitFor({timeout:15000});
+      await view.locator('.lord-opportunity').filter({hasText:'Oportunidade sintética CI'}).waitFor({timeout:15000});
+      assert.equal(await view.locator('.lord-pulse-grid .lord-pulse-item').count(),7);
+    }
     const variants=[];
     for(const [mode,width,height,theme] of [['desktop-light',1440,1000,'light'],['desktop-dark',1440,1000,'dark'],['mobile-light',390,844,'light']]){
       await page.setViewportSize({width,height});
