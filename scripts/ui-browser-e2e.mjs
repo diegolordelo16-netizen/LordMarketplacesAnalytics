@@ -2951,6 +2951,11 @@ try{
     const rec=rec18.prepare('INSERT INTO agent_recommendations(id,agent_run_id,account_id,diagnosis,evidence_json,confidence,status,created_at,action_proposed) VALUES(?,?,?,?,?,?,?,?,?)');
     for(let i=0;i<8;i++){const d=new Date(Date.now()-i*60000).toISOString();const id='b18-run-'+i;run.run(id,'seo_demand',account17,d,'OK');rec.run('b18-rec-'+i,id,account17,'B18 recomendação '+i,'[]',.25+i*.1,i%2?'ACEITO':'PROPOSTA',d,'Ação fictícia B18 '+i);}
   }finally{rec18.close();}
+  // B17 reactivates the fixture by IPC. Refresh the UI account list before reading B18 rows.
+  await page.reload();
+  await page.locator('#account option[value="'+account17+'"]').waitFor({state:'attached'});
+  await page.locator('#account').selectOption(account17);
+  assert.equal(await page.locator('#account').inputValue(),account17);
   const read18=()=>page.locator('.lord-opportunity h3').allTextContents();
   const open18=async()=>{await openModule('exec');await page.locator('.lord-pulse-grid[aria-busy=false]').waitFor({timeout:15000});await page.locator('.lord-opportunity h3').filter({hasText:'B18 recomendação'}).first().waitFor();};
   await case18(['exec:028'],'confidence and recency reorder distinct records',async()=>{
