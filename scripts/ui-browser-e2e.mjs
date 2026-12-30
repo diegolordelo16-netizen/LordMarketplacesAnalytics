@@ -2723,6 +2723,172 @@ try{
   persist16();console.log('BATCH16_CONTROL_EVIDENCE '+JSON.stringify({passed:batch16Evidence.filter(r=>r.result==='PASS').length,failed:batch16Evidence.filter(r=>r.result==='FAIL').length,uniqueControls:covered16.size,commercialStoreTested:false}));
   assert.deepEqual(batch16Evidence.filter(r=>r.result==='FAIL'),[],'Batch 16 actual assertion failures');
 
+  // Batch 17: isolated fresh account. No commercial network, publication, or remote execution.
+  const batch17Evidence=[];
+  const ids17=(view,a,b)=>Array.from({length:b-a+1},(_,i)=>view+':'+String(a+i).padStart(3,'0'));
+  const targets17=[...ids17('agents',1,16),'agents:021','agents:031',...ids17('agents',32,35),...ids17('agents',38,39),...ids17('agents',41,46),'agents:047','agents:049','agents:050','agents:052',...ids17('productOperations',0,7),'productOperations:009','productOperations:011',...ids17('productOperations',13,19),'accounts:014','users:014','users:015','controlCenter:054','controlCenter:058','controlCenter:059','controlCenter:060'];
+  const persist17=()=>writeReportEvidence(join(output,'batch17-control-evidence.json'),JSON.stringify({baselineCommit:'b9d032e4c5e5caa88a8628e82fdc064421321e1e',inventoryControls:1284,synthetic:true,commercialStoreTested:false,physicalMicrophoneTested:false,scenarios:batch17Evidence},null,2));
+  const case17=async(ids,scenario,fn)=>{try{batch17Evidence.push({controlIds:ids,scenario,result:'PASS',evidence:await fn()});}catch(error){batch17Evidence.push({controlIds:ids,scenario,result:'FAIL',reason:String(error).slice(0,1200)});}persist17();};
+  const click17=async(locator,method,confirm=false,match=()=>true)=>{
+    const pending=page.waitForResponse(r=>r.url().endsWith('/api/ipc')&&r.request().postDataJSON()?.method===method&&match(r.request().postDataJSON()?.payload),{timeout:10000});
+    const actions=[pending];
+    if(confirm)actions.push(page.waitForEvent('dialog',{timeout:5000}).then(d=>{assert.equal(d.type(),'confirm');return d.accept();}));
+    actions.push(locator.click({timeout:5000}));
+    const [response]=await Promise.all(actions);const body=await response.json();assert.equal(body.ok,true,JSON.stringify(body.error??null));assert.notEqual(body.result?.ok,false);
+    return {result:body.result,payload:response.request().postDataJSON().payload};
+  };
+  const btn17=action=>page.locator('[data-act="'+action+'"]');
+  const account17='batch17-isolated-local',listing17='batch17-synthetic-listing';
+  assert.ok(data.includes('lord-browser-e2e-'));
+  const initial17=await reportIpc('account.list',{});assert.ok(!initial17.some(a=>a.id===account17));
+  await reportIpc('account.upsert',{accountId:account17,marketplace:'mercado_livre',displayName:'Fixture B17 local',handle:'batch17-local-synthetic',confidence:1,verifiedByUser:true});
+  const seedDb17=new DatabaseSync(join(data,'marketplace-intelligence.db'));
+  try{
+    const now=new Date().toISOString();seedDb17.exec('PRAGMA busy_timeout=5000');
+    seedDb17.prepare('INSERT INTO listings(id,account_id,marketplace,external_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(listing17,account17,'mercado_livre','MLB17000001','Produto fictício B17','ACTIVE',now,now);
+    seedDb17.prepare('INSERT INTO listing_snapshots(id,listing_id,account_id,captured_at,reference_at,metrics_json,source_class,quality_score) VALUES(?,?,?,?,?,?,?,?)').run('b17-snapshot',listing17,account17,now,now,JSON.stringify({price:120,visits:150,orders:6,stockAvailable:11}),'A_PRIMARY_UI',.9);
+  }finally{seedDb17.close();}
+  await page.reload();await page.locator('#account option[value="'+account17+'"]').waitFor({state:'attached'});await page.locator('#account').selectOption(account17);
+  const accountScope17=()=>({accountId:account17});
+  // Test the exact goal-weight pairs on an account with no automatic jobs. No official API permitted.
+  let director17;
+  await case17(ids17('agents',1,16),'seven distinct objective weights and local automation/collection toggles persisted without jobs',async()=>{
+    await openModule('agents');
+    const before=await reportIpc('director.policy.get',accountScope17());assert.equal(before.policy.enabled,false);assert.equal((await reportIpc('director.plan.list',accountScope17())).length,0);
+    const objectives=['PROFIT','MARGIN','CONVERSION','STOCK','ACQUISITION','SEO','GROWTH'].map((goal,i)=>({goal,weight:11+i*7}));
+    for(const {goal,weight} of objectives){
+      await page.locator('[data-director-goal="'+goal+'"]').check();
+      await page.locator('[data-director-weight="'+goal+'"]').fill(String(weight));
+    }
+    await page.locator('#director-enabled').check();await page.locator('#director-automatic').check();await page.locator('#director-collect').check();await page.locator('#director-official-api').uncheck();
+    const expected={enabled:true,automatic:true,collectEvidence:true,officialApiEvidence:false,objectives,maxSpecialists:before.policy.maxSpecialists};
+    const r=await click17(btn17('director-save'),'director.policy.set',false,p=>p.accountId===account17);
+    assert.deepEqual(r.payload,{accountId:account17,expectedRevision:before.revision,policy:expected,confirmed:true});const read=await reportIpc('director.policy.get',accountScope17());assert.deepEqual(read.policy,expected);
+    assert.equal((await reportIpc('director.plan.list',accountScope17())).length,0);
+    // Disable scheduling/collection again BEFORE creating any plan.
+    let safe=await reportIpc('director.policy.set',{accountId:account17,expectedRevision:read.revision,policy:{...expected,automatic:false,collectEvidence:false},confirmed:true});
+    director17={before,safe};return {exactPolicy:read.policy,revision:read.revision,automaticAndCollectionDisabledBeforeCreatingPlan:true,officialApiEvidence:false,plansCreated:0};
+  });
+  if(director17){
+    try{
+      await case17(['agents:021','agents:031'],'manual local plan with different period and exact detail receipt',async()=>{
+        await openModule('agents');await fill10({'director-listings':listing17,'director-days':19});
+        await page.locator('#director-plan-automatic').uncheck();
+        const r=await click17(btn17('director-create'),'director.plan.create',false,p=>p.accountId===account17);
+        assert.equal(r.payload.days,19);assert.equal(r.payload.automatic,false);assert.deepEqual(r.payload.listingIds,[listing17]);assert.equal(r.result.days,19);assert.equal(r.result.automatic,false);
+        const planId=r.result.id;await openModule('agents');const detail=await click17(page.locator('[data-act=director-detail][data-id="'+planId+'"]'),'director.plan.get');
+        assert.equal(detail.result.id,planId);assert.equal(detail.result.days,19);assert.equal(detail.result.steps[0].listingId??detail.result.steps[0].listing_id,listing17);
+        await page.locator('#director-detail').getByText('Recibos e decisões completas',{exact:true}).waitFor();
+        return {planId,days:19,listingId:listing17,detailReadback:true,automatic:false,remoteWrite:false};
+      });
+    }finally{
+      const now=await reportIpc('director.policy.get',accountScope17());
+      await reportIpc('director.policy.set',{accountId:account17,expectedRevision:now.revision,policy:director17.before.policy,confirmed:true});
+      assert.deepEqual((await reportIpc('director.policy.get',accountScope17())).policy,director17.before.policy);
+    }
+  }else{batch17Evidence.push({controlIds:['agents:021','agents:031'],scenario:'manual plan prerequisite',result:'BLOCKED',reason:'Verified local policy was not established'});persist17();}
+  await case17(ids17('agents',32,35),'exact Jarvis preferences scoped and restored',async()=>{
+    await openModule('agents');const before=(await reportIpc('autonomous.status',accountScope17())).profile;
+    const preferences={name:'Jarvis Fixture B17',tone:'DETAILED',focus:'STOCK'};
+    let saved=false;try{
+      await fill10({'autonomous-name':preferences.name,'autonomous-tone':preferences.tone,'autonomous-focus':preferences.focus});
+      const r=await click17(btn17('autonomous-profile'),'autonomous.update',false,p=>p.action==='PROFILE');saved=true;assert.deepEqual(r.payload,{action:'PROFILE',accountId:account17,expectedRevision:before.revision,preferences,confirmed:true});
+      const read=(await reportIpc('autonomous.status',accountScope17())).profile;assert.deepEqual(read.preferences,preferences);assert.notEqual(read.revision,before.revision);
+      return {accountId:account17,exactPreferences:read.preferences,revision:read.revision,restored:true};
+    }finally{if(saved){const now=(await reportIpc('autonomous.status',accountScope17())).profile;await reportIpc('autonomous.update',{action:'PROFILE',accountId:account17,expectedRevision:now.revision,preferences:before.preferences,confirmed:true});assert.deepEqual((await reportIpc('autonomous.status',accountScope17())).profile.preferences,before.preferences);}}
+  });
+  await case17(ids17('agents',38,39),'typed local Jarvis command reads fresh scoped state without microphone',async()=>{
+    await openModule('agents');await fill10({'autonomous-command-text':'missões'});
+    const r=await click17(btn17('autonomous-command'),'autonomous.status',false,p=>p.accountId===account17);assert.deepEqual(r.payload,{accountId:account17});
+    await page.waitForFunction(()=>{const t=document.querySelector('#autonomous-brief-status')?.textContent??'';return t.trim().length>0&&!t.includes('Consultando estado atual');});
+    const reply=await page.locator('#autonomous-brief-status').innerText();assert.ok(/miss/i.test(reply));return {accountId:account17,typed:'missões',reply,physicalMicrophoneTested:false,remoteWrite:false};
+  });
+  await case17(ids17('agents',41,43),'explicit synthetic note persisted, scoped, then removed',async()=>{
+    await openModule('agents');const category='CONSTRAINT',body='Fixture B17: revisar dados locais sem executar ações.';
+    await fill10({'autonomous-note-category':category,'autonomous-note-body':body});
+    const r=await click17(btn17('autonomous-remember'),'autonomous.update',true,p=>p.action==='REMEMBER');assert.equal(r.payload.category,category);assert.equal(r.payload.body,body);assert.equal(r.payload.accountId,account17);
+    const read=(await reportIpc('autonomous.status',accountScope17())).context.find(n=>n.id===r.payload.noteId);assert.ok(read);assert.equal(read.category,category);assert.equal(read.body,body);
+    try{const other=await reportIpc('autonomous.status',{accountId:store11});assert.ok(!other.context.some(n=>n.id===read.id));return {noteId:read.id,category,exactReadback:true,otherAccountExcluded:true,removed:true};}
+    finally{await reportIpc('autonomous.update',{action:'FORGET',accountId:account17,noteId:read.id,expectedRevision:read.revision,confirmed:true});assert.ok(!(await reportIpc('autonomous.status',accountScope17())).context.some(n=>n.id===read.id));}
+  });
+  for(const [i,title] of ['Revisão diária da loja','Revisão de estoque','Revisão comercial semanal'].entries()){
+    await case17(['agents:'+String(44+i).padStart(3,'0')],'predefined inert skill fills exact title/window/cadence',async()=>{
+      await openModule('agents');const baseline=await reportIpc('autonomous.status',accountScope17());const skill=baseline.skills.find(k=>k.title===title);assert.ok(skill);
+      const button=page.getByRole('button',{name:title,exact:true});assert.equal(await button.count(),1);await button.click();
+      assert.equal(await page.locator('#autonomous-title').inputValue(),skill.title);assert.equal(Number(await page.locator('#autonomous-days').inputValue()),skill.days);assert.equal(Number(await page.locator('#autonomous-cadence').inputValue()),skill.cadenceMinutes);
+      return {title:skill.title,days:skill.days,cadenceMinutes:skill.cadenceMinutes,inert:true};
+    });
+  }
+  await case17(['agents:047','agents:049','agents:050','agents:052'],'save inert personal template, verify exact values and no mission created',async()=>{
+    await openModule('agents');const before=await reportIpc('autonomous.status',accountScope17());
+    const title='Fixture B17 revisão local',days=17,cadenceMinutes=720;
+    await fill10({'autonomous-title':title,'autonomous-days':days,'autonomous-cadence':cadenceMinutes});
+    const r=await click17(btn17('autonomous-save-skill'),'autonomous.update',true,p=>p.action==='SAVE_SKILL');
+    const read=(await reportIpc('autonomous.status',accountScope17()));const skill=read.customSkills.find(k=>k.id===r.payload.skillId);assert.ok(skill);
+    try{assert.equal(skill.title,title);assert.equal(skill.days,days);assert.equal(skill.cadenceMinutes,cadenceMinutes);assert.deepEqual(read.missions,before.missions);return {skillId:skill.id,title,days,cadenceMinutes,missionCreated:false,removed:true};}
+    finally{await reportIpc('autonomous.update',{action:'DELETE_SKILL',accountId:account17,skillId:skill.id,expectedRevision:skill.revision,confirmed:true});assert.ok(!(await reportIpc('autonomous.status',accountScope17())).customSkills.some(k=>k.id===skill.id));}
+  });
+  await case17(ids17('productOperations',0,5),'explicit assisted limits persisted locally and exact prior revision restored',async()=>{
+    await openModule('productOperations');const before=(await reportIpc('operation.limits.get',accountScope17())).limits;
+    const limits={maxCampaignDailyBudgetCents:22345,minVariationPriceCents:550,maxVariationPriceCents:34567,maxVariationStock:17,maxVariationPriceChangePct:8.5};
+    let revisionId;try{
+      await fill10(Object.fromEntries(Object.entries(limits).map(([k,v])=>['assisted-'+k,v])));
+      const r=await click17(btn17('assisted-limits-save'),'operation.limits.set',true,p=>p.accountId===account17);assert.deepEqual(r.payload,{accountId:account17,limits,confirmed:true});
+      const history=await reportIpc('operation.limits.history',accountScope17());const revision=history[0];revisionId=revision.id;assert.deepEqual(JSON.parse(revision.after_json),limits);
+      assert.deepEqual((await reportIpc('operation.limits.get',accountScope17())).limits,limits);return {exactLimits:limits,revisionId,restored:true,remoteWrite:false};
+    }finally{if(revisionId){await reportIpc('operation.limits.restore',{accountId:account17,revisionId,confirmed:true});assert.deepEqual((await reportIpc('operation.limits.get',accountScope17())).limits,before);}}
+  });
+  await case17(['productOperations:006','productOperations:007','productOperations:009','productOperations:011'],'duplicate proposal is only a local draft with exact scoped baseline',async()=>{
+    await openModule('productOperations');const reason='Fixture B17 exclusivamente rascunho local.';
+    await fill10({'product-listing':listing17,'product-kind':'DUPLICATE','product-reason':reason});
+    const r=await click17(btn17('product-prepare'),'listing.change.prepare',false,p=>p.accountId===account17);
+    assert.deepEqual(r.payload,{accountId:account17,listingId:listing17,kind:'DUPLICATE',reason});assert.equal(r.result.status,'DRAFT');assert.equal(r.result.published,false);
+    const row=(await reportIpc('listing.change.list',accountScope17())).find(x=>x.id===r.result.id);assert.ok(row);assert.equal(row.account_id,account17);assert.equal(row.listing_id,listing17);assert.equal(row.baseline_snapshot_id,'b17-snapshot');assert.equal(row.reason,reason);assert.equal(row.status,'DRAFT');
+    return {proposalId:row.id,listingId:listing17,baselineSnapshotId:row.baseline_snapshot_id,kind:row.kind,reason,status:row.status,published:false};
+  });
+  await case17(ids17('productOperations',13,19),'create and edit local variation draft, exact options/value readback, no marketplace call',async()=>{
+    await openModule('productOperations');const expected={accountId:account17,listingId:listing17,variationName:'Cor fictícia B17',options:[{name:'Azul'}],proposedPriceCents:12345,proposedStock:9};
+    await fill10({'variation-id':'','variation-listing':listing17,'variation-name':expected.variationName,'variation-options':JSON.stringify(expected.options),'variation-price':expected.proposedPriceCents,'variation-stock':expected.proposedStock});
+    const r=await click17(btn17('variation-save'),'offer.variation.prepare',false,p=>p.accountId===account17);assert.deepEqual(r.payload,expected);assert.equal(r.result.status,'DRAFT');assert.equal(r.result.published,false);
+    const id=r.result.id;await openModule('productOperations');
+    const edit={accountId:account17,id,variationName:'Cor fictícia editada B17',options:[{name:'Verde'}],proposedPriceCents:13456,proposedStock:12};
+    await fill10({'variation-id':id,'variation-name':edit.variationName,'variation-options':JSON.stringify(edit.options),'variation-price':edit.proposedPriceCents,'variation-stock':edit.proposedStock});
+    const r2=await click17(btn17('variation-save'),'offer.variation.update');assert.deepEqual(r2.payload,edit);assert.equal(r2.result.status,'DRAFT');assert.equal(r2.result.published,false);
+    const row=(await reportIpc('offer.variation.list',accountScope17())).find(x=>x.id===id);assert.ok(row);assert.equal(row.listing_id,listing17);assert.equal(row.status,'DRAFT');assert.equal(row.variation_name,edit.variationName);assert.deepEqual(row.options,edit.options);assert.equal(row.proposed_price_cents,edit.proposedPriceCents);assert.equal(row.proposed_stock,edit.proposedStock);
+    return {id,accountId:account17,listingId:listing17,exactEdit:edit,status:row.status,published:false};
+  });
+  await case17(['controlCenter:054','controlCenter:058','controlCenter:059','controlCenter:060'],'audit actor and UTC window filters, global versus exact account, observed rows only',async()=>{
+    await openModule('controlCenter');
+    const admin=(await reportIpc('user.list',{})).find(u=>u.role==='super_admin');assert.ok(admin);
+    const from=new Date(Date.now()-3600000).toISOString(),to=new Date(Date.now()+60000).toISOString();
+    await fill10({'control-audit-user':admin.id,'control-audit-from':from,'control-audit-to':to});
+    await page.locator('#control-audit-global').uncheck();
+    const button=page.locator('[data-act=control-audit]:not([data-export])');
+    const scoped=await click17(button,'control.audit.list');assert.equal(scoped.payload.accountId,account17);assert.equal(scoped.payload.userId,admin.id);assert.equal(scoped.payload.from,from);assert.equal(scoped.payload.to,to);
+    assert.ok(scoped.result.length>0);assert.ok(scoped.result.every(r=>r.account_id===account17&&r.at>=from&&r.at<=to));
+    await page.locator('#control-audit-global').check();const global=await click17(button,'control.audit.list');assert.ok(!Object.hasOwn(global.payload,'accountId'));assert.equal(global.payload.userId,admin.id);assert.ok(global.result.length>0);assert.ok(global.result.every(r=>r.at>=from&&r.at<=to));
+    return {userId:admin.id,from,to,scopedRows:scoped.result.length,globalRows:global.result.length,accountId:account17};
+  });
+  await case17(['users:014','users:015'],'edit selection and toggle only one synthetic viewer, then restore active state',async()=>{
+    await openModule('users');const user=(await reportIpc('user.list',{})).find(u=>u.email==='batch15-0@example.invalid');assert.ok(user);assert.equal(user.is_active,1);
+    const edit=page.locator('[data-act=user-edit][data-id="'+user.id+'"]'),toggle=page.locator('[data-act=user-toggle][data-id="'+user.id+'"]');
+    const table=edit.locator('xpath=ancestor::*[@data-table-id][1]');await table.locator('[data-table-search]').fill(user.email);await edit.click();
+    assert.equal(await page.locator('#us-id').inputValue(),user.id);assert.equal(await page.locator('#us-name').inputValue(),user.display_name);assert.equal(await page.locator('#us-email').inputValue(),user.email);assert.equal(await page.locator('#us-role').inputValue(),user.role);assert.equal(await page.locator('#us-password').inputValue(),'');
+    let changed=false;try{
+      const result=await click17(toggle,'user.setActive');changed=true;assert.deepEqual(result.payload,{userId:user.id,isActive:false});assert.equal((await reportIpc('user.list',{})).find(u=>u.id===user.id).is_active,0);
+      return {id:user.id,fieldsExact:true,disabledOnlySyntheticViewer:true,restored:true};
+    }finally{if(changed){await reportIpc('user.setActive',{userId:user.id,isActive:true});assert.equal((await reportIpc('user.list',{})).find(u=>u.id===user.id).is_active,1);}}
+  });
+  await case17(['accounts:014'],'deactivate isolated fixture account with no commercial session, restore from local IPC',async()=>{
+    await openModule('accounts');const before=(await reportIpc('account.list',{})).find(a=>a.id===account17);assert.ok(before);assert.equal(before.is_active,1);
+    const button=page.locator('[data-act=account-toggle][data-id="'+account17+'"]');const table=button.locator('xpath=ancestor::*[@data-table-id][1]');await table.locator('[data-table-search]').fill('Fixture B17 local');
+    let changed=false;try{
+      const r=await click17(button,'account.setActive');changed=true;assert.deepEqual(r.payload,{accountId:account17,isActive:false});assert.equal((await reportIpc('account.list',{})).find(a=>a.id===account17).is_active,0);return {accountId:account17,localOnly:true,restored:true};
+    }finally{if(changed){await reportIpc('account.setActive',{accountId:account17,isActive:true});assert.equal((await reportIpc('account.list',{})).find(a=>a.id===account17).is_active,1);}}
+  });
+  const covered17=new Set(batch17Evidence.flatMap(r=>r.controlIds));assert.equal(covered17.size,targets17.length);assert.ok(targets17.every(i=>covered17.has(i)));
+  persist17();console.log('BATCH17_CONTROL_EVIDENCE '+JSON.stringify({passed:batch17Evidence.filter(r=>r.result==='PASS').length,failed:batch17Evidence.filter(r=>r.result==='FAIL').length,blocked:batch17Evidence.filter(r=>r.result==='BLOCKED').length,uniqueControls:covered17.size,commercialStoreTested:false}));assert.deepEqual(batch17Evidence.filter(r=>r.result==='FAIL'),[],'Batch 17 actual assertion failures');
+
   // Explicitly log remaining prerequisites, not simulated approvals.
   const stillBlocked11=['connectors:009','connectors:011','connectors:013','connectors:015','connectors:017','connectors:021','connectors:023','productOperations:022','controlCenter:028'];
   for(const id of stillBlocked11)record11B([id],'remaining dedicated prerequisite','BLOCKED','Dedicated safe fixture or authorized provider/device required; not exercised by this batch');
