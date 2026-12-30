@@ -2889,6 +2889,91 @@ try{
   const covered17=new Set(batch17Evidence.flatMap(r=>r.controlIds));assert.equal(covered17.size,targets17.length);assert.ok(targets17.every(i=>covered17.has(i)));
   persist17();console.log('BATCH17_CONTROL_EVIDENCE '+JSON.stringify({passed:batch17Evidence.filter(r=>r.result==='PASS').length,failed:batch17Evidence.filter(r=>r.result==='FAIL').length,blocked:batch17Evidence.filter(r=>r.result==='BLOCKED').length,uniqueControls:covered17.size,commercialStoreTested:false}));assert.deepEqual(batch17Evidence.filter(r=>r.result==='FAIL'),[],'Batch 17 actual assertion failures');
 
+  // Batch 18: policies and executive filters, exclusively synthetic local data.
+  const batch18Evidence=[];
+  const targets18=[...ids17('admin',19,21),...ids17('admin',29,42),...ids17('exec',28,32)];
+  const persist18=()=>writeReportEvidence(join(output,'batch18-control-evidence.json'),JSON.stringify({baselineCommit:'900a94b740e092f4a137d86a17353a30e66835d6',inventoryControls:1284,synthetic:true,commercialStoreTested:false,physicalMicrophoneTested:false,scenarios:batch18Evidence},null,2));
+  const case18=async(ids,scenario,fn)=>{try{batch18Evidence.push({controlIds:ids,scenario,result:'PASS',evidence:await fn()});}catch(error){batch18Evidence.push({controlIds:ids,scenario,result:'FAIL',reason:String(error).slice(0,1200)});}persist18();};
+  const overview18=()=>reportIpc('ai.providers.overview',{});
+  const policyShape18=(value,keys)=>Object.fromEntries(keys.map(k=>[k,value[k]]));
+  const assertNoExternal18=async()=>{const info=await overview18();assert.equal(info.credentials.filter(c=>c.enabled).length,0,'No enabled external credential allowed in policy fixture');return info;};
+  await case18(ids17('admin',19,21),'routing preference and distinct sample limit saved and restored exactly',async()=>{
+    const before=(await assertNoExternal18()).policy;
+    const keys=['adaptive','minimumSamples'],old=policyShape18(before,keys);
+    const expected={adaptive:!old.adaptive,minimumSamples:old.minimumSamples===17?19:17};
+    try{
+      await openModule('admin');await page.locator('#ai-adaptive').setChecked(expected.adaptive);await fill10({'ai-min-samples':expected.minimumSamples});
+      const r=await click17(btn17('ai-routing-save'),'ai.providers.routing.set');
+      assert.deepEqual(r.payload,{...expected,confirmed:true});assert.deepEqual(policyShape18((await overview18()).policy,keys),expected);
+      return {exactPolicy:expected,restored:true,noEnabledExternalCredential:true};
+    }finally{await reportIpc('ai.providers.routing.set',{...old,confirmed:true});assert.deepEqual(policyShape18((await overview18()).policy,keys),old);}
+  });
+  await case18(ids17('admin',29,34),'adaptive policy persists distinct cost, recovery, quality and sample values',async()=>{
+    const keys=['costOptimization','recovery','qualityFloor','degradationPoints','minimumSamples'],old=policyShape18((await assertNoExternal18()).adaptiveOps,keys);
+    const expected={costOptimization:!old.costOptimization,recovery:!old.recovery,qualityFloor:old.qualityFloor===83?87:83,degradationPoints:old.degradationPoints===15?18:15,minimumSamples:old.minimumSamples===13?14:13};
+    try{
+      await openModule('admin');await page.locator('#ai-cost-opt').setChecked(expected.costOptimization);await page.locator('#ai-recovery').setChecked(expected.recovery);await fill10({'ai-quality-floor':expected.qualityFloor,'ai-degradation-points':expected.degradationPoints,'ai-ops-samples':expected.minimumSamples});
+      const r=await click17(btn17('ai-adaptive-save'),'ai.providers.adaptive.set');assert.deepEqual(r.payload,{policy:expected,confirmed:true});assert.deepEqual(policyShape18((await overview18()).adaptiveOps,keys),expected);
+      return {exactPolicy:expected,restored:true,noEnabledExternalCredential:true};
+    }finally{await reportIpc('ai.providers.adaptive.set',{policy:old,confirmed:true});assert.deepEqual(policyShape18((await overview18()).adaptiveOps,keys),old);}
+  });
+  await case18(ids17('admin',35,39),'weighted routing persists exact 100-point distribution',async()=>{
+    const keys=['enabled','quality','cost','speed'],old=policyShape18((await assertNoExternal18()).scoring,keys);
+    const expected={enabled:!old.enabled,quality:53,cost:29,speed:18};
+    try{
+      await openModule('admin');await page.locator('#ai-score-enabled').setChecked(expected.enabled);await fill10({'ai-score-quality':expected.quality,'ai-score-cost':expected.cost,'ai-score-speed':expected.speed});
+      const r=await click17(btn17('ai-score-save'),'ai.providers.scoring.set');assert.deepEqual(r.payload,{policy:expected,confirmed:true});assert.deepEqual(policyShape18((await overview18()).scoring,keys),expected);
+      return {exactPolicy:expected,total:100,restored:true,noEnabledExternalCredential:true};
+    }finally{await reportIpc('ai.providers.scoring.set',{policy:old,confirmed:true});assert.deepEqual(policyShape18((await overview18()).scoring,keys),old);}
+  });
+  await case18(['admin:040'],'enable monitor checkbox then cancel authorization; no policy write or external call',async()=>{
+    const before=(await assertNoExternal18()).monitor;assert.equal(before.enabled,false);
+    await openModule('admin');await page.locator('#ai-monitor-enabled').check();
+    assert.equal(await page.locator('#ai-monitor-enabled').isChecked(),true);
+    const dialog=page.waitForEvent('dialog',{timeout:5000}).then(d=>{assert.equal(d.type(),'confirm');return d.dismiss();});
+    await Promise.all([dialog,btn17('ai-monitor-save').click()]);assert.deepEqual((await overview18()).monitor,before);
+    await page.locator('#ai-monitor-enabled').uncheck();return {cancelled:true,policyUnchanged:true,monitorStillDisabled:true};
+  });
+  await case18(['admin:041','admin:042'],'change monitor interval while disabled and restore original interval',async()=>{
+    const old=(await assertNoExternal18()).monitor;assert.equal(old.enabled,false);const intervalMinutes=old.intervalMinutes===71?73:71;
+    try{
+      await openModule('admin');await page.locator('#ai-monitor-enabled').uncheck();await fill10({'ai-monitor-interval':intervalMinutes});
+      const r=await click17(btn17('ai-monitor-save'),'ai.providers.monitor.set',true);assert.deepEqual(r.payload,{enabled:false,intervalMinutes,confirmed:true});
+      const read=(await overview18()).monitor;assert.equal(read.enabled,false);assert.equal(read.intervalMinutes,intervalMinutes);
+      return {intervalMinutes,disabledThroughout:true,restored:true};
+    }finally{await reportIpc('ai.providers.monitor.set',{enabled:false,intervalMinutes:old.intervalMinutes,confirmed:true});const read=(await overview18()).monitor;assert.equal(read.enabled,false);assert.equal(read.intervalMinutes,old.intervalMinutes);}
+  });
+  // Distinct synthetic recommendation rows allow exact sort, filter and page-limit assertions.
+  const rec18=new DatabaseSync(join(data,'marketplace-intelligence.db'));
+  try{
+    rec18.exec('PRAGMA busy_timeout=5000');
+    const run=rec18.prepare('INSERT INTO agent_runs(id,agent_key,account_id,started_at,status) VALUES(?,?,?,?,?)');
+    const rec=rec18.prepare('INSERT INTO agent_recommendations(id,agent_run_id,account_id,diagnosis,evidence_json,confidence,status,created_at,action_proposed) VALUES(?,?,?,?,?,?,?,?,?)');
+    for(let i=0;i<8;i++){const d=new Date(Date.now()-i*60000).toISOString();const id='b18-run-'+i;run.run(id,'seo_demand',account17,d,'OK');rec.run('b18-rec-'+i,id,account17,'B18 recomendação '+i,'[]',.25+i*.1,i%2?'ACEITO':'PROPOSTA',d,'Ação fictícia B18 '+i);}
+  }finally{rec18.close();}
+  const read18=()=>page.locator('.lord-opportunity h3').allTextContents();
+  const open18=async()=>{await openModule('exec');await page.locator('.lord-pulse-grid[aria-busy=false]').waitFor({timeout:15000});await page.locator('.lord-opportunity h3').filter({hasText:'B18 recomendação'}).first().waitFor();};
+  await case18(['exec:028'],'confidence and recency reorder distinct records',async()=>{
+    await open18();await page.locator('[data-opp-query]').fill('B18 recomendação');await page.locator('[data-opp-limit]').selectOption('20');await page.locator('[data-opp-order]').selectOption('recent');assert.deepEqual(await read18(),Array.from({length:8},(_,i)=>'B18 recomendação '+i));
+    await page.locator('[data-opp-order]').selectOption('confidence');assert.deepEqual(await read18(),Array.from({length:8},(_,i)=>'B18 recomendação '+(7-i)));return {recentOrdered:true,confidenceOrdered:true,records:8};
+  });
+  await case18(['exec:029'],'state filter includes only matching recommendations',async()=>{
+    await open18();await page.locator('[data-opp-query]').fill('B18 recomendação');await page.locator('[data-opp-limit]').selectOption('20');
+    await page.locator('[data-opp-status]').selectOption('ACEITO');assert.deepEqual((await read18()).sort(),[1,3,5,7].map(i=>'B18 recomendação '+i));await page.locator('[data-opp-status]').selectOption('PROPOSTA');assert.deepEqual((await read18()).sort(),[0,2,4,6].map(i=>'B18 recomendação '+i));return {acceptedRows:4,proposedRows:4};
+  });
+  await case18(['exec:030'],'text search matches exact fixture then empty result',async()=>{
+    await open18();await page.locator('[data-opp-query]').fill('B18 recomendação 4');assert.deepEqual(await read18(),['B18 recomendação 4']);
+    await page.locator('[data-opp-query]').fill('B18 texto inexistente');assert.equal((await read18()).length,0);await page.getByText('Nenhuma recomendação registrada para este filtro.',{exact:true}).waitFor();return {exactRecord:true,emptyState:true};
+  });
+  await case18(['exec:031'],'minimum confidence filters exact distinct values',async()=>{
+    await open18();await page.locator('[data-opp-query]').fill('B18 recomendação');await page.locator('[data-opp-limit]').selectOption('20');await page.locator('[data-opp-confidence]').selectOption('.8');assert.deepEqual((await read18()).sort(),[6,7].map(i=>'B18 recomendação '+i));await page.locator('[data-opp-confidence]').selectOption('.5');assert.deepEqual((await read18()).sort(),[3,4,5,6,7].map(i=>'B18 recomendação '+i));return {threshold80Percent:2,threshold50Percent:5};
+  });
+  await case18(['exec:032'],'display limit switches between six and all eight synthetic rows',async()=>{
+    await open18();await page.locator('[data-opp-query]').fill('B18 recomendação');await page.locator('[data-opp-limit]').selectOption('6');assert.equal((await read18()).length,6);await page.locator('[data-opp-limit]').selectOption('20');assert.equal((await read18()).length,8);return {limit6:6,limit20:8};
+  });
+  const covered18=new Set(batch18Evidence.flatMap(r=>r.controlIds));assert.equal(covered18.size,targets18.length);assert.ok(targets18.every(i=>covered18.has(i)));
+  persist18();console.log('BATCH18_CONTROL_EVIDENCE '+JSON.stringify({passed:batch18Evidence.filter(r=>r.result==='PASS').length,failed:batch18Evidence.filter(r=>r.result==='FAIL').length,uniqueControls:covered18.size,commercialStoreTested:false}));assert.deepEqual(batch18Evidence.filter(r=>r.result==='FAIL'),[],'Batch 18 actual assertion failures');
+
   // Explicitly log remaining prerequisites, not simulated approvals.
   const stillBlocked11=['connectors:009','connectors:011','connectors:013','connectors:015','connectors:017','connectors:021','connectors:023','productOperations:022','controlCenter:028'];
   for(const id of stillBlocked11)record11B([id],'remaining dedicated prerequisite','BLOCKED','Dedicated safe fixture or authorized provider/device required; not exercised by this batch');
