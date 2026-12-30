@@ -340,3 +340,26 @@ jobs:
           name: Lord-Director-Qwen-pilot-measured-benchmark
           path: director-qwen-results.json
           if-no-files-found: warn
+
+      # Diagnostic on the validation branch only. The existing benchmark remains
+      # mandatory and is not replaced by this report or by any alternative trial.
+      - name: Qwen native crash controlled comparison (diagnostic only)
+        if: always() && github.ref_name == 'validation/5.0-integrated-commercial-installer-smoke' && env.LORD_QWEN_DATA_DIR != ''
+        shell: pwsh
+        timeout-minutes: 16
+        run: |
+          npx --no-install esbuild scripts/qwen-native-diagnostic.ts --bundle --platform=node --target=node22 --format=cjs --outfile=dist/local-agent/qwen-native-diagnostic.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/qwen-native-diagnostic.py
+          $diagnosticExit = $LASTEXITCODE
+          $events = @(Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000; StartTime=(Get-Date).AddMinutes(-40)} -ErrorAction SilentlyContinue | Where-Object { $_.Message -match 'llama-mtmd-cli' } | Select-Object TimeCreated, Id, ProviderName, Message)
+          ConvertTo-Json -InputObject $events -Depth 4 | Set-Content -Encoding utf8 qwen-native-diagnostic-windows-events.json
+          if ($diagnosticExit -ne 0) { exit $diagnosticExit }
+      - uses: actions/upload-artifact@v4
+        if: always() && github.ref_name == 'validation/5.0-integrated-commercial-installer-smoke'
+        with:
+          name: Lord-Qwen-native-diagnostic-attempt-${{ github.run_attempt }}
+          path: |
+            qwen-native-diagnostic-results.json
+            qwen-native-diagnostic-windows-events.json
+          if-no-files-found: warn
