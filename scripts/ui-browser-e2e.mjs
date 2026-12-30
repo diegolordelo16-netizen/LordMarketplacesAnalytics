@@ -2428,9 +2428,16 @@ try{
   assert.equal(isolated15.prepare('SELECT external_ref FROM accounts WHERE id=?').get(store11).external_ref,'batch6-seller-06');
   try{
     await seed15('seller identities in isolated account inventory',async()=>{
-      const stmt=isolated15.prepare('UPDATE accounts SET official_seller_id=? WHERE id=? AND external_ref=?');
-      for(const i of [6,8,9]){const n=String(i).padStart(2,'0');assert.equal(stmt.run(String(915000+i),'batch6-account-'+n,'batch6-seller-'+n).changes,1);}
-      return {rows:3,synthetic:true};
+      // Correct observed schema mismatch: seller identity is sourced from settings via the authorized local IPC.
+      const fixtures=[];
+      for(const i of [6,8,9]){
+        const accountId='mercado_livre:ui:batch16-synthetic-'+i,officialSellerId='915000'+i;
+        await reportIpc('account.upsert',{accountId,marketplace:'mercado_livre',displayName:'Fixture sintética B16 '+i,handle:'batch16-synthetic-'+i,confidence:.9,verifiedByUser:true});
+        await reportIpc('account.observeSellerId',{accountId,marketplace:'mercado_livre',officialSellerId,origin:'https://vendedores.mercadolivre.com.br'});
+        fixtures.push({accountId,officialSellerId});
+      }
+      const read=await reportIpc('account.list',{});assert.ok(fixtures.every(f=>read.some(r=>r.id===f.accountId&&r.official_seller_id===f.officialSellerId)));
+      return {rows:fixtures.length,synthetic:true,localIpcReadback:true};
     });
     await seed15('inventory observed period, distinct stock coverage',async()=>{
       const stmt=isolated15.prepare('UPDATE listing_snapshots SET source_class=?,evidence_json=? WHERE id=? AND account_id=?');
@@ -2475,11 +2482,11 @@ try{
       const baseline=await reportIpc('director.policy.get',{accountId:store11});
       let revision=null;
       try{
-        const result=await reportIpc('director.policy.set',{accountId:store11,expectedRevision:baseline.revision,policy:{...baseline.policy,enabled:true,automatic:false,collectEvidence:false,officialApiEvidence:false},confirmed:true});
+        const result=await reportIpc('director.policy.set',{accountId:store11,expectedRevision:baseline.revision,policy:{...baseline.policy,enabled:true,automatic:false,collectEvidence:false,officialApiEvidence:false,objectives:[{goal:'PROFIT',weight:1}]},confirmed:true});
         revision=result.revision??(await reportIpc('director.policy.get',{accountId:store11})).revision;
         const plans=[];
-        for(const i of [0,1,2]){const p=await reportIpc('director.plan.create',{accountId:store11,requestId:uuid15(),expectedRevision:revision,listingIds:[listing15(i)],days:7,automatic:false,confirmed:true});assert.equal(p.automatic,false);plans.push(p.id);}
-        await reportIpc('director.plan.cancel',{accountId:store11,planId:plans[0]});
+        for(const i of [0,1,2]){const p=await reportIpc('director.plan.create',{accountId:store11,requestId:uuid15(),expectedRevision:revision,listingIds:Array.from({length:i+1},(_,j)=>listing15(j)),days:7,automatic:false,confirmed:true});assert.equal(p.automatic,false);assert.equal(p.steps.length,i+1);plans.push(p.id);}
+        await reportIpc('director.plan.cancel',{accountId:store11,planId:plans[0],confirmed:true});
         const read=await reportIpc('director.plan.list',{accountId:store11});assert.ok(plans.every(id=>read.some(p=>p.id===id)));
         return {plans:plans.length,manual:true,states:read.filter(p=>plans.includes(p.id)).map(p=>p.status),applicationLimit:20};
       }finally{if(revision){const current=await reportIpc('director.policy.get',{accountId:store11});await reportIpc('director.policy.set',{accountId:store11,expectedRevision:current.revision,policy:baseline.policy,confirmed:true});}}
@@ -2554,7 +2561,11 @@ try{
     let adsSeeded15=false;
     await seed15('isolated ads snapshot with explicit closed observation window',async()=>{
       const when=new Date().toISOString(),runId='b15-ads-capture-run';
-      isolated15.prepare('INSERT INTO data_source_runs(id,data_source_id,account_id,started_at,finished_at,status,records_read,records_written,method) VALUES(?,?,?,?,?,?,?,?,?)').run(runId,'ui:mercado_livre',store11,when,when,'OK',1,1,'DOM');
+      // Correct observed FK: declare an explicitly synthetic source before its run, as capture-service does.
+      const sourceId='b15-synthetic-ads-source';
+      isolated15.prepare("INSERT INTO data_sources(id,label,source_class,kind,enabled,notes) VALUES(?,?,?,'BROWSER_UI',1,?)").run(sourceId,'Fixture sintética B15 Ads','A_PRIMARY_UI','Synthetic isolated CI fixture; no actual marketplace observation');
+      isolated15.prepare('INSERT INTO data_source_runs(id,data_source_id,account_id,started_at,finished_at,status,records_read,records_written,method) VALUES(?,?,?,?,?,?,?,?,?)').run(runId,sourceId,store11,when,when,'OK',1,1,'DOM');
+      assert.equal(isolated15.prepare('SELECT data_source_id FROM data_source_runs WHERE id=?').get(runId).data_source_id,sourceId);
       isolated15.prepare('INSERT INTO capture_detail_snapshots(id,account_id,marketplace,kind,external_id,parent_external_id,label,metrics_json,evidence_json,context_json,page_url,captured_at,reference_at,source_class,run_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run('b15-ads-snap',store11,'mercado_livre','AD_CAMPAIGN','B15-ADS-RECONCILE','','Campanha fictícia B15',JSON.stringify({adSpend:10,adAttributedRevenue:80,adAttributedOrders:2}),JSON.stringify({fixture:'B15'}),JSON.stringify({filtersAndPeriod:'start_date=2026-01-02|end_date=2026-01-05'}),'https://www.mercadolivre.com.br/fixture-b15',when,when,'A_PRIMARY_UI',runId);
       const date=when.slice(0,10),r=await reportIpc('ads.dashboard',{accountId:store11,from:date+'T00:00:00.000Z',to:date+'T23:59:59.999Z',kind:'AD_CAMPAIGN',externalId:'B15-ADS-RECONCILE'});
       assert.equal(r.items.length,1);assert.equal(r.items[0].verified,true);assert.equal(r.items[0].id,'b15-ads-snap');adsSeeded15=true;return {snapshotId:r.items[0].id,verified:true,synthetic:true};
@@ -2601,6 +2612,116 @@ try{
   const covered15=new Set(batch15Evidence.flatMap(r=>r.controlIds));assert.ok([...target15].every(id=>covered15.has(id)),'All 59 target identities must be recorded');
   persist15();console.log('BATCH15_CONTROL_EVIDENCE '+JSON.stringify({passed:batch15Evidence.filter(r=>r.result==='PASS').length,failed:batch15Evidence.filter(r=>r.result==='FAIL').length,blocked:batch15Evidence.filter(r=>r.result==='BLOCKED').length,uniqueControls:covered15.size,commercialStoreTested:false}));
   assert.deepEqual(batch15Evidence.filter(r=>r.result==='FAIL'),[],'Batch 15 actual assertion failures');
+
+  // Batch 16: safe local policies and diagnostics on a verified synthetic account.
+  // No commercial writes, Qwen modifications, remote calls, or real credentials.
+  const batch16Evidence=[];
+  const ids16=(view,first,last)=>Array.from({length:last-first+1},(_,i)=>view+':'+String(first+i).padStart(3,'0'));
+  const expected16=[...ids16('systemHealth',0,6),...ids16('systemHealth',16,20),...ids16('controlCenter',4,27),...ids16('controlCenter',34,53)];
+  const persist16=()=>writeReportEvidence(join(output,'batch16-control-evidence.json'),JSON.stringify({baselineCommit:'e7f9c88c81f0116a41a189016aa6cd4fa3129420',inventoryControls:1284,synthetic:true,commercialStoreTested:false,physicalMicrophoneTested:false,scenarios:batch16Evidence},null,2));
+  const case16=async(ids,scenario,fn)=>{try{batch16Evidence.push({controlIds:ids,scenario,result:'PASS',evidence:await fn()});}catch(error){batch16Evidence.push({controlIds:ids,scenario,result:'FAIL',reason:String(error).slice(0,1200)});}persist16();};
+  const confirmed16=async(action,method)=>{const [r]=await Promise.all([invoke10(action,method),page.waitForEvent('dialog',{timeout:5000}).then(d=>{assert.equal(d.type(),'confirm');return d.accept();})]);return r;};
+  const read16=(view)=>page.locator('#view[data-render-view="'+view+'"][data-render-state=ready]').waitFor();
+  const open16=async view=>{await openModule(view);await read16(view);};
+  const acct16=store11;
+  const fixture16=new DatabaseSync(join(data,'marketplace-intelligence.db'),{readOnly:true});
+  try{assert.ok(data.includes('lord-browser-e2e-'));assert.equal(fixture16.prepare('SELECT external_ref FROM accounts WHERE id=?').get(acct16).external_ref,'batch6-seller-06');}finally{fixture16.close();}
+  await page.locator('#account').selectOption(acct16);
+  await case16(ids16('systemHealth',0,6),'monitor fields persisted and manual local diagnostic recorded, restored in finally',async()=>{
+    await open16('systemHealth');
+    const before=await reportIpc('control.monitor.get',{});
+    const policy={enabled:!before.policy.enabled,intervalMinutes:before.policy.intervalMinutes===73?74:73,retainRuns:before.policy.retainRuns===130?131:130,verifyDatabase:!before.policy.verifyDatabase,verifyAudit:!before.policy.verifyAudit};
+    let saved=false;
+    try{
+      await page.locator('#monitor-enabled').setChecked(policy.enabled);
+      await fill10({'monitor-interval':policy.intervalMinutes,'monitor-retain':policy.retainRuns});
+      await page.locator('#monitor-database').setChecked(policy.verifyDatabase);
+      await page.locator('#monitor-audit').setChecked(policy.verifyAudit);
+      const r=await confirmed16('monitor-save','control.monitor.set');assert.deepEqual(r.payload,{expectedRevision:before.revision,policy,confirmed:true});
+      const res=ok10(r);saved=true;assert.notEqual(res.revision,before.revision);
+      const observed=await reportIpc('control.monitor.get',{});assert.deepEqual(observed.policy,policy);assert.equal(observed.revision,res.revision);
+      await open16('systemHealth');const manual=ok10(await confirmed16('monitor-run','control.monitor.run'));assert.equal(manual.ran,true);
+      const history=await reportIpc('control.monitor.history',{limit:30}),row=history.find(x=>x.id===manual.id);assert.ok(row);assert.equal(row.source,'MANUAL');assert.equal(row.status,manual.status);
+      return {exactPersistedPolicy:observed.policy,revision:res.revision,manualMonitorId:manual.id,status:row.status,restored:true,commercialWrite:false};
+    }finally{if(saved){const now=await reportIpc('control.monitor.get',{});await reportIpc('control.monitor.set',{expectedRevision:now.revision,policy:before.policy,confirmed:true});assert.deepEqual((await reportIpc('control.monitor.get',{})).policy,before.policy);}}
+  });
+  await case16(ids16('systemHealth',16,20),'four exact system-health thresholds persisted and restored',async()=>{
+    await open16('systemHealth');
+    const before=await reportIpc('control.health.get',{integrity:false});
+    const thresholds={staleMinutes:before.thresholds.staleMinutes===38?39:38,failureWindowHours:before.thresholds.failureWindowHours===19?20:19,failureLimit:before.thresholds.failureLimit===27?28:27,rssLimitMb:before.thresholds.rssLimitMb===1408?1536:1408};
+    let saved=false;try{
+      await fill10(Object.fromEntries(Object.entries(thresholds).map(([k,v])=>['health-'+k,v])));
+      const r=await confirmed16('health-save','control.health.set');assert.deepEqual(r.payload,{expectedRevision:before.revision,thresholds,confirmed:true});
+      const res=ok10(r);saved=true;const read=await reportIpc('control.health.get',{integrity:false});assert.deepEqual(read.thresholds,thresholds);assert.equal(read.revision,res.revision);
+      assert.equal(read.externalConnectivityVerified,false);assert.equal(read.automaticRepairPerformed,false);
+      return {exactThresholds:read.thresholds,revision:read.revision,restored:true};
+    }finally{if(saved){const now=await reportIpc('control.health.get',{integrity:false});await reportIpc('control.health.set',{expectedRevision:now.revision,thresholds:before.thresholds,confirmed:true});assert.deepEqual((await reportIpc('control.health.get',{integrity:false})).thresholds,before.thresholds);}}
+  });
+  await case16(ids16('controlCenter',4,20),'new restricted synthetic campaign rule saved, scoped preview verified, neutralized',async()=>{
+    await open16('controlCenter');
+    const scope={kind:'CAMPAIGN',ref:'B16-LOCAL-RESTRICTED-CAMPAIGN',accountId:acct16};
+    const rule={denied:['CAMPAIGN','VARIATION','DUPLICATE','PUBLISH','AGENT'],maxDailyBudgetIncreaseCents:123,maxWeeklyBudgetIncreaseCents:456,maxMonthlyBudgetIncreaseCents:789,maxActions24h:3};
+    const neutral={denied:[],maxDailyBudgetIncreaseCents:null,maxWeeklyBudgetIncreaseCents:null,maxMonthlyBudgetIncreaseCents:null,maxActions24h:null};
+    const previously=await reportIpc('control.scope.list',{accountId:acct16});assert.ok(!previously.some(x=>x.scope.ref===scope.ref));
+    const fillRule=async()=>{await fill10({'scope-kind':scope.kind,'scope-ref':scope.ref,'scope-maxDailyBudgetIncreaseCents':1.23,'scope-maxWeeklyBudgetIncreaseCents':4.56,'scope-maxMonthlyBudgetIncreaseCents':7.89,'scope-maxActions24h':3});for(const action of rule.denied)await page.locator('[data-scope-deny="'+action+'"]').check();};
+    await fillRule();await page.locator('[data-act=scope-new]').click();
+    assert.equal(await page.locator('#scope-kind').inputValue(),'INSTALLATION');assert.equal(await page.locator('#scope-ref').inputValue(),'global');
+    for(const action of rule.denied)assert.equal(await page.locator('[data-scope-deny="'+action+'"]').isChecked(),false);
+    for(const k of ['maxDailyBudgetIncreaseCents','maxWeeklyBudgetIncreaseCents','maxMonthlyBudgetIncreaseCents','maxActions24h'])assert.equal(await page.locator('#scope-'+k).inputValue(),'');
+    let revision;try{
+      await fillRule();const r=await confirmed16('scope-save','control.scope.set');assert.deepEqual(r.payload,{scope,rule,expectedRevision:null,confirmed:true});
+      const res=ok10(r);revision=res.revision;
+      const saved=(await reportIpc('control.scope.list',{accountId:acct16})).find(x=>x.scope.ref===scope.ref);
+      assert.deepEqual(saved,{scope,rule,revision});
+      await open16('controlCenter');const context={accountId:acct16,listingId:'b11-listing-06-01',campaignRef:scope.ref,agentKey:'seo_demand'};
+      await fill10({'scope-preview-listing':context.listingId,'scope-preview-campaign':context.campaignRef,'scope-preview-agent':context.agentKey});
+      const r2=await invoke10('scope-preview','control.scope.effective');assert.deepEqual(r2.payload,context);const effective=ok10(r2);
+      for(const k of Object.keys(context))assert.equal(effective.context[k],context[k]);
+      assert.ok(effective.matched.some(x=>x.revision===revision));assert.ok(rule.denied.every(a=>effective.rule.denied.includes(a)));
+      for(const k of Object.keys(neutral).filter(k=>k!=='denied'))assert.ok(Number.isFinite(effective.rule[k])&&effective.rule[k]<=rule[k]);
+      await page.waitForFunction(()=>document.querySelector('#scope-preview-result')?.textContent.includes('B16-LOCAL-RESTRICTED-CAMPAIGN'));
+      const other=await reportIpc('control.scope.effective',{accountId:other10,campaignRef:scope.ref,agentKey:context.agentKey});assert.ok(!other.matched.some(x=>x.revision===revision));
+      return {scope,exactRule:saved.rule,revision,preview:effective,otherAccountExcluded:true,newFormReset:true,neutralized:true,commercialWrite:false};
+    }finally{if(revision){const restored=await reportIpc('control.scope.set',{scope,rule:neutral,expectedRevision:revision,confirmed:true});assert.deepEqual(restored.rule,neutral);}}
+  });
+  await case16(ids16('controlCenter',21,27),'restrict external AI limits without issuing inference; exact local policy and effective ceilings',async()=>{
+    await open16('controlCenter');
+    const before=await reportIpc('control.ai.get',{accountId:acct16}),global=await reportIpc('control.ai.get',{accountId:null});
+    assert.equal(before.limits.enabled,true,'fixture must begin with default enabled local policy; no inference called');
+    const limits={enabled:false,model:before.limits.model==='gemini-2.5-flash-lite'?'gemini-2.5-flash':'gemini-2.5-flash-lite',maxInputTokens:before.limits.maxInputTokens===1200?1100:1200,maxOutputTokens:before.limits.maxOutputTokens===200?201:200,dailyTokenLimit:before.limits.dailyTokenLimit===3000?3001:3000,dailyCostLimitUsd:before.limits.dailyCostLimitUsd===0.12?0.11:0.12};
+    let saved=false;try{
+      await page.locator('#ai-limits-enabled').uncheck();await fill10(Object.fromEntries(Object.entries(limits).filter(([k])=>k!=='enabled').map(([k,v])=>['ai-limits-'+k,v])));
+      const r=await confirmed16('ai-limits-save','control.ai.set');assert.deepEqual(r.payload,{accountId:acct16,expectedRevision:before.revision,limits,confirmed:true});
+      const res=ok10(r);saved=true;const read=await reportIpc('control.ai.get',{accountId:acct16});assert.equal(read.revision,res.revision);assert.deepEqual(read.limits,limits);assert.equal(read.effective.enabled,false);
+      for(const k of ['maxInputTokens','maxOutputTokens','dailyTokenLimit','dailyCostLimitUsd'])assert.equal(read.effective[k],Math.min(global.limits[k],limits[k]));
+      return {accountId:acct16,exactLimits:read.limits,effective:read.effective,revision:read.revision,restored:true,inferenceInvoked:false};
+    }finally{if(saved){const now=await reportIpc('control.ai.get',{accountId:acct16});await reportIpc('control.ai.set',{accountId:acct16,expectedRevision:now.revision,limits:before.limits,confirmed:true});assert.deepEqual((await reportIpc('control.ai.get',{accountId:acct16})).limits,before.limits);}}
+  });
+  await case16(ids16('controlCenter',34,53),'Growth preset, all fields, exact local revision and history, restore baseline',async()=>{
+    await open16('controlCenter');const before=await reportIpc('control.policy.get',{accountId:acct16});assert.equal(before.remoteWritesEnabled,false);
+    const p=before.presets.conservative,fields=['days','minVisits','minOrders','minTrafficDropPct','rankingPct','maxProjectedGmvCents','minHistoricalMarginPct','maxListings'];
+    await page.locator('#control-preset').selectOption('conservative');ok10(await invoke10('control-preset','control.policy.get'));
+    await page.waitForFunction(expected=>document.querySelector('#control-recovery').value===expected,p.recoveryPct.join(','));
+    for(const k of fields)assert.equal(Number(await page.locator('#control-'+k).inputValue()),p[k]);
+    const levels=Object.fromEntries(Object.entries(before.policy.modules).map(([k,v])=>[k,(v.level+1)%4]));
+    const distinct=(k,value,other)=>before.policy[k]===value?other:value;
+    const policy={paused:!before.policy.paused,modules:Object.fromEntries(Object.entries(levels).map(([k,v])=>[k,{enabled:v>0,level:v}])),days:distinct('days',13,14),minVisits:distinct('minVisits',321,322),minOrders:distinct('minOrders',37,38),minTrafficDropPct:distinct('minTrafficDropPct',19,18),rankingPct:distinct('rankingPct',31,32),maxProjectedGmvCents:distinct('maxProjectedGmvCents',213456,213457),minHistoricalMarginPct:distinct('minHistoricalMarginPct',14,15),maxListings:distinct('maxListings',47,48)};
+    policy.recoveryPct=[13,policy.rankingPct,81];
+    let saved=false;try{
+      await page.locator('#control-paused').setChecked(policy.paused);
+      for(const [k,v] of Object.entries(levels))await page.locator('#control-mod-'+k).selectOption(String(v));
+      await fill10({...Object.fromEntries(fields.map(k=>['control-'+k,policy[k]])),'control-recovery':policy.recoveryPct.join(',')});
+      const r=await confirmed16('control-save','control.policy.set');assert.deepEqual(r.payload,{accountId:acct16,expectedRevision:before.revision,policy,confirmed:true});
+      const res=ok10(r);saved=true;const read=await reportIpc('control.policy.get',{accountId:acct16});assert.deepEqual(read.policy,policy);assert.equal(read.revision,res.revision);assert.equal(read.remoteWritesEnabled,false);
+      await open16('controlCenter');const rows=ok10(await invoke10('control-history','control.policy.history'));const row=rows.find(x=>JSON.parse(x.after_json).revision===res.revision);assert.ok(row);assert.deepEqual(JSON.parse(row.after_json).policy,policy);
+      await page.locator('#control-history [data-act=control-restore][data-id="'+row.id+'"]').waitFor();
+      return {accountId:acct16,preset:'conservative',exactPolicy:read.policy,revision:read.revision,historyId:row.id,restored:true,remoteWritesEnabled:false};
+    }finally{if(saved){const now=await reportIpc('control.policy.get',{accountId:acct16});await reportIpc('control.policy.set',{accountId:acct16,expectedRevision:now.revision,policy:before.policy,confirmed:true});assert.deepEqual((await reportIpc('control.policy.get',{accountId:acct16})).policy,before.policy);}}
+  });
+  const covered16=new Set(batch16Evidence.flatMap(r=>r.controlIds));
+  assert.equal(covered16.size,expected16.length);assert.ok(expected16.every(id=>covered16.has(id)));
+  persist16();console.log('BATCH16_CONTROL_EVIDENCE '+JSON.stringify({passed:batch16Evidence.filter(r=>r.result==='PASS').length,failed:batch16Evidence.filter(r=>r.result==='FAIL').length,uniqueControls:covered16.size,commercialStoreTested:false}));
+  assert.deepEqual(batch16Evidence.filter(r=>r.result==='FAIL'),[],'Batch 16 actual assertion failures');
 
   // Explicitly log remaining prerequisites, not simulated approvals.
   const stillBlocked11=['connectors:009','connectors:011','connectors:013','connectors:015','connectors:017','connectors:021','connectors:023','productOperations:022','controlCenter:028'];
