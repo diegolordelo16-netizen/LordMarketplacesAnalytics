@@ -3033,3 +3033,6 @@ try{
   if(child.exitCode===null){child.kill();for(let i=0;i<30&&child.exitCode===null;i++)await sleep(100);if(child.exitCode===null)child.kill('SIGKILL');}
   rmSync(data,{recursive:true,force:true});
 }
+
+// Isolated synthetic historical-chart controls, with individual evidence.
+await import('./analytics-batch19-e2e.mjs');
