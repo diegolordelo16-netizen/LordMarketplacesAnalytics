@@ -37,6 +37,8 @@ try{
  await page.locator('#view[data-render-view="finance"][data-render-state="ready"]').waitFor();
  const form=page.locator('#lord-profit-form'),status=form.locator('[data-profit-status]');
  await form.locator('[name="sku"]').fill('B24-SYNTHETIC');
+ await form.locator('[name="commission"]').fill('19');
+ await form.locator('[name="fixedFee"]').fill('0');
  await check(22,'Simulation renders results and enables actions',async()=>{
   await form.locator('button[type="submit"]').click();
   assert.match(await status.textContent(),/Cenário calculado/);
