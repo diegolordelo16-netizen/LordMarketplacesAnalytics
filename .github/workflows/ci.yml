@@ -89,6 +89,7 @@ jobs:
         run: |
           LORD_PLAYWRIGHT_MODULE="$RUNNER_TEMP/lord-browser/node_modules/playwright/index.mjs" node scripts/ui-browser-e2e.mjs
           LORD_PLAYWRIGHT_MODULE="$RUNNER_TEMP/lord-browser/node_modules/playwright/index.mjs" node scripts/analytics-batch20-e2e.mjs
+          LORD_PLAYWRIGHT_MODULE="$RUNNER_TEMP/lord-browser/node_modules/playwright/index.mjs" node scripts/analytics-batch21-e2e.mjs
           LORD_PLAYWRIGHT_MODULE="$RUNNER_TEMP/lord-browser/node_modules/playwright/index.mjs" node scripts/extension-browser-e2e.mjs
       - name: Director real browser collection on isolated synthetic seller
         if: (github.head_ref == 'pilot/cockpit-director-compat' || github.ref_name == 'pilot/cockpit-director-compat' || github.head_ref == 'validation/4.2.3-release-candidate' || github.ref_name == 'validation/4.2.3-release-candidate' || github.head_ref == 'feature/5.0-autonomous-intelligence' || github.ref_name == 'feature/5.0-autonomous-intelligence' || startsWith(github.head_ref, 'validation/5.0-') || startsWith(github.ref_name, 'validation/5.0-'))
